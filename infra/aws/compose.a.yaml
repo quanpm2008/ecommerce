@@ -1,0 +1,156 @@
+name: ecommerce-a
+
+x-runtime: &runtime
+  network_mode: host
+  user: "10001:10001"
+  restart: unless-stopped
+  stop_grace_period: 60s
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+  extra_hosts:
+    discovery-service: ${HOST_A_PRIVATE_IP:?Set Terraform host A private IP}
+    gateway-service: ${HOST_A_PRIVATE_IP:?Set Terraform host A private IP}
+    identity-service: ${HOST_A_PRIVATE_IP:?Set Terraform host A private IP}
+    product-service: ${HOST_B_PRIVATE_IP:?Set Terraform host B private IP}
+    cart-service: ${HOST_B_PRIVATE_IP:?Set Terraform host B private IP}
+    order-service: ${HOST_B_PRIVATE_IP:?Set Terraform host B private IP}
+    payment-service: ${HOST_C_PRIVATE_IP:?Set Terraform host C private IP}
+    finance-service: ${HOST_C_PRIVATE_IP:?Set Terraform host C private IP}
+    notification-service: ${HOST_C_PRIVATE_IP:?Set Terraform host C private IP}
+    kafka: ${HOST_D_PRIVATE_IP:?Set Terraform host D private IP}
+  entrypoint: ["/bin/bash", "/usr/local/bin/start-service"]
+  command: ["java", "-jar", "/app/app.jar"]
+
+x-java: &java
+  JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=60.0 -XX:+ExitOnOutOfMemoryError
+  AWS_REGION: ap-southeast-1
+  AWS_DEFAULT_REGION: ap-southeast-1
+
+x-eureka: &eureka
+  <<: *java
+  SPRING_APPLICATION_JSON: '{"eureka":{"client":{"serviceUrl":{"defaultZone":"http://discovery-service:8761/eureka/"}}}}'
+  EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
+  EUREKA_INSTANCE_IP_ADDRESS: ${HOST_A_PRIVATE_IP:?Set Terraform host A private IP}
+
+x-guard: &guard
+  type: bind
+  source: ./start-service.sh
+  target: /usr/local/bin/start-service
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-health: &health
+  interval: 10s
+  timeout: 3s
+  retries: 12
+  start_period: 60s
+
+services:
+  discovery-service:
+    <<: *runtime
+    image: ${DISCOVERY_IMAGE_REPOSITORY:?Set ECR repository}@sha256:${DISCOVERY_IMAGE_DIGEST:?Set release digest}
+    mem_limit: 512m
+    memswap_limit: 512m
+    environment:
+      <<: *java
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_PORT: "8761"
+      EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
+      EUREKA_INSTANCE_IP_ADDRESS: ${HOST_A_PRIVATE_IP:?Set Terraform host A private IP}
+      EUREKA_INSTANCE_INSTANCE_ID: discovery-service:${HOST_A_PRIVATE_IP:?Set Terraform host A private IP}:8761
+      EUREKA_INSTANCE_NON_SECURE_PORT: "8761"
+      MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health
+      MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS: never
+    volumes:
+      - *guard
+    healthcheck:
+      <<: *health
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8761/actuator/health"]
+
+  identity-service:
+    <<: *runtime
+    image: ${IDENTITY_IMAGE_REPOSITORY:?Set ECR repository}@sha256:${IDENTITY_IMAGE_DIGEST:?Set release digest}
+    mem_limit: 2g
+    memswap_limit: 2g
+    environment:
+      <<: *eureka
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_PORT: "8083"
+      EUREKA_INSTANCE_INSTANCE_ID: identity-service:${HOST_A_PRIVATE_IP:?Set Terraform host A private IP}:8083
+      EUREKA_INSTANCE_NON_SECURE_PORT: "8083"
+      SPRING_CONFIG_IMPORT: configtree:/run/secrets/
+      SPRING_DATASOURCE_URL: jdbc:postgresql://${RDS_HOST:?Set RDS endpoint}:5432/ecommerce?currentSchema=identity&sslmode=verify-full&sslrootcert=/etc/ssl/certs/rds-ca-bundle.pem
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "5"
+      SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "1"
+      SPRING_DATASOURCE_HIKARI_SCHEMA: identity
+      SPRING_FLYWAY_SCHEMAS: identity
+      SPRING_FLYWAY_DEFAULT_SCHEMA: identity
+      SPRING_JPA_PROPERTIES_HIBERNATE_DEFAULT_SCHEMA: identity
+      SPRING_JPA_HIBERNATE_DDL_AUTO: validate
+      IDENTITY_ORDER_BASE_URL: http://order-service:8085
+      IDENTITY_FINANCE_BASE_URL: http://finance-service:8082
+      IDENTITY_KAFKA_ENABLED: "true"
+      IDENTITY_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      IDENTITY_KAFKA_TOPIC: ecommerce.identity.events.v1
+      # Requires the planned IAM-role media implementation before deployment.
+      IDENTITY_MEDIA_AWS_MODE: "true"
+      IDENTITY_MEDIA_REGION: ap-southeast-1
+      IDENTITY_MEDIA_BUCKET: ${MEDIA_BUCKET:?Set Terraform media bucket}
+      IDENTITY_ALLOWED_ORIGINS: ${FRONTEND_ORIGIN:?Set actual HTTPS frontend origin}
+      IDENTITY_SESSION_COOKIE_SECURE: "true"
+      IDENTITY_PASSWORD_RESET_LINK_BASE: ${FRONTEND_ORIGIN:?Set actual HTTPS frontend origin}/reset-password
+      IDENTITY_SELLER_REAPPLICATION_LINK_BASE: ${FRONTEND_ORIGIN:?Set actual HTTPS frontend origin}/seller/reapply
+      IDENTITY_API_DOCS_ENABLED: "false"
+      MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: health
+      MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS: never
+      REQUIRED_CONFIG_KEYS: >-
+        spring.datasource.username spring.datasource.password identity.token.signing-key
+        identity.obligations.service-token identity.internal.clients.cart-service
+        identity.internal.clients.order-service identity.internal.clients.product-service
+        identity.internal.clients.payment-service identity.internal.clients.finance-service
+        identity.internal.clients.notification-service
+      REQUIRED_HTTPS_ENV_KEYS: >-
+        IDENTITY_ALLOWED_ORIGINS IDENTITY_PASSWORD_RESET_LINK_BASE IDENTITY_SELLER_REAPPLICATION_LINK_BASE
+    volumes:
+      - *guard
+      - type: bind
+        source: ${RUNTIME_ROOT:-/run/ecommerce}/identity-service
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${RDS_CA_BUNDLE:?Set RDS CA bundle path}
+        target: /etc/ssl/certs/rds-ca-bundle.pem
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      <<: *health
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8083/actuator/health"]
+
+  gateway-service:
+    <<: *runtime
+    image: ${GATEWAY_IMAGE_REPOSITORY:?Set ECR repository}@sha256:${GATEWAY_IMAGE_DIGEST:?Set release digest}
+    mem_limit: 1g
+    memswap_limit: 1g
+    environment:
+      <<: *eureka
+      SERVER_ADDRESS: ${HOST_A_PRIVATE_IP:?Set Terraform host A private IP}
+      SERVER_PORT: "8081"
+      # Keep ALB maintenance enabled until the planned normalization filter is verified.
+      SERVER_FORWARD_HEADERS_STRATEGY: none
+      EUREKA_INSTANCE_INSTANCE_ID: gateway-service:${HOST_A_PRIVATE_IP:?Set Terraform host A private IP}:8081
+      EUREKA_INSTANCE_NON_SECURE_PORT: "8081"
+      GATEWAY_JWT_JWK_SET_URI: http://identity-service:8083/.well-known/jwks.json
+      GATEWAY_CORS_ALLOWED_ORIGINS: ${FRONTEND_ORIGIN:?Set actual HTTPS frontend origin}
+      REQUIRED_HTTPS_ENV_KEYS: GATEWAY_CORS_ALLOWED_ORIGINS
+    volumes:
+      - *guard
+    healthcheck:
+      <<: *health
+      test: ["CMD", "curl", "-fsS", "http://${HOST_A_PRIVATE_IP:?Set Terraform host A private IP}:8081/actuator/health"]

@@ -43,7 +43,9 @@ services:
       retries: 12
 
   discovery-service:
-    build: ./discovery-service
+    build:
+      context: ./discovery-service
+      dockerfile: Dockerfile.dev
     volumes:
       - ./discovery-service/src:/app/src:ro
     ports:
@@ -56,7 +58,9 @@ services:
 
   cart-service:
     <<: *eureka-client
-    build: ./cart-service
+    build:
+      context: ./cart-service
+      dockerfile: Dockerfile.dev
     volumes:
       - ./cart-service/src:/app/src:ro
     environment:
@@ -74,7 +78,9 @@ services:
 
   gateway-service:
     <<: *eureka-client
-    build: ./gateway-service
+    build:
+      context: ./gateway-service
+      dockerfile: Dockerfile.dev
     volumes:
       - ./gateway-service/src:/app/src:ro
     # No database: only wait for Eureka and only pass its URL (no SPRING_DATASOURCE_*).
@@ -99,7 +105,9 @@ services:
 
   finance-service:
     <<: *eureka-client
-    build: ./finance-service
+    build:
+      context: ./finance-service
+      dockerfile: Dockerfile.dev
     volumes:
       - ./finance-service/src:/app/src:ro
     environment:
@@ -118,7 +126,9 @@ services:
 
   identity-service:
     <<: *eureka-client
-    build: ./identity-service
+    build:
+      context: ./identity-service
+      dockerfile: Dockerfile.dev
     volumes:
       - ./identity-service/src:/app/src:ro
     environment:
@@ -144,7 +154,9 @@ services:
 
   notification-service:
     <<: *eureka-client
-    build: ./notification-service
+    build:
+      context: ./notification-service
+      dockerfile: Dockerfile.dev
     volumes:
       - ./notification-service/src:/app/src:ro
     environment:
@@ -160,7 +172,9 @@ services:
 
   order-service:
     <<: *eureka-client
-    build: ./order-service
+    build:
+      context: ./order-service
+      dockerfile: Dockerfile.dev
     volumes:
       - ./order-service/src:/app/src:ro
     environment:
@@ -193,7 +207,9 @@ services:
 
   payment-service:
     <<: *eureka-client
-    build: ./payment-service
+    build:
+      context: ./payment-service
+      dockerfile: Dockerfile.dev
     volumes:
       - ./payment-service/src:/app/src:ro
     environment:
@@ -233,7 +249,9 @@ services:
 
   product-service:
     <<: *eureka-client
-    build: ./product-service
+    build:
+      context: ./product-service
+      dockerfile: Dockerfile.dev
     volumes:
       - ./product-service/src:/app/src:ro
     environment:

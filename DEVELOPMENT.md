@@ -57,7 +57,7 @@ Each service's own port still works for direct calls in dev; that is a dev short
 ### Rebuild one service after a code change
 
 ```bash
-docker build --network=host -t ecommerce-identity-service identity-service
+docker build --network=host -f identity-service/Dockerfile.dev -t ecommerce-identity-service identity-service
 docker compose -p ecommerce up -d --no-build identity-service
 ```
 

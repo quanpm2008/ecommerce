@@ -1,0 +1,173 @@
+name: ecommerce-b
+
+x-runtime: &runtime
+  network_mode: host
+  user: "10001:10001"
+  restart: unless-stopped
+  stop_grace_period: 60s
+  entrypoint: ["/bin/bash", "/usr/local/bin/start-service"]
+  command: ["java", "-jar", "/app/app.jar"]
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+  extra_hosts:
+    discovery-service: "${HOST_A_PRIVATE_IP:?Set host A private IP}"
+    gateway-service: "${HOST_A_PRIVATE_IP:?Set host A private IP}"
+    identity-service: "${HOST_A_PRIVATE_IP:?Set host A private IP}"
+    product-service: "${HOST_B_PRIVATE_IP:?Set host B private IP}"
+    cart-service: "${HOST_B_PRIVATE_IP:?Set host B private IP}"
+    order-service: "${HOST_B_PRIVATE_IP:?Set host B private IP}"
+    payment-service: "${HOST_C_PRIVATE_IP:?Set host C private IP}"
+    finance-service: "${HOST_C_PRIVATE_IP:?Set host C private IP}"
+    notification-service: "${HOST_C_PRIVATE_IP:?Set host C private IP}"
+    kafka: "${HOST_D_PRIVATE_IP:?Set host D private IP}"
+
+x-environment: &environment
+  JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=60.0 -XX:+ExitOnOutOfMemoryError"
+  SPRING_CONFIG_IMPORT: "configtree:/run/secrets/"
+  SERVER_ADDRESS: "0.0.0.0"
+  SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "5"
+  SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "1"
+  SPRING_JPA_HIBERNATE_DDL_AUTO: validate
+  SPRING_JPA_SHOW_SQL: "false"
+  SPRING_JPA_PROPERTIES_HIBERNATE_FORMAT_SQL: "false"
+  LOGGING_LEVEL_ORG_HIBERNATE_SQL: "OFF"
+  LOGGING_LEVEL_ORG_HIBERNATE_ORM_JDBC_BIND: "OFF"
+
+x-start-service: &start-service
+  type: bind
+  source: ./start-service.sh
+  target: /usr/local/bin/start-service
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-rds-ca: &rds-ca
+  type: bind
+  source: "${RDS_CA_BUNDLE:?Set RDS CA bundle path}"
+  target: /etc/ssl/certs/rds-ca-bundle.pem
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  product-service:
+    <<: *runtime
+    image: "${PRODUCT_IMAGE_REPOSITORY:?Set ECR repository}@sha256:${PRODUCT_IMAGE_DIGEST:?Set release digest}"
+    mem_limit: 2g
+    memswap_limit: 2g
+    environment:
+      <<: *environment
+      SERVER_PORT: "8087"
+      SPRING_APPLICATION_JSON: '{"eureka":{"client":{"serviceUrl":{"defaultZone":"http://discovery-service:8761/eureka/"}},"instance":{"prefer-ip-address":true,"ip-address":"${HOST_B_PRIVATE_IP:?Set host B private IP}","instance-id":"product-service:${HOST_B_PRIVATE_IP:?Set host B private IP}:8087","non-secure-port":8087}}}'
+      SPRING_DATASOURCE_URL: "jdbc:postgresql://${RDS_HOST:?Set RDS host}:5432/ecommerce?currentSchema=public&sslmode=verify-full&sslrootcert=/etc/ssl/certs/rds-ca-bundle.pem"
+      SPRING_DATASOURCE_HIKARI_SCHEMA: public
+      SPRING_DATASOURCE_HIKARI_CONNECTION_INIT_SQL: "SET TIME ZONE 'UTC'"
+      SPRING_FLYWAY_SCHEMAS: public
+      SPRING_FLYWAY_DEFAULT_SCHEMA: public
+      SPRING_FLYWAY_TABLE: product_schema_history
+      SPRING_FLYWAY_BASELINE_ON_MIGRATE: "true"
+      SPRING_FLYWAY_BASELINE_VERSION: "0"
+      SPRING_JPA_PROPERTIES_HIBERNATE_DEFAULT_SCHEMA: public
+      PRODUCT_SEED_ENABLED: "false"
+      PRODUCT_IDENTITY_BASE_URL: http://identity-service:8083
+      PRODUCT_ORDER_BASE_URL: http://order-service:8085
+      PRODUCT_MEDIA_AWS_MODE: "true"
+      PRODUCT_MEDIA_REGION: ap-southeast-1
+      PRODUCT_MEDIA_BUCKET: "${MEDIA_BUCKET:?Set media bucket}"
+      REQUIRED_CONFIG_KEYS: "spring.datasource.username spring.datasource.password internal.security.service-token product.order.service-token product.notification.service-token product.internal.tokens.order product.internal.tokens.cart"
+      REQUIRED_ENV_KEYS: "PRODUCT_MEDIA_BUCKET PRODUCT_MEDIA_REGION"
+    volumes:
+      - *start-service
+      - *rds-ca
+      - type: bind
+        source: "${RUNTIME_ROOT:-/run/ecommerce}/product-service"
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8087/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 60s
+
+  cart-service:
+    <<: *runtime
+    image: "${CART_IMAGE_REPOSITORY:?Set ECR repository}@sha256:${CART_IMAGE_DIGEST:?Set release digest}"
+    mem_limit: 1g
+    memswap_limit: 1g
+    environment:
+      <<: *environment
+      SERVER_PORT: "8080"
+      SPRING_APPLICATION_JSON: '{"eureka":{"client":{"serviceUrl":{"defaultZone":"http://discovery-service:8761/eureka/"}},"instance":{"prefer-ip-address":true,"ip-address":"${HOST_B_PRIVATE_IP:?Set host B private IP}","instance-id":"cart-service:${HOST_B_PRIVATE_IP:?Set host B private IP}:8080","non-secure-port":8080}}}'
+      SPRING_DATASOURCE_URL: "jdbc:postgresql://${RDS_HOST:?Set RDS host}:5432/ecommerce?currentSchema=cart&sslmode=verify-full&sslrootcert=/etc/ssl/certs/rds-ca-bundle.pem"
+      SPRING_DATASOURCE_HIKARI_SCHEMA: cart
+      SPRING_FLYWAY_SCHEMAS: cart
+      SPRING_FLYWAY_DEFAULT_SCHEMA: cart
+      SPRING_JPA_PROPERTIES_HIBERNATE_DEFAULT_SCHEMA: cart
+      CART_IDENTITY_URL: http://identity-service:8083
+      CART_PRODUCT_URL: http://product-service:8087
+      CART_ORDER_URL: http://order-service:8085
+      CART_KAFKA_ENABLED: "true"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      CART_CHECKOUT_PAID_TOPIC: ecommerce.order.events.v1
+      REQUIRED_CONFIG_KEYS: "spring.datasource.username spring.datasource.password cart.internal.service-token cart.internal.order-token cart.product-token cart.order-token"
+    volumes:
+      - *start-service
+      - *rds-ca
+      - type: bind
+        source: "${RUNTIME_ROOT:-/run/ecommerce}/cart-service"
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 60s
+
+  order-service:
+    <<: *runtime
+    image: "${ORDER_IMAGE_REPOSITORY:?Set ECR repository}@sha256:${ORDER_IMAGE_DIGEST:?Set release digest}"
+    mem_limit: 2g
+    memswap_limit: 2g
+    environment:
+      <<: *environment
+      SERVER_PORT: "8085"
+      SPRING_APPLICATION_JSON: '{"eureka":{"client":{"serviceUrl":{"defaultZone":"http://discovery-service:8761/eureka/"}},"instance":{"prefer-ip-address":true,"ip-address":"${HOST_B_PRIVATE_IP:?Set host B private IP}","instance-id":"order-service:${HOST_B_PRIVATE_IP:?Set host B private IP}:8085","non-secure-port":8085}}}'
+      SPRING_DATASOURCE_URL: "jdbc:postgresql://${RDS_HOST:?Set RDS host}:5432/ecommerce?currentSchema=orders&sslmode=verify-full&sslrootcert=/etc/ssl/certs/rds-ca-bundle.pem"
+      SPRING_DATASOURCE_HIKARI_SCHEMA: orders
+      SPRING_FLYWAY_SCHEMAS: orders
+      SPRING_FLYWAY_DEFAULT_SCHEMA: orders
+      SPRING_JPA_PROPERTIES_HIBERNATE_DEFAULT_SCHEMA: orders
+      ORDER_IDENTITY_BASE_URL: http://identity-service:8083
+      ORDER_PRODUCT_BASE_URL: http://product-service:8087
+      ORDER_CART_BASE_URL: http://cart-service:8080
+      ORDER_PAYMENT_BASE_URL: http://payment-service:8086
+      ORDER_FINANCE_BASE_URL: http://finance-service:8082
+      ORDER_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      ORDER_KAFKA_CHECKOUT_TOPIC: ecommerce.order.events.v1
+      ORDER_KAFKA_PAYMENT_TOPIC: ecommerce.payment.events.v1
+      ORDER_CHECKOUT_DELIVERY_ENABLED: "false"
+      REQUIRED_CONFIG_KEYS: "spring.datasource.username spring.datasource.password order.identity.service-token order.product.service-token order.cart.service-token order.payment.service-token order.finance.service-token order.internal.tokens.product order.internal.tokens.cart order.internal.tokens.payment order.internal.tokens.finance order.internal.tokens.identity order.checkout.quote-key"
+    volumes:
+      - *start-service
+      - *rds-ca
+      - type: bind
+        source: "${RUNTIME_ROOT:-/run/ecommerce}/order-service"
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8085/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 60s

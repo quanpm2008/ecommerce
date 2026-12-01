@@ -1,0 +1,215 @@
+name: ecommerce-c
+
+x-hosts: &hosts
+  discovery-service: ${HOST_A_PRIVATE_IP:?Set Host A private IP}
+  gateway-service: ${HOST_A_PRIVATE_IP:?Set Host A private IP}
+  identity-service: ${HOST_A_PRIVATE_IP:?Set Host A private IP}
+  product-service: ${HOST_B_PRIVATE_IP:?Set Host B private IP}
+  cart-service: ${HOST_B_PRIVATE_IP:?Set Host B private IP}
+  order-service: ${HOST_B_PRIVATE_IP:?Set Host B private IP}
+  payment-service: ${HOST_C_PRIVATE_IP:?Set Host C private IP}
+  finance-service: ${HOST_C_PRIVATE_IP:?Set Host C private IP}
+  notification-service: ${HOST_C_PRIVATE_IP:?Set Host C private IP}
+  kafka: ${HOST_D_PRIVATE_IP:?Set Host D private IP}
+
+x-runtime: &runtime
+  network_mode: host
+  user: "10001:10001"
+  restart: unless-stopped
+  stop_grace_period: 60s
+  entrypoint: ["/bin/bash", "/usr/local/bin/start-service"]
+  command: ["java", "-jar", "/app/app.jar"]
+  extra_hosts: *hosts
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+x-spring-env: &spring-env
+  JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=60.0 -XX:+ExitOnOutOfMemoryError"
+  SPRING_CONFIG_IMPORT: configtree:/run/secrets/
+  SERVER_ADDRESS: 0.0.0.0
+  SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: "5"
+  SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "1"
+
+x-start-script: &start-script
+  type: bind
+  source: ./start-service.sh
+  target: /usr/local/bin/start-service
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-rds-ca: &rds-ca
+  type: bind
+  source: ${RDS_CA_BUNDLE:?Set RDS CA bundle path}
+  target: /etc/ssl/certs/rds-ca-bundle.pem
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  payment-service:
+    <<: *runtime
+    image: ${PAYMENT_IMAGE_REPOSITORY:?Set ECR repository}@sha256:${PAYMENT_IMAGE_DIGEST:?Set release digest}
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    environment:
+      <<: *spring-env
+      SERVER_PORT: "8086"
+      SPRING_APPLICATION_JSON: '{"eureka":{"client":{"serviceUrl":{"defaultZone":"http://discovery-service:8761/eureka/"}},"instance":{"prefer-ip-address":true,"ip-address":"${HOST_C_PRIVATE_IP:?Set Host C private IP}","instance-id":"payment-service:${HOST_C_PRIVATE_IP:?Set Host C private IP}:8086","non-secure-port":8086}}}'
+      SPRING_DATASOURCE_URL: jdbc:postgresql://${RDS_HOST:?Set RDS hostname}:5432/ecommerce?currentSchema=payment_service&sslmode=verify-full&sslrootcert=/etc/ssl/certs/rds-ca-bundle.pem
+      SPRING_DATASOURCE_HIKARI_SCHEMA: payment_service
+      SPRING_FLYWAY_SCHEMAS: payment_service
+      SPRING_FLYWAY_DEFAULT_SCHEMA: payment_service
+      SPRING_JPA_PROPERTIES_HIBERNATE_DEFAULT_SCHEMA: payment_service
+      PAYMENT_ORDER_BASE_URL: http://order-service:8085
+      PAYMENT_IDENTITY_BASE_URL: http://identity-service:8083
+      PAYMENT_PROVIDER_BASE_URL: http://127.0.0.1:8089
+      PAYMENT_PROVIDER_CREDENTIAL_HEADER: X-Provider-Key
+      PAYMENT_REFUND_QUERY_INTERVAL: PT5S
+      PAYMENT_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      PAYMENT_KAFKA_CHECKOUT_EVENTS_TOPIC: ecommerce.order.events.v1
+      PAYMENT_KAFKA_RESULT_TOPIC: ecommerce.payment.events.v1
+      REQUIRED_CONFIG_KEYS: >-
+        spring.datasource.username spring.datasource.password
+        payment.order.credential payment.identity.service-token
+        payment.internal.order-token payment.internal.finance-token
+        payment.provider.credential payment.provider.webhook-secret
+    volumes:
+      - *start-script
+      - *rds-ca
+      - type: bind
+        source: ${RUNTIME_ROOT:-/run/ecommerce}/payment-service
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8086/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 120s
+
+  finance-service:
+    <<: *runtime
+    image: ${FINANCE_IMAGE_REPOSITORY:?Set ECR repository}@sha256:${FINANCE_IMAGE_DIGEST:?Set release digest}
+    mem_limit: 1536m
+    memswap_limit: 1536m
+    environment:
+      <<: *spring-env
+      SERVER_PORT: "8082"
+      SPRING_APPLICATION_JSON: '{"eureka":{"client":{"serviceUrl":{"defaultZone":"http://discovery-service:8761/eureka/"}},"instance":{"prefer-ip-address":true,"ip-address":"${HOST_C_PRIVATE_IP:?Set Host C private IP}","instance-id":"finance-service:${HOST_C_PRIVATE_IP:?Set Host C private IP}:8082","non-secure-port":8082}}}'
+      SPRING_DATASOURCE_URL: jdbc:postgresql://${RDS_HOST:?Set RDS hostname}:5432/ecommerce?currentSchema=finance&sslmode=verify-full&sslrootcert=/etc/ssl/certs/rds-ca-bundle.pem
+      SPRING_DATASOURCE_HIKARI_SCHEMA: finance
+      SPRING_FLYWAY_SCHEMAS: finance
+      SPRING_FLYWAY_DEFAULT_SCHEMA: finance
+      SPRING_JPA_PROPERTIES_HIBERNATE_DEFAULT_SCHEMA: finance
+      FINANCE_IDENTITY_BASE_URL: http://identity-service:8083
+      FINANCE_ORDER_BASE_URL: http://order-service:8085
+      FINANCE_PAYMENT_BASE_URL: http://payment-service:8086
+      FINANCE_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      FINANCE_KAFKA_ORDER_TOPIC: ecommerce.order.events.v1
+      FINANCE_KAFKA_PAYMENT_TOPIC: ecommerce.payment.events.v1
+      FINANCE_KAFKA_IDENTITY_TOPIC: ecommerce.identity.events.v1
+      FINANCE_KAFKA_RESULT_TOPIC: ecommerce.finance.events.v1
+      REQUIRED_CONFIG_KEYS: >-
+        spring.datasource.username spring.datasource.password
+        finance.identity.service-token finance.order.credential finance.payment.credential
+        finance.internal.tokens.order finance.internal.tokens.identity
+    volumes:
+      - *start-script
+      - *rds-ca
+      - type: bind
+        source: ${RUNTIME_ROOT:-/run/ecommerce}/finance-service
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8082/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 120s
+
+  notification-service:
+    <<: *runtime
+    image: ${NOTIFICATION_IMAGE_REPOSITORY:?Set ECR repository}@sha256:${NOTIFICATION_IMAGE_DIGEST:?Set release digest}
+    mem_limit: 1g
+    memswap_limit: 1g
+    environment:
+      <<: *spring-env
+      SERVER_PORT: "8084"
+      SPRING_APPLICATION_JSON: '{"eureka":{"client":{"serviceUrl":{"defaultZone":"http://discovery-service:8761/eureka/"}},"instance":{"prefer-ip-address":true,"ip-address":"${HOST_C_PRIVATE_IP:?Set Host C private IP}","instance-id":"notification-service:${HOST_C_PRIVATE_IP:?Set Host C private IP}:8084","non-secure-port":8084}}}'
+      SPRING_DATASOURCE_URL: jdbc:postgresql://${RDS_HOST:?Set RDS hostname}:5432/ecommerce?currentSchema=notification&sslmode=verify-full&sslrootcert=/etc/ssl/certs/rds-ca-bundle.pem
+      SPRING_DATASOURCE_HIKARI_SCHEMA: notification
+      SPRING_FLYWAY_SCHEMAS: notification
+      SPRING_FLYWAY_DEFAULT_SCHEMA: notification
+      NOTIFICATION_DATABASE_URL: jdbc:postgresql://${RDS_HOST:?Set RDS hostname}:5432/ecommerce?currentSchema=notification&sslmode=verify-full&sslrootcert=/etc/ssl/certs/rds-ca-bundle.pem
+      NOTIFICATION_IDENTITY_URL: http://identity-service:8083
+      NOTIFICATION_KAFKA_ENABLED: "true"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      REQUIRED_CONFIG_KEYS: >-
+        spring.datasource.username spring.datasource.password
+        notification.internal.service-token
+        notification.internal.clients.identity-service notification.internal.clients.product-service
+        notification.internal.clients.order-service notification.internal.clients.payment-service
+        notification.internal.clients.finance-service
+    volumes:
+      - *start-script
+      - *rds-ca
+      - type: bind
+        source: ${RUNTIME_ROOT:-/run/ecommerce}/notification-service
+        target: /run/secrets
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8084/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 120s
+
+  payment-simulator:
+    <<: *runtime
+    image: ${PAYMENT_SIMULATOR_IMAGE_REPOSITORY:?Set ECR repository}@sha256:${PAYMENT_SIMULATOR_IMAGE_DIGEST:?Set release digest}
+    mem_limit: 512m
+    memswap_limit: 512m
+    env_file:
+      - path: ${RUNTIME_ROOT:-/run/ecommerce}/payment-simulator.env
+        required: true
+        format: raw
+    environment:
+      JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=60.0 -XX:+ExitOnOutOfMemoryError"
+      SIMULATOR_PORT: "8089"
+      SIMULATOR_PUBLIC_ORIGIN: ${PAY_PUBLIC_ORIGIN:?Set HTTPS simulator public origin}
+      SIMULATOR_FRONTEND_RETURN_URL: ${FRONTEND_ORIGIN:?Set HTTPS frontend origin}/checkout
+      SIMULATOR_CREDENTIAL_HEADER: X-Provider-Key
+      SIMULATOR_WEBHOOK_URL: http://127.0.0.1:8086/api/v1/payments/webhooks/demo-provider
+      SIMULATOR_STATE_FILE: /var/lib/payment-simulator/state.json
+      HOST_DATA_MOUNT: ${SIMULATOR_DATA_DIR:-/srv/ecommerce/simulator}
+      REQUIRED_ENV_KEYS: SIMULATOR_CREDENTIAL SIMULATOR_WEBHOOK_SECRET
+      REQUIRED_HTTPS_ENV_KEYS: SIMULATOR_PUBLIC_ORIGIN SIMULATOR_FRONTEND_RETURN_URL
+    volumes:
+      - *start-script
+      - type: bind
+        source: ${SIMULATOR_DATA_DIR:-/srv/ecommerce/simulator}
+        target: /var/lib/payment-simulator
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /proc/1/mountinfo
+        target: /run/host-mountinfo
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8089/__sim/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 30s

@@ -1,0 +1,67 @@
+name: ecommerce-d
+
+services:
+  kafka:
+    image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
+    network_mode: host
+    restart: unless-stopped
+    stop_grace_period: 60s
+    mem_limit: 2g
+    memswap_limit: 2g
+    # Keep the upstream non-root appuser and launch script, after the mount guard.
+    entrypoint: ["/bin/bash", "/usr/local/bin/start-service"]
+    command: ["/etc/kafka/docker/run"]
+    environment:
+      CLUSTER_ID: ${KAFKA_CLUSTER_ID:?Set persistent KRaft cluster ID}
+      REQUIRED_ENV_KEYS: CLUSTER_ID
+      HOST_DATA_MOUNT: ${KAFKA_DATA_DIR:-/srv/ecommerce/kafka}
+      KAFKA_NODE_ID: "1"
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9092,CONTROLLER://127.0.0.1:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://${HOST_D_PRIVATE_IP:?Set Terraform host D private IP}:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@127.0.0.1:9093
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms1g -Xmx1g
+      KAFKA_NUM_PARTITIONS: "3"
+      KAFKA_DEFAULT_REPLICATION_FACTOR: "1"
+      KAFKA_MIN_INSYNC_REPLICAS: "1"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+      # Topic provisioning is explicit; these are defaults, not a backup policy.
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_RETENTION_MS: "604800000"
+      KAFKA_LOG_RETENTION_BYTES: "134217728"
+      KAFKA_LOG_SEGMENT_BYTES: "67108864"
+    volumes:
+      - type: bind
+        source: ./start-service.sh
+        target: /usr/local/bin/start-service
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAFKA_DATA_DIR:-/srv/ecommerce/kafka}
+        target: /var/lib/kafka/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /proc/1/mountinfo
+        target: /run/host-mountinfo
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "127.0.0.1:9092"]
+      interval: 15s
+      timeout: 10s
+      retries: 12
+      start_period: 60s
