@@ -11,3 +11,13 @@ CLAUDE.md
 .env
 .env.*
 !.env.example
+
+# Terraform local state, credentials and saved plans; provider locks remain tracked.
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+crash.log
+crash.*.log
