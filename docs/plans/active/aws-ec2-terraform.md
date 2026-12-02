@@ -34,7 +34,8 @@
   Không nhúng credential hoặc mount source/Maven; không có ports/build/depends_on.
 - Input không chứa secret cần có trước config: HOST_A_PRIVATE_IP đến HOST_D_PRIVATE_IP,
   RDS_HOST, RDS_CA_BUNDLE, MEDIA_BUCKET, FRONTEND_ORIGIN, PAY_PUBLIC_ORIGIN,
-  KAFKA_CLUSTER_ID và từng *_IMAGE_REPOSITORY/*_IMAGE_DIGEST.
+  API_PUBLIC_ORIGIN, ALB_TRUSTED_CIDRS, KAFKA_CLUSTER_ID và từng
+  *_IMAGE_REPOSITORY/*_IMAGE_DIGEST.
   RUNTIME_ROOT mặc định /run/ecommerce; simulator đọc payment-simulator.env
   bằng env_file.format: raw, cần Docker Compose hỗ trợ tùy chọn này.
   Tên configtree bắt buộc được liệt kê tại REQUIRED_CONFIG_KEYS của từng service;
@@ -59,12 +60,82 @@
   Test có consumer group đã timeout ở local; không coi consumer-group integration
   là đạt. Positive persistence smoke dùng thư mục tạm và mountinfo fixture,
   không thay proof EBS/RDS/SG hoặc deployment bốn máy; container thử đã xóa.
-- Còn gate trước deploy: IAM-role awsMode Identity/Product chưa implementation,
-  ALB normalization Gateway chưa implementation; giữ maintenance cho đến khi
-  chúng đạt test. Topic inventory/bootstrap và secret renderer chưa được tạo;
-  broker healthy không chứng minh event contract Notification đúng. Product
-  phải chạy base SQL trước Flyway trên DB mới. Chưa gọi AWS/tạo tài nguyên
-  trong bước Compose; chưa chạy SQL hoặc seed.
+- Còn gate trước deploy: live ALB/ACM/SG và instance-role S3 chưa kiểm chứng;
+  giữ maintenance cho đến khi đạt các gate thực tế. Topic inventory/bootstrap,
+  secret renderer, Terraform, IAM role/policy và bucket AWS chưa được cấp phát/
+  kiểm chứng. Broker healthy không chứng minh event contract Notification đúng.
+  Product phải chạy base SQL trước Flyway trên DB mới. Các bước code/Compose
+  chưa gọi AWS/tạo tài nguyên, chạy SQL hoặc seed.
+- 2026-12-02: Đã triển khai awsMode ở Identity và Product, mặc định false qua
+  ${IDENTITY_MEDIA_AWS_MODE:false} / ${PRODUCT_MEDIA_AWS_MODE:false}.
+  AWS S3Client/S3Presigner dùng DefaultCredentialsProvider, bỏ local endpoint,
+  path-style và static credential từ MediaProperties. Local vẫn dùng SeaweedFS.
+  HeadBucket AWS lỗi403/404/NoSuchBucket/SDK -> storage503, không CreateBucket
+  hoặc cache readiness sai; signing/credential failure cũng trả503.
+  Log lỗi chỉ ghi loại exception, không ghi SDK message có thể chứa URL/token.
+- Đã chạy Maven bằng maven:3.9-eclipse-temurin-21 trong Docker (host thiếu Maven,
+  Java mặc định17). Product: MediaS3ConfigTests,S3MediaStorageTests,MediaServiceTests,
+  ProductServiceImplTests đạt16/16. Identity: MediaConfigTests,MediaStorageTests,
+  MediaUnavailableEndpointsTests,AvatarEndpointsTests,AvatarsTests,SigningKeyConfigTests,
+  PublicSellerEndpointsTests,AccountEndpointsTests,SellerAccountEndpointsTests
+  đạt58/58; không lỗi hoặc skip. AvatarEndpointsTests upload/attach/download
+  PNG qua SeaweedFS thật và PostgreSQL Testcontainers, không dùng Supabase.
+- Test AWS mode dùng session credential fixture được restore sau mỗi test,
+  kiểm chứng PUT/GET URL HTTPS virtual-host S3 Singapore có session token,
+  bỏ qua local URI không hợp lệ và giữ local path-style/static-key behavior.
+  Test env-source kiểm chứng đúng hai tên biến Compose *_MEDIA_AWS_MODE.
+  Test SDK/bucket/signing failure và API/caller xác nhận503, local auto-create
+  còn hoạt động và HEAD thất bại được retry trước khi cache success.
+- Đã thử lsp references trước đổi record; Java LSP không có jdtls trên PATH,
+  nên dùng reference inventory bằng text và compiler/test của cả hai module.
+  Chưa tạo/gắn IAM role hoặc bucket; chưa chứng minh PUT/finalize/read bằng
+  EC2 instance role, unsigned403 hoặc C/D role denied. Các live AWS checks
+  của bước3 vẫn là gate sau khi Terraform/IAM/network được triển khai.
+- 2026-12-02: Đã triển khai Gateway ALB mode bằng AlbProxyProperties/AlbProxyFilter,
+  mặc định disabled qua GATEWAY_ALB_ENABLED=false. Khi bật, bắt buộc
+  GATEWAY_ALB_TRUSTED_CIDRS, GATEWAY_ALB_PUBLIC_ORIGIN là HTTPS origin443
+  không userinfo/query/fragment hoặc path ngoài /; SERVER_FORWARD_HEADERS_STRATEGY=none;
+  cấu hình thiếu/sai fail startup. Không thêm library hoặc đổi cấu hình local.
+- Normalization kiểm tra socket peer thuộc CIDR tin cậy, lấy IP literal cuối
+  trong XFF do ALB append, hỗ trợ IPv4/IPv6 mà không DNS lookup. Bỏ raw
+  Forwarded/X-Forwarded-*, đặt URI HTTPS/host/443 và remote address trước
+  CORS/rate-limit/security. Missing/invalid XFF ->400 VALIDATION_ERROR;
+  peer không tin cậy ->403 FORBIDDEN. Chỉ GET/HEAD /actuator/health từ ALB
+  tin cậy, loopback hoặc self-connect có socket peer IP bằng socket local IP
+  được thiếu XFF. Self-connect này hỗ trợ Compose bind/curl IP private A;
+  không dựa vào Host/XFF, không tin cả subnet A, không áp dụng cho API.
+  Request ID giữ nguyên trên lỗi; access log dùng IP đã chuẩn hóa khi hợp lệ,
+  dùng socket peer khi từ chối, không log giá trị raw forwarding headers.
+- infra/aws/compose.a.yaml bật GATEWAY_ALB_ENABLED=true, lấy
+  GATEWAY_ALB_TRUSTED_CIDRS từ input ALB_TRUSTED_CIDRS và public-origin từ
+  API_PUBLIC_ORIGIN; không mặc định domain/subnet. Kiểm tra config --quiet
+  với fixture đạt; thiếu một trong hai input mới báo lỗi. Public listener
+  vẫn phải maintenance cho đến khi ALB/SG/ACM thật được kiểm chứng.
+- Đã chạy Maven/JDK21 trong Docker, goal package, với
+  -Dtest=AlbProxyFilterTests,AlbProxyTests,HeadersTests,RateLimitTests,RoutingTests,EdgeTests,HygieneTests:
+  151 tests đạt, không failures/errors/skips. Bao phủ CIDR/peer IPv4/IPv6,
+  raw Host/Forwarded/XFF giả, nhiều header, malformed/missing XFF, các IP
+  IPv6 viết khác nhau cùng quota, quota general/sensitive tách client thật,
+  normalize trước auth/CORS, health không XFF, HTTPS/CORS credentials/
+  cookie Secure/body/query và log/request ID. Direct/local regressions đạt.
+  Checklist owner được cập nhật tại gateway-service/gateway-service-checklist.md.
+- Đã smoke bằng base infra/aws/compose.a.yaml với project tạm riêng:
+  giữ nguyên network_mode=host, SERVER_ADDRESS=IP interface private thật
+  của máy chạy, port8081 và healthcheck curl IP đó. IP host nằm ngoài hai
+  ALB_TRUSTED_CIDRS fixture. Docker healthcheck báo healthy/UP; GET/HEAD
+  health ->200; API không XFF và có XFF giả ->403; POST health và GET
+  /actuator/health/liveness ->403. Unit test cũng chặn peer IP sát bên
+  cùng subnet, nên ngoại lệ không mở trust cho subnet host hoặc API.
+  Smoke chỉ thay image bằng Maven/JDK21 + JAR vừa package, entrypoint
+  trực tiếp Java (không qua runtime guard), tắt Eureka vì không chạy
+  discovery trong fixture. Không phải proof release image/guard hoặc AWS.
+  Project/container/config tạm đã được xóa sau smoke.
+  Enforcement đã chạy ở local Maven/Compose; hooks, CI và branch protection
+  chưa kiểm chứng trong bước này, không thay đổi các cơ chế đó.
+- Đây là local Gateway + HTTP StubService proof, không phải live ALB/TLS proof.
+  Chưa xác nhận DNS/ACM certificate, ALB append/client-port/Host attributes,
+  SG chỉ ALB vào A8081, public path rules, client IP từ Internet hoặc cookie
+  trên frontend thật. Không được bỏ maintenance chỉ từ kết quả unit/local test.
 
 
 ## Context
@@ -113,11 +184,12 @@ Ba large và một medium có 8 vCPU burst/28 GiB RAM; CPU baseline gộp khoả
 - Release là commit SHA + ECR immutable image digest, không dùng latest. ECR lifecycle chỉ xóa untagged image sau7 ngày; script release giữ tagged mười release gần nhất và luôn loại manifest current/previous khỏi danh sách xóa, dù chúng cũ hơn mười release.
 
 ### 3. Làm S3 dùng IAM role, không nhúng access key
-- Đã đọc MediaConfig/MediaProperties/MediaStorage của Identity và MediaS3Config/MediaProperties/S3MediaStorage của Product: hiện cả client và presigner ép StaticCredentialsProvider, endpoint override và path-style; chỉ gắn IAM role là không đủ.
+- Trước thay đổi, MediaConfig/MediaProperties/MediaStorage của Identity và MediaS3Config/MediaProperties/S3MediaStorage của Product ép static provider, endpoint override và path-style. Code awsMode đã được triển khai/kiểm chứng local theo tiến độ ở đầu file; riêng IAM policy và live instance-role proof vẫn chưa hoàn tất.
 - Thêm component cuối boolean awsMode vào cả hai MediaProperties, bind identity.media.aws-mode / product.media.aws-mode (default false). Trước thay record, dùng lsp references và cập nhật toàn bộ constructor callsites/test cùng edit. Không tạo alias/constructor cũ.
 - awsMode=false giữ SeaweedFS/local behavior hiện tại. awsMode=true: cả S3Client và S3Presigner dùng DefaultCredentialsProvider, region/bucket config; không endpointOverride, không path-style, không dùng static key dù local defaults còn tồn tại. AWS env: IDENTITY_MEDIA_AWS_MODE=true / PRODUCT_MEDIA_AWS_MODE=true, *_MEDIA_REGION=ap-southeast-1, *_MEDIA_BUCKET=<Terraform output>. Không inject AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY.
 - Trong ensureBucket của hai storage: AWS mode chỉ HeadBucket; 403/404 hoặc SDK failure trả lỗi storage unavailable hiện có, không CreateBucket; local vẫn auto-create. Chỉ đánh dấu bucketReady sau HEAD thành công. Terraform là owner bucket AWS.
 - IAM A chỉ ListBucket/GetObject/PutObject cần cho avatars/*; B chỉ tmp/product_media/* và tmp/review_media/* (MediaPurpose hiện chỉ PRODUCT_MEDIA/REVIEW_MEDIA). Không xóa tmp/* bằng lifecycle vì attached media hiện tham chiếu trực tiếp key. C/D không có quyền S3 media. Không cấp CreateBucket cho app.
+- Khi viết IAM, tách bucket-level permission khỏi object-prefix permission: [HeadBucket cần s3:ListBucket](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadBucket.html) trên bucket và request HEAD không có s3:prefix. Xác minh policy prefix không vô tình từ chối HEAD; không tự nới object GetObject/PutObject ra ngoài prefix đã chốt hoặc thêm CreateBucket để chữa403. Nếu yêu cầu giới hạn cả listing theo prefix không tương thích HEAD, cần chốt policy trước apply, không âm thầm nới quyền.
 - Thêm test consumer-visible: ký URL AWS có session credential token, hostname S3 Singapore và upload/read thực tế bằng instance role; SeaweedFS tests tiếp tục chạy được. Bucket thiếu/denied không được tự tạo và phải trả SERVICE_UNAVAILABLE. Không fake AWS bằng chỉnh state trình duyệt.
 
 ### 4. Tạo Terraform và bảo vệ dữ liệu
