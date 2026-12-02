@@ -136,6 +136,80 @@
   Chưa xác nhận DNS/ACM certificate, ALB append/client-port/Host attributes,
   SG chỉ ALB vào A8081, public path rules, client IP từ Internet hoặc cookie
   trên frontend thật. Không được bỏ maintenance chỉ từ kết quả unit/local test.
+- Terraform bước4 đã có tại infra/bootstrap/ và
+  infra/environments/cloud-course/: state S3 riêng, VPC/hai public subnet/
+  hai DB subnet, SG theo ma trận, S3 gateway endpoint, bốn EC2/EIP,
+  hai data EBS, RDS16 private/managed master secret, ECR immutable,
+  S3 media/artifacts private/versioned/encrypted, instance role theo host,
+  ALB/ACM/Route53 và CloudWatch/SNS/Budgets. Không tạo secret value,
+  không có NAT, SSH, instance Internet ingress hoặc tự mở public.
+- Terraform >=1.10,<2; init -backend=false đã chọn AWS provider6.74.0
+  (signed), lưu .terraform.lock.hcl ở cả hai root. .gitignore loại state,
+  tfvars/plan và provider cache khỏi Git; lockfile không bị ignore.
+  Backend môi trường dùng S3 native lockfile; bootstrap độc lập không bị
+  destroy cùng môi trường. Operator state policy được xuất riêng, runtime
+  role explicit-deny state bucket. Không có password/signing key trong inputs.
+- Người dùng đã xác nhận qua form: A/B được ListBucket toàn media bucket
+  để giữ HeadBucket. Đây là quyền liệt kê tên object/metadata, không phải
+  mở quyền đọc/ghi object: A chỉ avatars/*, B chỉ tmp/product_media/* và
+  tmp/review_media/*; C/D không có media policy; không role nào CreateBucket.
+- ALB luôn khởi tạo maintenance503 priority1 trên hai host; serving forward
+  rule priority100/110/120 vẫn giữ để hai TG tiếp tục health-check.
+  Cả ba serving rule explicit depends_on aws_lb_listener_rule.maintenance:
+  Terraform phải tạo gate trước forward, không chỉ dựa vào priority sau khi
+  rule đã tồn tại. Native Terraform graph được kiểm tra bằng fixture local
+  giữ nguyên resource declarations, không khởi tạo backend S3/live AWS.
+  Default80/443 là404; chỉ đúng hostname80 redirect443. HTTPS kết thúc ở
+  ACM, hop vào target là HTTP private; pay dùng method + exact segment regex.
+  Tắt access logs vì URI chứa token. Không tuyên bố backend HA hoặc audit log.
+- User data cài công cụ/agents qua HTTPS, chờ EIP association có giới hạn;
+  không kéo/chạy app, không nhúng credentials. Mount data xác minh volume ID,
+  filesystem UUID và fstab; chỉ format volume trắng hoàn toàn ở lần đầu.
+  Đĩa có filesystem được giữ nguyên; mount/device sai hoặc thiếu chặn Docker.
+  C dùng UID/GID10001; Kafka image đã kiểm tra dùng1000. Systemd mount guard
+  bảo vệ Docker restart; runtime /run/ecommerce volatile, không sinh config giả.
+- Budget200USD là CUSTOM cho project_start_at..project_end_at, không reset
+  mỗi tháng; actual50/75/90/100 và forecast100 qua SNS. Theo dõi chi phí AWS
+  toàn account trước credit/refund; phí registrar ngoài AWS vẫn phải cộng
+  vào forecast thủ công. Budget không hard cap; email cần xác nhận, forecast
+  account mới có thể chưa có dữ liệu. forecast_total_usd bắt buộc <=150.
+  Alarm vận hành mặc định: credits<24, DB connections>40, free memory<256MiB,
+  free storage<4GiB, target latency>2s, 5xx>5/60s; không phải SLA sản phẩm.
+  Agent chỉ thu metrics, không ship Docker/application log chưa redact token;
+  log groups retention7 ngày đã khai báo nhưng chưa chứng minh log delivery.
+- Kiểm chứng local bằng Terraform1.16.2: validate cả hai root đạt;
+  terraform test: bootstrap2 + môi trường5 đều đạt, dùng mock provider,
+  không gọi AWS. Có positive topology và negative input: sai account,
+  forecast151, PostgreSQL17, frontend localhost HTTP, kỳ budget đảo ngược.
+  Python unittest discover -s infra/environments/cloud-course/tests -p 'test_*.py'
+  đạt20 tests:14 mount/data,3 network/syntax,2 native storage-protection
+  và1 native dependency-graph kiểm tra thứ tự maintenance/ba serving rules.
+  Hai test protection chạy terraform plan -destroy -refresh=false với state
+  fixture/local backend, fake credentials, provider mirror đã cài và proxy
+  chặn network; Terraform thật từ chối vì lifecycle.prevent_destroy cho
+  state/media/artifacts/RDS và cả hai data volumes. Không chạy destroy/apply AWS.
+- Các kiểm chứng trên không chứng minh AMI/cloud-init boot thật, SSM/SNS
+  delivery, IAM/S3 instance role, RDS/network, ACM/ALB/DNS hay chi phí thực tế.
+  Local đã chạy; không đổi hooks/CI/branch protection và chưa xác minh chúng.
+- AWS CLI read-only sts get-caller-identity --profile ecommerce thất bại do
+  SSO token hết hạn. Không refresh token/đăng nhập thay người dùng. AMI ID,
+  PostgreSQL16 minor, account/quota và dự toán mới vì vậy chưa được xác minh;
+  không đặt default AMI/minor/domain/frontend giả trong production.
+- Handoff trước live plan: aws sso login --profile ecommerce; xác minh account/
+  role/quota, resolve Canonical Ubuntu24 amd64 AMI từ public SSM parameter
+  rồi pin ubuntu_ami_id; chọn PostgreSQL16 minor đang available rồi pin
+  postgres_engine_version. Cung cấp project_start_at/project_end_at UTC,
+  domain đã mua, frontend_origin HTTPS, contact_email, release SHA,
+  final_snapshot_identifier duy nhất và all-in forecast đã duyệt.
+  Backend file lấy từ bootstrap output backend_config, profile/backend auth
+  đặt ở operator, không Git. Chưa apply bootstrap hoặc môi trường.
+- Sau phê duyệt chi phí/apply riêng: tạo/import hosted zone được sở hữu,
+  operator trỏ NS tại registrar trước apply phần ACM validation/listener;
+  không mua domain hoặc tự chiếm zone đã tồn tại. Giữ maintenance trong mọi
+  Terraform plan/apply và reconcile/import rule nếu lifecycle đã tái tạo.
+  Bootstrap DB/secrets, renderer và release/lifecycle/watchdog thuộc bước5–7
+  vẫn chưa triển khai; không tạo Lambda/Scheduler trỏ tới handler giả.
+  Chưa được deploy app/mở public từ kết quả Terraform local này.
 
 
 ## Context
@@ -184,12 +258,13 @@ Ba large và một medium có 8 vCPU burst/28 GiB RAM; CPU baseline gộp khoả
 - Release là commit SHA + ECR immutable image digest, không dùng latest. ECR lifecycle chỉ xóa untagged image sau7 ngày; script release giữ tagged mười release gần nhất và luôn loại manifest current/previous khỏi danh sách xóa, dù chúng cũ hơn mười release.
 
 ### 3. Làm S3 dùng IAM role, không nhúng access key
-- Trước thay đổi, MediaConfig/MediaProperties/MediaStorage của Identity và MediaS3Config/MediaProperties/S3MediaStorage của Product ép static provider, endpoint override và path-style. Code awsMode đã được triển khai/kiểm chứng local theo tiến độ ở đầu file; riêng IAM policy và live instance-role proof vẫn chưa hoàn tất.
+- Trước thay đổi, MediaConfig/MediaProperties/MediaStorage của Identity và MediaS3Config/MediaProperties/S3MediaStorage của Product ép static provider, endpoint override và path-style. Code awsMode và IAM Terraform policy đã được triển khai/kiểm chứng local theo tiến độ ở đầu file; live instance-role proof vẫn chưa hoàn tất.
 - Thêm component cuối boolean awsMode vào cả hai MediaProperties, bind identity.media.aws-mode / product.media.aws-mode (default false). Trước thay record, dùng lsp references và cập nhật toàn bộ constructor callsites/test cùng edit. Không tạo alias/constructor cũ.
 - awsMode=false giữ SeaweedFS/local behavior hiện tại. awsMode=true: cả S3Client và S3Presigner dùng DefaultCredentialsProvider, region/bucket config; không endpointOverride, không path-style, không dùng static key dù local defaults còn tồn tại. AWS env: IDENTITY_MEDIA_AWS_MODE=true / PRODUCT_MEDIA_AWS_MODE=true, *_MEDIA_REGION=ap-southeast-1, *_MEDIA_BUCKET=<Terraform output>. Không inject AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY.
 - Trong ensureBucket của hai storage: AWS mode chỉ HeadBucket; 403/404 hoặc SDK failure trả lỗi storage unavailable hiện có, không CreateBucket; local vẫn auto-create. Chỉ đánh dấu bucketReady sau HEAD thành công. Terraform là owner bucket AWS.
 - IAM A chỉ ListBucket/GetObject/PutObject cần cho avatars/*; B chỉ tmp/product_media/* và tmp/review_media/* (MediaPurpose hiện chỉ PRODUCT_MEDIA/REVIEW_MEDIA). Không xóa tmp/* bằng lifecycle vì attached media hiện tham chiếu trực tiếp key. C/D không có quyền S3 media. Không cấp CreateBucket cho app.
 - Khi viết IAM, tách bucket-level permission khỏi object-prefix permission: [HeadBucket cần s3:ListBucket](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadBucket.html) trên bucket và request HEAD không có s3:prefix. Xác minh policy prefix không vô tình từ chối HEAD; không tự nới object GetObject/PutObject ra ngoài prefix đã chốt hoặc thêm CreateBucket để chữa403. Nếu yêu cầu giới hạn cả listing theo prefix không tương thích HEAD, cần chốt policy trước apply, không âm thầm nới quyền.
+- Quyết định người dùng khi triển khai Terraform: cho A/B ListBucket toàn bucket media để phục vụ HeadBucket; chấp nhận khả năng liệt kê tên object toàn bucket. Giới hạn object GetObject/PutObject ở các prefix đã chốt vẫn giữ nguyên, C/D không có quyền media và không app nào CreateBucket.
 - Thêm test consumer-visible: ký URL AWS có session credential token, hostname S3 Singapore và upload/read thực tế bằng instance role; SeaweedFS tests tiếp tục chạy được. Bucket thiếu/denied không được tự tạo và phải trả SERVICE_UNAVAILABLE. Không fake AWS bằng chỉnh state trình duyệt.
 
 ### 4. Tạo Terraform và bảo vệ dữ liệu
@@ -250,7 +325,7 @@ Ba large và một medium có 8 vCPU burst/28 GiB RAM; CPU baseline gộp khoả
 ## Critical files & anchors
 - compose.yaml: anchors x-eureka-client, env tokens/URLs và simulator network namespace — nguồn inventory runtime, không copy default dev secret lên AWS.
 - gateway-service/src/main/java/com/example/gateway_service/routing/ProxiedRequestHeaders.java: filter — dùng request đã normalize sau ALB; normalize phải chạy trước cả rate limit và filter này, giữ anti-spoof/local behavior.
-- identity-service/src/main/java/com/example/identity_service/config/MediaConfig.java: client/presigner/credentials — static provider hiện tại chặn IAM role.
+- identity-service/src/main/java/com/example/identity_service/config/MediaConfig.java: awsMode chọn DefaultCredentialsProvider và regional S3; local vẫn static credentials/path-style. Chỉ bật AWS mode trong runtime đã cấu hình.
 - product-service/src/main/java/com/example/product_service/media/service/S3MediaStorage.java: ensureBucket/createBucket — AWS bucket do Terraform tạo, không ứng dụng.
 - notification-service/src/main/java/com/example/notification_service/config/NotificationKafkaConfig.java: @KafkaListener và NotificationEventHandler.handle — mismatch topic là gate chức năng thật, không hạ tầng tự chữa.
 
