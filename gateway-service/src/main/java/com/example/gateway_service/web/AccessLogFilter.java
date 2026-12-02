@@ -1,5 +1,6 @@
 package com.example.gateway_service.web;
 
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -60,11 +61,15 @@ class AccessLogFilter implements WebFilter {
 		ServerHttpRequest request = exchange.getRequest();
 		long millis = (System.nanoTime() - start) / 1_000_000;
 		RequestIds.withMdc(exchange, () -> log.info("{} {} {} {}ms client={}", request.getMethod(),
-				request.getPath().value(), outcome, millis, clientIp(request)));
+				request.getPath().value(), outcome, millis, clientIp(exchange)));
 	}
 
-	private static String clientIp(ServerHttpRequest request) {
-		InetSocketAddress remote = request.getRemoteAddress();
+	private static String clientIp(ServerWebExchange exchange) {
+		InetAddress normalized = exchange.getAttribute(AlbProxyFilter.CLIENT_ADDRESS_ATTRIBUTE);
+		if (normalized != null) {
+			return normalized.getHostAddress();
+		}
+		InetSocketAddress remote = exchange.getRequest().getRemoteAddress();
 		return remote != null && remote.getAddress() != null ? remote.getAddress().getHostAddress() : "unknown";
 	}
 

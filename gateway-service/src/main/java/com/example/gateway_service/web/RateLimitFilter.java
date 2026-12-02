@@ -36,12 +36,12 @@ import reactor.core.publisher.Mono;
  * <li>General tier ({@code gateway.rate-limit.general}): every other request except {@code /actuator/health} (probes);
  * CORS preflights are answered before this filter and not counted.</li>
  * </ul>
- * The IP is the connection's address, never a client-sent {@code X-Forwarded-For}, so faking that header doesn't reset
- * the count. Counters live in this instance's memory: with N gateway instances the real limit is up to N times the
- * configured one (SAD C.5; no shared store, REQ-ENG-010). identity-service keeps its own per-IP limits behind this.
+ * The IP is the request's connection address (normalized from ALB's final XFF literal only in explicit ALB mode).
+ * A forged prefix cannot reset the count. Counters live in this instance's memory: with N gateway instances the real
+ * limit is up to N times the configured one (SAD C.5; no shared store, REQ-ENG-010).
  */
 @Component
-@Order(Ordered.HIGHEST_PRECEDENCE + 3)
+@Order(Ordered.HIGHEST_PRECEDENCE + 4)
 class RateLimitFilter implements WebFilter {
 
 	private static final Logger log = LoggerFactory.getLogger(RateLimitFilter.class);

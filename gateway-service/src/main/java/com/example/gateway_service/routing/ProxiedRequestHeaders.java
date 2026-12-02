@@ -18,10 +18,10 @@ import org.springframework.web.server.ServerWebExchange;
  * <li>Removed: identity headers a client could forge ({@code X-User-Id}, {@code X-Actor-Id}, {@code X-Actor-Type},
  * {@code X-Permissions}); services take the user from the verified token's {@code sub}. Also the service credential
  * {@code X-Service-Token}, so the gateway can never carry one.</li>
- * <li>Replaced: {@code Forwarded} and {@code X-Forwarded-*}. The gateway is the edge, so nothing a client sends there is
- * trusted: {@code X-Forwarded-For} is exactly the address of the connection, so per-IP limits downstream (identity's
- * register, forgot-password, login) see the real client and cannot be dodged by faking the header.
- * {@code X-Forwarded-Proto}, {@code -Host} and {@code -Port} describe the request the gateway received.</li>
+ * <li>Replaced: {@code Forwarded} and {@code X-Forwarded-*}. Direct/local traffic uses the connection itself.
+ * Explicit ALB mode first normalizes the request from a trusted peer and the final appended IP, never the client
+ * prefix. These values then describe the same client/URI used by rate limits and security, including downstream
+ * Identity's per-IP limits.</li>
  * </ul>
  * Everything else ({@code Authorization}, {@code Content-Type}, {@code Idempotency-Key}, {@code Accept-Language},
  * {@code If-Match}, {@code X-Request-Id}, cookies) passes through; hop-by-hop headers are removed by the gateway's own

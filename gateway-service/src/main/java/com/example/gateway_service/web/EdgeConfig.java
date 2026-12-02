@@ -5,7 +5,7 @@ import org.springframework.context.annotation.Configuration;
 
 /** Binds {@link EdgeProperties} for the edge filters ({@link CorsFilter}, {@link RateLimitFilter}, {@link BodySizeFilter}). */
 @Configuration
-@EnableConfigurationProperties(EdgeProperties.class)
+@EnableConfigurationProperties({ EdgeProperties.class, AlbProxyProperties.class })
 class EdgeConfig {
 
 }
