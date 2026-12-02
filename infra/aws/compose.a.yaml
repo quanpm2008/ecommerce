@@ -142,15 +142,19 @@ services:
       <<: *eureka
       SERVER_ADDRESS: ${HOST_A_PRIVATE_IP:?Set Terraform host A private IP}
       SERVER_PORT: "8081"
-      # Keep ALB maintenance enabled until the planned normalization filter is verified.
+      # Public listener stays in maintenance until live ALB/SG/HTTPS checks pass.
       SERVER_FORWARD_HEADERS_STRATEGY: none
+      GATEWAY_ALB_ENABLED: "true"
+      GATEWAY_ALB_TRUSTED_CIDRS: ${ALB_TRUSTED_CIDRS:?Set Terraform ALB subnet CIDRs}
+      GATEWAY_ALB_PUBLIC_ORIGIN: ${API_PUBLIC_ORIGIN:?Set actual HTTPS API origin}
       EUREKA_INSTANCE_INSTANCE_ID: gateway-service:${HOST_A_PRIVATE_IP:?Set Terraform host A private IP}:8081
       EUREKA_INSTANCE_NON_SECURE_PORT: "8081"
       GATEWAY_JWT_JWK_SET_URI: http://identity-service:8083/.well-known/jwks.json
       GATEWAY_CORS_ALLOWED_ORIGINS: ${FRONTEND_ORIGIN:?Set actual HTTPS frontend origin}
-      REQUIRED_HTTPS_ENV_KEYS: GATEWAY_CORS_ALLOWED_ORIGINS
+      REQUIRED_HTTPS_ENV_KEYS: GATEWAY_CORS_ALLOWED_ORIGINS GATEWAY_ALB_PUBLIC_ORIGIN
     volumes:
       - *guard
     healthcheck:
       <<: *health
+      # Private bind: only exact local socket health is exempt, never API traffic or the host subnet.
       test: ["CMD", "curl", "-fsS", "http://${HOST_A_PRIVATE_IP:?Set Terraform host A private IP}:8081/actuator/health"]
