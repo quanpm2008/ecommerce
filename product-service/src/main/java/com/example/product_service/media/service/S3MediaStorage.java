@@ -58,14 +58,18 @@ public class S3MediaStorage {
         if (objectKeyOrUrl.startsWith("http://") || objectKeyOrUrl.startsWith("https://")) {
             return objectKeyOrUrl;
         }
-        return s3Presigner.presignGetObject(request -> request
-                        .signatureDuration(properties.readUrlTtl())
-                        .getObjectRequest(GetObjectRequest.builder()
-                                .bucket(properties.bucket())
-                                .key(objectKeyOrUrl)
-                                .build()))
-                .url()
-                .toString();
+        try {
+            return s3Presigner.presignGetObject(request -> request
+                            .signatureDuration(properties.readUrlTtl())
+                            .getObjectRequest(GetObjectRequest.builder()
+                                    .bucket(properties.bucket())
+                                    .key(objectKeyOrUrl)
+                                    .build()))
+                    .url()
+                    .toString();
+        } catch (SdkException ex) {
+            throw unavailable(ex);
+        }
     }
 
     private void ensureBucket() {
@@ -75,9 +79,12 @@ public class S3MediaStorage {
         try {
             s3Client.headBucket(request -> request.bucket(properties.bucket()));
         } catch (NoSuchBucketException ex) {
+            if (properties.awsMode()) {
+                throw unavailable(ex);
+            }
             createBucket();
         } catch (S3Exception ex) {
-            if (ex.statusCode() != 404) {
+            if (properties.awsMode() || ex.statusCode() != 404) {
                 throw unavailable(ex);
             }
             createBucket();
@@ -97,7 +104,7 @@ public class S3MediaStorage {
     }
 
     private static ResponseStatusException unavailable(SdkException ex) {
-        log.warn("Object storage call failed: {}", ex.getMessage());
+        log.warn("Object storage call failed ({})", ex.getClass().getSimpleName());
         return new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Media storage is not available");
     }
 

@@ -13,6 +13,7 @@ public record MediaProperties(
         String secretKey,
         String bucket,
         Duration uploadUrlTtl,
-        Duration readUrlTtl
+        Duration readUrlTtl,
+        boolean awsMode
 ) {
 }
