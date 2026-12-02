@@ -1,0 +1,265 @@
+#!/bin/bash
+set -euo pipefail
+umask 022
+export DEBIAN_FRONTEND=noninteractive
+
+. /etc/os-release
+if [ "$ID" != ubuntu ] || [ "$VERSION_ID" != 24.04 ] || [ "$(dpkg --print-architecture)" != amd64 ]; then
+  echo 'This bootstrap requires Ubuntu 24.04 amd64.' >&2
+  exit 1
+fi
+
+# The host security groups allow HTTPS, not plaintext package downloads.
+python3 - <<'PY'
+from pathlib import Path
+for path in (Path('/etc/apt/sources.list'), Path('/etc/apt/sources.list.d/ubuntu.sources')):
+    if path.exists():
+        content = path.read_text()
+        path.write_text(content.replace('http://', 'https://'))
+PY
+# EIP association follows instance creation; wait for that explicit network prerequisite.
+python3 - <<'ECOMMERCE_NETWORK'
+import urllib.error
+import urllib.request
+import time
+for attempt in range(12):
+    try:
+        with urllib.request.urlopen('https://download.docker.com/linux/ubuntu/gpg', timeout=5):
+            break
+    except (urllib.error.URLError, TimeoutError):
+        if attempt == 11:
+            raise SystemExit('HTTPS bootstrap network is unavailable after waiting for EIP association')
+        time.sleep(5)
+ECOMMERCE_NETWORK
+apt-get update
+apt-get install -y ca-certificates curl jq python3 postgresql-client unzip util-linux e2fsprogs
+
+# Package installation must not start Docker before the persistent-data guards exist.
+systemctl mask docker.service docker.socket
+install -d -m 0755 /etc/apt/keyrings
+curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+  https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+chmod 0644 /etc/apt/keyrings/docker.asc
+cat > /etc/apt/sources.list.d/docker.sources <<'DOCKER_REPOSITORY'
+Types: deb
+URIs: https://download.docker.com/linux/ubuntu
+Suites: noble
+Components: stable
+Architectures: amd64
+Signed-By: /etc/apt/keyrings/docker.asc
+DOCKER_REPOSITORY
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+  https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o "$work/awscliv2.zip"
+unzip -q "$work/awscliv2.zip" -d "$work"
+"$work/aws/install" --update
+
+# Canonical images may ship the SSM snap; do not run two SSM agents.
+if command -v snap >/dev/null 2>&1 && snap list amazon-ssm-agent >/dev/null 2>&1; then
+  snap remove amazon-ssm-agent
+fi
+curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+  'https://s3.${region}.amazonaws.com/amazon-ssm-${region}/latest/debian_amd64/amazon-ssm-agent.deb' \
+  -o "$work/amazon-ssm-agent.deb"
+dpkg -i "$work/amazon-ssm-agent.deb"
+systemctl enable --now amazon-ssm-agent.service
+curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+  'https://amazoncloudwatch-agent-${region}.s3.${region}.amazonaws.com/ubuntu/amd64/latest/amazon-cloudwatch-agent.deb' \
+  -o "$work/amazon-cloudwatch-agent.deb"
+dpkg -i "$work/amazon-cloudwatch-agent.deb"
+
+install -d -m 0755 /usr/local/sbin
+cat > /usr/local/sbin/ecommerce-data-mount <<'ECOMMERCE_DATA_MOUNT'
+#!/bin/bash
+set -euo pipefail
+umask 022
+volume_id='${data_volume_id}'
+mount_path='${data_mount_path}'
+host_key='${host_key}'
+fstab_path=/etc/fstab
+mode="$1"
+fail() { echo "Persistent-data guard: $*" >&2; exit 1; }
+[ "$mode" = mount ] || [ "$mode" = check ] || fail 'expected mount or check'
+case "$host_key:$mount_path" in
+  c:/srv/ecommerce/simulator) owner=10001:10001 ;;
+  d:/srv/ecommerce/kafka) owner=1000:1000 ;;
+  *) fail 'unexpected data host or mount path' ;;
+esac
+[[ "$volume_id" =~ ^vol-[0-9a-f]+$ ]] || fail 'invalid EBS volume identity'
+serial_expected=$(printf '%s' "$volume_id" | tr -d '-')
+device=''
+for ((attempt=0; attempt<60; attempt++)); do
+  devices=$(lsblk -dn -o PATH,SERIAL) || fail 'cannot enumerate EBS devices'
+  matches=0
+  while read -r candidate serial rest; do
+    if [ "$serial" = "$serial_expected" ] || [ "$serial" = "$volume_id" ]; then
+      device="$candidate"
+      matches=$((matches + 1))
+    fi
+  done <<< "$devices"
+  [ "$matches" -le 1 ] || fail 'ambiguous EBS identity'
+  [ "$matches" -ne 0 ] && break
+  sleep 2
+done
+[ -n "$device" ] || fail "EBS volume $volume_id did not appear within 120 seconds"
+# Only a whole-volume filesystem is supported; never overwrite a partition table.
+[ "$(lsblk -nr -o TYPE "$device")" = disk ] || fail 'unexpected disk layout'
+major_minor=$(lsblk -dn -o MAJ:MIN "$device") || fail 'cannot read device identity'
+[[ "$major_minor" =~ ^[0-9]+:[0-9]+$ ]] || fail 'invalid device identity'
+
+mounted_identity=''
+if mounted_identity=$(findmnt --mountpoint "$mount_path" -rn -o MAJ:MIN); then
+  [ "$mounted_identity" = "$major_minor" ] || fail 'mount path is occupied by another device'
+else
+  status=$?
+  [ "$status" -eq 1 ] || fail 'cannot inspect mount path'
+fi
+mounts=$(findmnt -rn -o MAJ:MIN,TARGET) || fail 'cannot inspect mounted devices'
+while read -r mounted_device target; do
+  if [ "$mounted_device" = "$major_minor" ] && [ "$target" != "$mount_path" ]; then
+    fail 'data device is mounted at another path'
+  fi
+done <<< "$mounts"
+
+probe_status=0
+probe=$(blkid -p -o export "$device") || probe_status=$?
+if [ "$probe_status" -eq 2 ]; then
+  [ "$mode" = mount ] || fail 'data filesystem is missing'
+  [ -z "$mounted_identity" ] || fail 'mounted filesystem could not be identified'
+  # Exit 2 from blkid alone is NOT evidence that formatting is safe.
+  signatures=$(wipefs --no-act --json "$device") || fail 'cannot inspect disk signatures'
+  printf '%s' "$signatures" | python3 -c 'import json, sys; data = json.load(sys.stdin); sys.exit(0 if data.get("signatures") == [] else 1)' \
+    || fail 'unknown filesystem or partition signature'
+  # A blank replacement must not silently replace an existing fstab identity.
+  python3 - "$fstab_path" "$mount_path" <<'PY'
+from pathlib import Path
+import sys
+for line in Path(sys.argv[1]).read_text().splitlines():
+    fields = line.split()
+    if fields and not fields[0].startswith('#') and len(fields) >= 2 and fields[1] == sys.argv[2]:
+        raise SystemExit('Refusing to initialize a device for an existing fstab identity')
+PY
+  size=$(blockdev --getsize64 "$device") || fail 'cannot read disk size'
+  [[ "$size" =~ ^[1-9][0-9]*$ ]] || fail 'invalid disk size'
+  # This full read happens only for first initialization. No recognizable signature
+  # does not exclude an unknown filesystem, so require an entirely zero-filled disk.
+  cmp --silent --bytes="$size" "$device" /dev/zero || fail 'disk is nonblank or unreadable; refusing to format'
+  mkfs.ext4 -q "$device"
+  probe=$(blkid -p -o export "$device") || fail 'cannot identify initialized filesystem'
+elif [ "$probe_status" -ne 0 ]; then
+  fail 'filesystem probe failed; refusing to format'
+fi
+fs_type=''
+fs_uuid=''
+while IFS='=' read -r key value; do
+  case "$key" in
+    TYPE) fs_type="$value" ;;
+    UUID) fs_uuid="$value" ;;
+    PTTYPE) fail 'partition tables are not supported' ;;
+  esac
+done <<< "$probe"
+[ "$fs_type" = ext4 ] || fail 'existing filesystem is not ext4'
+[[ "$fs_uuid" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] \
+  || fail 'filesystem UUID is missing or invalid'
+
+python3 - "$fstab_path" "$mount_path" "$fs_uuid" "$mode" <<'PY'
+from pathlib import Path
+import sys
+path, target, uuid, mode = sys.argv[1:]
+fstab = Path(path)
+content = fstab.read_text()
+entries = []
+for line in content.splitlines():
+    fields = line.split()
+    if not fields or fields[0].startswith('#'):
+        continue
+    if len(fields) >= 2 and (fields[1] == target or fields[0] == f'UUID={uuid}'):
+        entries.append(fields)
+if entries:
+    if len(entries) != 1 or len(entries[0]) < 4 or entries[0][:3] != [f'UUID={uuid}', target, 'ext4']:
+        raise SystemExit('Conflicting persistent-data fstab identity')
+elif mode == 'check':
+    raise SystemExit('Persistent-data fstab entry is missing')
+else:
+    with fstab.open('a') as output:
+        if content and not content.endswith('\n'):
+            output.write('\n')
+        output.write(f'UUID={uuid} {target} ext4 defaults,nosuid,nodev,nofail,x-systemd.device-timeout=120s 0 2\n')
+PY
+
+if [ "$mode" = mount ] && [ -z "$mounted_identity" ]; then
+  mkdir -p -- "$mount_path"
+  [ -z "$(find "$mount_path" -mindepth 1 -maxdepth 1 -print -quit)" ] || fail 'unmounted data directory is not empty'
+  mount -- "$mount_path"
+fi
+[ "$(findmnt --mountpoint "$mount_path" -rn -o MAJ:MIN)" = "$major_minor" ] || fail 'required data mount is absent'
+[ "$(findmnt --mountpoint "$mount_path" -rn -o UUID)" = "$fs_uuid" ] || fail 'mounted filesystem UUID does not match'
+if [ "$mode" = mount ]; then
+  chown "$owner" -- "$mount_path"
+  chmod 0750 -- "$mount_path"
+fi
+ECOMMERCE_DATA_MOUNT
+chmod 0755 /usr/local/sbin/ecommerce-data-mount
+
+if [ -n '${data_volume_id}' ]; then
+  # apache/kafka:4.4.0 amd64 /etc/passwd and /etc/group both identify appuser as 1000.
+  # Inspected image: sha256:76af3d0116abbb33b4cd964af410d4921c33d1f663e7a95d5453a9c35a84869b.
+  /usr/local/sbin/ecommerce-data-mount mount
+  mount_unit=$(systemd-escape --path --suffix=mount '${data_mount_path}')
+  cat > /etc/systemd/system/ecommerce-data.service <<'ECOMMERCE_DATA_UNIT'
+[Unit]
+Description=Verify and mount the assigned ecommerce EBS data volume
+After=local-fs.target
+Before=docker.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=15min
+ExecStart=/usr/local/sbin/ecommerce-data-mount mount
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+ECOMMERCE_DATA_UNIT
+  install -d -m 0755 /etc/systemd/system/docker.service.d
+  cat > /etc/systemd/system/docker.service.d/ecommerce-data.conf <<ECOMMERCE_DOCKER_GUARD
+[Unit]
+Requires=ecommerce-data.service
+After=ecommerce-data.service $mount_unit
+RequiresMountsFor=${data_mount_path}
+BindsTo=$mount_unit
+
+[Service]
+ExecStartPre=/usr/local/sbin/ecommerce-data-mount check
+ECOMMERCE_DOCKER_GUARD
+  systemctl daemon-reload
+  systemctl enable ecommerce-data.service
+fi
+
+# /run is volatile. Only its parent is created, never fake service configs/secrets.
+cat > /etc/tmpfiles.d/ecommerce-runtime.conf <<'ECOMMERCE_RUNTIME'
+d /run/ecommerce 0750 root 10001 -
+ECOMMERCE_RUNTIME
+systemd-tmpfiles --create /etc/tmpfiles.d/ecommerce-runtime.conf
+
+cat > /opt/aws/amazon-cloudwatch-agent/etc/ecommerce.json <<'ECOMMERCE_CLOUDWATCH_CONFIG'
+${cloudwatch_config}
+ECOMMERCE_CLOUDWATCH_CONFIG
+python3 - <<'PY'
+import json
+from pathlib import Path
+config = json.loads(Path('/opt/aws/amazon-cloudwatch-agent/etc/ecommerce.json').read_text())
+if not isinstance(config, dict) or not isinstance(config.get('metrics'), dict) or set(config) - {'agent', 'metrics'}:
+    raise SystemExit('Only CloudWatch metrics collection is permitted; no logs or traces')
+PY
+/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl \
+  -a fetch-config -m ec2 -c file:/opt/aws/amazon-cloudwatch-agent/etc/ecommerce.json -s
+systemctl enable amazon-cloudwatch-agent.service
+systemctl unmask docker.service docker.socket
+systemctl daemon-reload
+systemctl enable --now docker.service
+# No image pull, application process, credentials, or public-release action belongs here.
