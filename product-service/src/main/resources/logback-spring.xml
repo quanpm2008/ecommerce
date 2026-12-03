@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Logging for every service (same file in each). Console stays Spring Boot's plain text. Two optional JSON-lines
+  destinations are switched on by environment variables, so the monitoring system is chosen per deployment; an unset
+  or empty variable switches that destination off (see ecommerce.logging.OptionalAppenders):
+    LOG_FILE_DIR         directory; writes <dir>/<spring.application.name>.log, rolled daily / 20MB, 7 days kept
+                         (a collector such as Fluent Bit, Vector, Filebeat or Promtail can tail it)
+    LOG_TCP_DESTINATION  host:port; pushes the same JSON lines over TCP (Logstash, Vector, Fluentd, Graylog, ...)
+  Each JSON line has @timestamp, level, logger_name, message, stack_trace (errors), service, and every MDC / key-value
+  field (requestId, and for the audit logger method, path, status, durationMs, client).
+-->
+<configuration>
+	<include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+	<include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+	<springProperty scope="context" name="SERVICE" source="spring.application.name" defaultValue="unknown"/>
+
+	<appender name="JSON_FILE" class="ecommerce.logging.OptionalAppenders$File">
+		<dir>${LOG_FILE_DIR:-}</dir>
+		<service>${SERVICE}</service>
+		<rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+			<fileNamePattern>${LOG_FILE_DIR:-.}/${SERVICE}.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+			<maxFileSize>20MB</maxFileSize>
+			<maxHistory>7</maxHistory>
+		</rollingPolicy>
+		<encoder class="net.logstash.logback.encoder.LogstashEncoder">
+			<customFields>{"service":"${SERVICE}"}</customFields>
+		</encoder>
+	</appender>
+
+	<appender name="JSON_TCP" class="ecommerce.logging.OptionalAppenders$Tcp">
+		<target>${LOG_TCP_DESTINATION:-}</target>
+		<encoder class="net.logstash.logback.encoder.LogstashEncoder">
+			<customFields>{"service":"${SERVICE}"}</customFields>
+		</encoder>
+	</appender>
+
+	<root level="INFO">
+		<appender-ref ref="CONSOLE"/>
+		<appender-ref ref="JSON_FILE"/>
+		<appender-ref ref="JSON_TCP"/>
+	</root>
+</configuration>

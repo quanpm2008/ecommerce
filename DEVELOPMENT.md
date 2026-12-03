@@ -69,6 +69,17 @@ Running `bash up.sh` again rebuilds and recreates services as needed. After chan
 docker compose -p ecommerce logs -f identity-service
 ```
 
+Every service prints plain text to the console, with the request id in each line (`ERROR [req-id] ...`). On top of that, each service can write or push the same logs as JSON lines (one object per line: `@timestamp`, `level`, `logger_name`, `message`, `stack_trace` for errors, `service`, `requestId`). Both destinations are off until you set an environment variable, and they can be used together, so the monitoring system is chosen per deployment:
+
+| Variable | Effect |
+|---|---|
+| `LOG_FILE_DIR` | Writes `<dir>/<service-name>.log` (rolled daily or at 20 MB, 7 days kept). Any collector (Fluent Bit, Vector, Filebeat, Promtail) can tail it and ship it to Loki, Elasticsearch, etc. |
+| `LOG_TCP_DESTINATION` | `host:port`. Pushes the same JSON lines over TCP (Logstash `json_lines`, Vector, Fluentd, Graylog, ...). |
+
+For a service run from the host, export them before `mvn spring-boot:run` / `java -jar`. In Docker, set them in `.env` (compose passes them to every service); a file written inside a container stays in the container, so with Docker prefer `LOG_TCP_DESTINATION`.
+
+Besides ordinary application logs, every service writes one **request audit line** per request (logger `audit.request`; the gateway's is `gateway.access`) with `method`, `path`, `status`, `durationMs`, `client` and the `requestId`. The gateway creates the request id and forwards it as `X-Request-Id`, so searching one `requestId` across the services' logs follows a request end to end. Health checks and Eureka traffic are not audited; query strings, headers and bodies are never logged. Unhandled exceptions are logged at ERROR with the stack trace.
+
 ## Option 2 — Run a service locally, with infrastructure in Docker
 
 Start Eureka and object storage (no local database is needed for Supabase):
