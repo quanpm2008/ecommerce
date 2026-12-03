@@ -63,6 +63,11 @@ class OrderReadController {
 				null, null, overdue, sort, page, size), bearer);
 	}
 
+	@GetMapping("/admin/stats")
+	Map<String, Object> stats(@RequestParam(required = false) String from, @RequestParam(required = false) String to) {
+		return reads.adminStats(from, to);
+	}
+
 	@GetMapping("/admin/orders/{id}")
 	Map<String, Object> detail(@PathVariable UUID id, @RequestHeader("Authorization") String bearer) {
 		return reads.adminDetail(id, bearer);

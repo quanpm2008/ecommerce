@@ -53,7 +53,8 @@ public class OrderSecurityConfig {
 		var customerList = paths.matcher(HttpMethod.GET, "/api/v1/orders/me");
 		var sellerList = paths.matcher(HttpMethod.GET, "/api/v1/orders/seller/orders");
 		var adminRead = new OrRequestMatcher(paths.matcher(HttpMethod.GET, "/api/v1/orders/admin/orders"),
-				paths.matcher(HttpMethod.GET, "/api/v1/orders/admin/orders/{id}"));
+				paths.matcher(HttpMethod.GET, "/api/v1/orders/admin/orders/{id}"),
+				paths.matcher(HttpMethod.GET, "/api/v1/orders/admin/stats"));
 		var customerCancel = paths.matcher(HttpMethod.POST, "/api/v1/orders/me/{orderId}/cancel");
 		var customerConfirm = paths.matcher(HttpMethod.POST, "/api/v1/orders/me/{orderId}/confirm-receipt");
 		var sellerDetail = paths.matcher(HttpMethod.GET, "/api/v1/orders/seller/orders/{orderId}");

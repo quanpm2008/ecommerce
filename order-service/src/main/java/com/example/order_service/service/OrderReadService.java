@@ -4,6 +4,7 @@ import com.example.order_service.client.OrderAdminIdentityClient;
 import com.example.order_service.client.PaymentCheckoutClient;
 import com.example.order_service.dto.response.CheckoutResponse.FirstItem;
 import com.example.order_service.dto.response.CheckoutResponse.Seller;
+import com.example.order_service.entity.CheckoutSession;
 import com.example.order_service.entity.Order;
 import com.example.order_service.entity.Order.Status;
 import com.example.order_service.entity.OrderItem;
@@ -15,6 +16,9 @@ import com.example.order_service.service.OrderLifecycleService.Rejected;
 import feign.FeignException;
 import jakarta.persistence.criteria.Predicate;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,6 +37,9 @@ import org.springframework.stereotype.Service;
 
 @Service
 public class OrderReadService {
+	private static final ZoneId REPORT_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+	private static final List<Status> STATS_STATUSES = List.of(Status.PAID, Status.PACKING, Status.DELIVERED,
+			Status.CONFIRMED, Status.CANCELLED);
 	private static final List<Status> SELLER_OPEN = List.of(Status.PAID, Status.PACKING, Status.DELIVERED);
 	private final CheckoutOrderRepository orders;
 	private final CheckoutSessionJpaRepository sessions;
@@ -81,6 +88,43 @@ public class OrderReadService {
 		data.put("checkoutSession", new Checkout(session.getCheckoutSessionId(), status,
 				session.getExpiresAt(), session.getPaidAt()));
 		return Map.of("data", data);
+	}
+
+	/**
+	 * Operational progress for Admin (API §6.4, UC-E02; ADR-05: plain counts, no analytics). {@code from}/{@code to} are
+	 * inclusive GMT+7 calendar days (P-14). {@code countByStatus} and {@code expiredCheckoutCount} cover orders created and
+	 * checkouts expired in that window. The overdue counts are the current waiting queue (same rule as
+	 * {@code /admin/orders?overdue=}), not bound to the window.
+	 */
+	public Map<String, Object> adminStats(String from, String to) {
+		LocalDate first = day(from);
+		LocalDate last = day(to);
+		if (last.isBefore(first)) {
+			throw new Rejected(400, "VALIDATION_ERROR", null);
+		}
+		Instant start = first.atStartOfDay(REPORT_ZONE).toInstant();
+		Instant end = last.plusDays(1).atStartOfDay(REPORT_ZONE).toInstant();
+		Instant now = Instant.now();
+		var counted = new LinkedHashMap<String, Long>();
+		STATS_STATUSES.forEach(status -> counted.put(status.name(), 0L));
+		orders.countByStatus(start, end).stream().filter(row -> counted.containsKey(row.getStatus().name()))
+				.forEach(row -> counted.put(row.getStatus().name(), row.getTotal()));
+		var data = new LinkedHashMap<String, Object>();
+		data.put("countByStatus", counted);
+		data.put("overdueSellerCount", orders.countByStatusInAndSellerActionDueAtLessThanEqual(
+				List.of(Status.PAID, Status.PACKING), now));
+		data.put("overdueCustomerCount", orders.countByStatusAndCustomerConfirmDueAtLessThanEqual(Status.DELIVERED, now));
+		data.put("expiredCheckoutCount", sessions.countByCloseReasonAndExpiresAtGreaterThanEqualAndExpiresAtLessThan(
+				CheckoutSession.CloseReason.EXPIRED, start, end));
+		return Map.of("data", data);
+	}
+
+	private static LocalDate day(String value) {
+		try {
+			return LocalDate.parse(value);
+		} catch (DateTimeParseException | NullPointerException invalid) {
+			throw new Rejected(400, "VALIDATION_ERROR", null);
+		}
 	}
 
 	private Page<Order> limitedCustomerPage(Specification<Order> scope, PageRequest request) {

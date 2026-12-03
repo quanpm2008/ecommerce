@@ -15,6 +15,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.UUID;
 
 @Tag(name = "6. Categories - Admin", description = "Quản trị danh mục (Admin)")
 @RestController
@@ -36,8 +37,8 @@ public class CategoryAdminController {
     @Operation(summary = "Thêm mới danh mục")
     @PostMapping
     public ResponseEntity<ApiResponse<CategoryAdminResponse>> createCategory(@Valid @RequestBody CreateCategoryRequest request) {
-        identityClientAdapter.requirePermission("category:manage");
-        ApiResponse<CategoryAdminResponse> response = categoryService.createCategory(request);
+        UUID actor = identityClientAdapter.requirePermission("category:manage");
+        ApiResponse<CategoryAdminResponse> response = categoryService.createCategory(actor, request);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(response);
     }
@@ -47,16 +48,16 @@ public class CategoryAdminController {
     public ResponseEntity<ApiResponse<CategoryAdminResponse>> updateCategory(
             @PathVariable String categoryId,
             @Valid @RequestBody UpdateCategoryRequest request) {
-        identityClientAdapter.requirePermission("category:manage");
-        ApiResponse<CategoryAdminResponse> response = categoryService.updateCategory(categoryId, request);
+        UUID actor = identityClientAdapter.requirePermission("category:manage");
+        ApiResponse<CategoryAdminResponse> response = categoryService.updateCategory(actor, categoryId, request);
         return ResponseEntity.ok(response);
     }
 
     @Operation(summary = "Xóa danh mục (chỉ xóa được khi danh mục chưa gắn với sản phẩm nào)")
     @DeleteMapping("/{categoryId}")
     public ResponseEntity<Void> deleteCategory(@PathVariable String categoryId) {
-        identityClientAdapter.requirePermission("category:manage");
-        categoryService.deleteCategory(categoryId);
+        UUID actor = identityClientAdapter.requirePermission("category:manage");
+        categoryService.deleteCategory(actor, categoryId);
         return ResponseEntity
                 .status(HttpStatus.NO_CONTENT)
                 .build();

@@ -62,14 +62,14 @@ public class ProductAdminController {
     public ResponseEntity<ApiResponse<AdminProductResponse>> removeProduct(
             @PathVariable UUID productId,
             @Valid @RequestBody RemoveProductRequest request) {
-        identityClientAdapter.requirePermission("product:moderate");
-        return ResponseEntity.ok(ApiResponse.of(productService.removeProductByAdmin(productId, request)));
+        UUID actor = identityClientAdapter.requirePermission("product:moderate");
+        return ResponseEntity.ok(ApiResponse.of(productService.removeProductByAdmin(actor, productId, request)));
     }
 
     @Operation(summary = "Khôi phục sản phẩm đã bị gỡ về trạng thái Tạm ẩn (HIDDEN) trong thời hạn 30 ngày")
     @PostMapping("/{productId}/restore")
     public ResponseEntity<ApiResponse<AdminProductResponse>> restoreProduct(@PathVariable UUID productId) {
-        identityClientAdapter.requirePermission("product:moderate");
-        return ResponseEntity.ok(ApiResponse.of(productService.restoreProductByAdmin(productId)));
+        UUID actor = identityClientAdapter.requirePermission("product:moderate");
+        return ResponseEntity.ok(ApiResponse.of(productService.restoreProductByAdmin(actor, productId)));
     }
 }
