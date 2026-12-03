@@ -4,6 +4,9 @@ x-eureka-client: &eureka-client
       condition: service_healthy
   environment: &eureka-client-env
     SPRING_APPLICATION_JSON: &eureka-url-json '{"eureka":{"client":{"serviceUrl":{"defaultZone":"http://discovery-service:8761/eureka/"}}}}'
+    # Optional log destinations (JSON lines), empty = off; see DEVELOPMENT.md "Logs".
+    LOG_FILE_DIR: ${LOG_FILE_DIR:-}
+    LOG_TCP_DESTINATION: ${LOG_TCP_DESTINATION:-}
     SPRING_DATASOURCE_URL: ${DB_JDBC_URL:?Set DB_JDBC_URL in .env}
     SPRING_DATASOURCE_USERNAME: ${DB_USERNAME:?Set DB_USERNAME in .env}
     SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
@@ -48,6 +51,9 @@ services:
       - ./discovery-service/src:/app/src:ro
     ports:
       - "8761:8761"
+    environment:
+      LOG_FILE_DIR: ${LOG_FILE_DIR:-}
+      LOG_TCP_DESTINATION: ${LOG_TCP_DESTINATION:-}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8761/actuator/health"]
       interval: 5s
@@ -83,6 +89,8 @@ services:
         condition: service_healthy
     environment:
       SPRING_APPLICATION_JSON: *eureka-url-json
+      LOG_FILE_DIR: ${LOG_FILE_DIR:-}
+      LOG_TCP_DESTINATION: ${LOG_TCP_DESTINATION:-}
       # Token keys from identity-service, fetched on the first token (the gateway doesn't wait for identity to start).
       GATEWAY_JWT_JWK_SET_URI: http://identity-service:8083/.well-known/jwks.json
       # The SPA's origin(s), comma-separated (CORS with credentials, decision 0001).

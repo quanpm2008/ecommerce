@@ -59,8 +59,14 @@ class AccessLogFilter implements WebFilter {
 		}
 		ServerHttpRequest request = exchange.getRequest();
 		long millis = (System.nanoTime() - start) / 1_000_000;
-		RequestIds.withMdc(exchange, () -> log.info("{} {} {} {}ms client={}", request.getMethod(),
-				request.getPath().value(), outcome, millis, clientIp(request)));
+		String client = clientIp(request);
+		RequestIds.withMdc(exchange, () -> log.atInfo()
+			.addKeyValue("method", request.getMethod().name())
+			.addKeyValue("path", request.getPath().value())
+			.addKeyValue("status", outcome)
+			.addKeyValue("durationMs", millis)
+			.addKeyValue("client", client)
+			.log("{} {} {} {}ms client={}", request.getMethod(), request.getPath().value(), outcome, millis, client));
 	}
 
 	private static String clientIp(ServerHttpRequest request) {
