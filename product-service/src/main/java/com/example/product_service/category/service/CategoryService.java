@@ -7,6 +7,7 @@ import com.example.product_service.category.dto.UpdateCategoryRequest;
 import com.example.product_service.common.response.ApiResponse;
 
 import java.util.List;
+import java.util.UUID;
 
 public interface CategoryService {
 
@@ -14,10 +15,10 @@ public interface CategoryService {
 
     ApiResponse<List<CategoryAdminResponse>> getAllCategories();
 
-    ApiResponse<CategoryAdminResponse> createCategory(CreateCategoryRequest request);
+    ApiResponse<CategoryAdminResponse> createCategory(UUID actorUserId, CreateCategoryRequest request);
 
-    ApiResponse<CategoryAdminResponse> updateCategory(String categoryId, UpdateCategoryRequest request);
+    ApiResponse<CategoryAdminResponse> updateCategory(UUID actorUserId, String categoryId, UpdateCategoryRequest request);
 
-    ApiResponse<Void> deleteCategory(String categoryId);
+    ApiResponse<Void> deleteCategory(UUID actorUserId, String categoryId);
 
 }

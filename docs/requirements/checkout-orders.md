@@ -161,7 +161,7 @@ Các AT bao phủ nhiều service; hồ sơ này là đầu mối đọc, không
 ## Chênh lệch, đề xuất và câu hỏi còn mở
 
 - **DELTA-01/02/03/04/05:** quote/pay, Cart snapshot internal, Payment charge, close-expired và durable work chưa đồng bộ contract. Đường dẫn xuất hiện trong SAD là thiết kế/đề xuất, chưa phải endpoint chạy được.
-- Bảng API nguồn còn create-session rồi FE gọi Payment, cùng endpoint stats/dashboard; khi sửa phải dùng baseline §5.1/ADR-05 và review delta, không triển khai nguyên luồng cũ.
+- Bảng API nguồn còn create-session rồi FE gọi Payment, cùng endpoint stats/dashboard; khi sửa phải dùng baseline §5.1/ADR-05 và review delta, không triển khai nguyên luồng cũ. **Quyết định 03/12/2026 (người dùng):** `GET /orders/admin/stats` chỉ triển khai bộ đếm vận hành đúng response API §6.4, không biểu đồ/top/export. `from`/`to` (bắt buộc, ngày GMT+7, gồm cả hai đầu, `from <= to`, sai → `400 VALIDATION_ERROR`) giới hạn `countByStatus` (Order theo `created_at`) và `expiredCheckoutCount` (CheckoutSession `EXPIRED` theo `expires_at`); `overdueSellerCount`/`overdueCustomerCount` là hàng chờ hiện tại, cùng quy tắc với `GET /orders/admin/orders?overdue=`, không giới hạn theo `from`/`to`. Cách hiểu này là lựa chọn triển khai vì API không nêu trường ngày; đổi nếu nguồn làm rõ.
 - Nguồn FRD B04 có “mã riêng” nhưng B07/API C-06 đã bỏ mã hiển thị; dùng UUID. B10 dẫn nhầm DB §3.1.3, quy tắc địa chỉ nằm §3.1.4.
 - P-10, P-21a/P-21b, P-36, P-RF-01 và P-19 đã chốt tại [parameters.md](parameters.md). P-01 vẫn tạm 15 phút, chưa chốt; N-06, quote TTL, timeout/lease và cấu hình kỹ thuật chưa được quyết định riêng vẫn còn mở. Hai mốc 7 ngày đã chốt; lịch chạy job không phải khoảng chờ thử lại 1/5/15 phút.
 
