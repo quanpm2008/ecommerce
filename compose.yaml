@@ -237,6 +237,11 @@ services:
       SIMULATOR_WEBHOOK_URL: ${SIMULATOR_WEBHOOK_URL:-http://127.0.0.1:8086/api/v1/payments/webhooks/demo-provider}
       SIMULATOR_WEBHOOK_SECRET: ${PAYMENT_PROVIDER_WEBHOOK_SECRET:-demo-provider-webhook-secret-0123456789}
       SIMULATOR_STATE_FILE: ${SIMULATOR_STATE_FILE:-/tmp/payment-simulator-state.json}
+      SIMULATOR_DB_URL: ${SIMULATOR_DB_URL:-${DB_JDBC_URL:?Set DB_JDBC_URL in .env}}
+      SIMULATOR_DB_USERNAME: ${SIMULATOR_DB_USERNAME:-${DB_USERNAME:?Set DB_USERNAME in .env}}
+      SIMULATOR_DB_PASSWORD: ${SIMULATOR_DB_PASSWORD:-${DB_PASSWORD:?Set DB_PASSWORD in .env}}
+      SIMULATOR_DB_SCHEMA: ${SIMULATOR_DB_SCHEMA:-payment_simulator}
+      SIMULATOR_DB_POOL_SIZE: ${SIMULATOR_DB_POOL_SIZE:-20}
     restart: unless-stopped
 
   product-service:
