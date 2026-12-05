@@ -44,6 +44,7 @@ Các giá trị trong [bảng tham số](parameters.md) lấy từ Thẻ 16 và 
 | Task | Đọc | Biên có thể phải đọc thêm |
 |---|---|---|
 | Auth, Seller, quyền, hồ sơ, địa chỉ, ban | [identity](identity.md) | Order/Finance obligations, Notification |
+| Tổng hợp quản trị viên (Admin: E01–E08, RBAC, API) | [admin](admin.md) | Hồ sơ domain sở hữu từng UC và nguồn API/DB |
 | Product, search, media, tồn hiển thị | [catalog](catalog.md) | Identity G-06, Order Inventory, checkout |
 | Cart/BUY_NOW, preview/pay, tồn, hủy/giao/nhận, deadline | [checkout-orders](checkout-orders.md) | Payment, Finance, Identity, Notification |
 | Charge/refund/simulator, khách thử lại hoàn tiền | [payments](payments.md) | Order CLOSED/PAID, Finance pending, Notification |

@@ -10,6 +10,7 @@ chấp nhận ngày 11/11/2026; nội dung quyết định không đổi khi chu
 | Việc cần làm | Đọc trước | Đọc thêm khi chạm biên |
 |---|---|---|
 | Auth, phiên, User/Seller, hồ sơ, địa chỉ, Admin/ban | [identity](requirements/identity.md) | Quyền/thuật ngữ, Order/Finance obligations, Notification |
+| Tổng hợp quản trị viên (Admin: E01–E08, RBAC, API) | [admin](requirements/admin.md) | Hồ sơ sở hữu từng UC (Identity, Catalog, Finance, Payments) |
 | Product, search, media, tồn hiển thị | [catalog](requirements/catalog.md) | G-06 ở Identity; Inventory tại Order |
 | Cart, BUY_NOW, quote/pay, kho, giao/hủy/nhận, deadline | [checkout-orders](requirements/checkout-orders.md) | Payment, Finance, Identity, Notification |
 | Simulator/Payment/Refund, khách thử lại hoàn tiền | [payments](requirements/payments.md) | Order state và Finance pending |
