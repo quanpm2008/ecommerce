@@ -12,8 +12,31 @@ public record SimulatorConfig(
         String credential,
         URI webhookUrl,
         String webhookSecret,
-        Path stateFile
+        Path stateFile,
+        String dbUrl,
+        String dbUsername,
+        String dbPassword,
+        String dbSchema,
+        int dbPoolSize
 ) {
+    public SimulatorConfig(
+            int port,
+            URI publicOrigin,
+            URI frontendReturnBaseUrl,
+            String credentialHeader,
+            String credential,
+            URI webhookUrl,
+            String webhookSecret,
+            Path stateFile
+    ) {
+        this(port, publicOrigin, frontendReturnBaseUrl, credentialHeader, credential,
+                webhookUrl, webhookSecret, stateFile, null, null, null, "payment_simulator", 20);
+    }
+
+    public boolean usesDatabase() {
+        return dbUrl != null && !dbUrl.isBlank();
+    }
+
     public static SimulatorConfig fromEnv() {
         return fromMap(System.getenv());
     }
@@ -42,6 +65,11 @@ public record SimulatorConfig(
                 nonBlank(env.get("PAYMENT_PROVIDER_WEBHOOK_SECRET"), "demo-provider-webhook-secret-0123456789")
         );
         String statePath = nonBlank(env.get("SIMULATOR_STATE_FILE"), "/tmp/payment-simulator-state.json");
+        String dbUrl = nullable(env.get("SIMULATOR_DB_URL"));
+        String dbUsername = nullable(env.get("SIMULATOR_DB_USERNAME"));
+        String dbPassword = nullable(env.get("SIMULATOR_DB_PASSWORD"));
+        String dbSchema = nonBlank(env.get("SIMULATOR_DB_SCHEMA"), "payment_simulator");
+        int dbPoolSize = parseInt(env.get("SIMULATOR_DB_POOL_SIZE"), 20);
         return new SimulatorConfig(
                 port,
                 publicOrigin,
@@ -50,7 +78,12 @@ public record SimulatorConfig(
                 credential,
                 webhookUrl,
                 webhookSecret,
-                Path.of(statePath)
+                Path.of(statePath),
+                dbUrl,
+                dbUsername,
+                dbPassword,
+                dbSchema,
+                dbPoolSize
         );
     }
 
@@ -63,5 +96,9 @@ public record SimulatorConfig(
 
     private static String nonBlank(String value, String fallback) {
         return value == null || value.isBlank() ? fallback : value.trim();
+    }
+
+    private static String nullable(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 }

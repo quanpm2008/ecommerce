@@ -5,13 +5,18 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
+import com.example.simulator.SimulatorModels.CreatePaymentRequest;
+import com.example.simulator.SimulatorModels.CreateRefundRequest;
 import com.example.simulator.SimulatorModels.FaultMode;
+import com.example.simulator.SimulatorModels.GatewayStatus;
 import com.example.simulator.SimulatorModels.PaymentRecord;
 import com.example.simulator.SimulatorModels.RefundAttemptAbsence;
 import com.example.simulator.SimulatorModels.RefundAttemptRecord;
@@ -20,7 +25,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 
-public final class JsonStateStore {
+public final class JsonStateStore implements SimulatorStore {
+    private static final String REFUND_ATTEMPT_NOT_FOUND = "REFUND_ATTEMPT_NOT_FOUND";
+
     private final Path stateFile;
     private final ObjectMapper mapper;
     private final Map<UUID, PaymentRecord> paymentsById = new LinkedHashMap<>();
@@ -39,88 +46,200 @@ public final class JsonStateStore {
         load();
     }
 
-    public synchronized PaymentRecord findPayment(UUID paymentId) {
-        return paymentsById.get(paymentId);
-    }
-
-    public synchronized PaymentRecord findPaymentByToken(String token) {
-        UUID paymentId = paymentIdsByToken.get(token);
-        return paymentId == null ? null : paymentsById.get(paymentId);
-    }
-
-    public synchronized void savePayment(PaymentRecord record) {
-        paymentsById.put(record.paymentId, record);
-        paymentIdsByToken.put(record.token, record.paymentId);
-        persist();
-    }
-
-    public synchronized RefundAttemptRecord findRefundAttempt(UUID refundId, UUID attemptId) {
-        return refundsByAttempt.get(new AttemptKey(refundId, attemptId));
-    }
-
-    public synchronized List<RefundAttemptRecord> findRefundsByRefundId(UUID refundId) {
-        List<RefundAttemptRecord> list = new ArrayList<>();
-        for (RefundAttemptRecord attempt : refundsByAttempt.values()) {
-            if (refundId.equals(attempt.refundId)) {
-                list.add(attempt);
-            }
-        }
-        return list;
-    }
-
-    public synchronized List<RefundAttemptRecord> findRefundsByPaymentId(UUID paymentId) {
-        List<RefundAttemptRecord> list = new ArrayList<>();
-        for (RefundAttemptRecord attempt : refundsByAttempt.values()) {
-            if (paymentId.equals(attempt.paymentId)) {
-                list.add(attempt);
-            }
-        }
-        return list;
-    }
-
-    public synchronized void saveRefundAttempt(RefundAttemptRecord record) {
-        refundsByAttempt.put(new AttemptKey(record.refundId, record.attemptId), record);
-        persist();
-    }
-
-    public synchronized boolean isAttemptClosedMissing(UUID refundId, UUID attemptId) {
-        return closedMissingAttempts.containsKey(new AttemptKey(refundId, attemptId));
-    }
-
-    public synchronized RefundAttemptAbsence recordOrGetClosedMissingAttempt(
-            UUID refundId, UUID attemptId, java.time.Instant completedAt, String errorCode) {
-        AttemptKey key = new AttemptKey(refundId, attemptId);
-        RefundAttemptAbsence existing = closedMissingAttempts.get(key);
+    @Override
+    public synchronized CreatePaymentTxResult createPayment(CreatePaymentRequest request, String generatedToken, Instant now) {
+        PaymentRecord existing = paymentsById.get(request.paymentId());
         if (existing != null) {
-            return existing;
+            if (!samePaymentRequest(existing, request)) {
+                throw new StoreHttpException(409);
+            }
+            boolean expired = expireIfDue(existing, now);
+            return new CreatePaymentTxResult(copyPayment(existing), FaultMode.NONE, expired, 0L);
+        }
+        if (!now.isBefore(request.expiresAt())) {
+            throw new StoreHttpException(409);
+        }
+        FaultMode fault = consumeNextPaymentFault();
+        PaymentRecord created = new PaymentRecord(request, generatedToken);
+        boolean dispatchWebhook = false;
+        if (fault == FaultMode.REJECT) {
+            created.status = GatewayStatus.FAILED;
+            created.completedAt = now;
+            created.errorCode = "DECLINED";
+            created.lastEventId = UUID.randomUUID();
+            dispatchWebhook = true;
+        }
+        paymentsById.put(created.paymentId, created);
+        paymentIdsByToken.put(created.token, created.paymentId);
+        persist();
+        return new CreatePaymentTxResult(copyPayment(created), fault, dispatchWebhook, lateSuccessDelayMs);
+    }
+
+    @Override
+    public synchronized PaymentTransitionResult queryPayment(UUID paymentId, Instant now) {
+        PaymentRecord payment = paymentsById.get(paymentId);
+        if (payment == null) {
+            throw new StoreHttpException(404);
+        }
+        boolean expired = expireIfDue(payment, now);
+        return new PaymentTransitionResult(copyPayment(payment), expired);
+    }
+
+    @Override
+    public synchronized PaymentTransitionResult refreshExpirationByToken(String token, Instant now) {
+        UUID paymentId = paymentIdsByToken.get(token);
+        if (paymentId == null) {
+            return new PaymentTransitionResult(null, false);
+        }
+        PaymentRecord payment = paymentsById.get(paymentId);
+        if (payment == null) {
+            return new PaymentTransitionResult(null, false);
+        }
+        boolean expired = expireIfDue(payment, now);
+        return new PaymentTransitionResult(copyPayment(payment), expired);
+    }
+
+    @Override
+    public synchronized ConfirmTxResult confirmPayment(String token, GatewayStatus requestedStatus, String requestedError, Instant now) {
+        UUID paymentId = paymentIdsByToken.get(token);
+        PaymentRecord payment = paymentId == null ? null : paymentsById.get(paymentId);
+        if (payment == null) {
+            return new ConfirmTxResult(null, false, false);
+        }
+        boolean expired = expireIfDue(payment, now);
+        if (payment.status != GatewayStatus.PENDING) {
+            return new ConfirmTxResult(copyPayment(payment), true, expired);
+        }
+        payment.status = requestedStatus == GatewayStatus.FAILED ? GatewayStatus.FAILED : GatewayStatus.SUCCESS;
+        payment.completedAt = now;
+        payment.errorCode = payment.status == GatewayStatus.FAILED
+                ? (requestedError != null && !requestedError.isBlank() ? requestedError : "CUSTOMER_DECLINED")
+                : null;
+        payment.lastEventId = UUID.randomUUID();
+        persist();
+        return new ConfirmTxResult(copyPayment(payment), false, true);
+    }
+
+    @Override
+    public synchronized PaymentTransitionResult completePaymentById(UUID paymentId, GatewayStatus status, String errorCode, Instant now) {
+        PaymentRecord payment = paymentsById.get(paymentId);
+        if (payment == null) {
+            return new PaymentTransitionResult(null, false);
+        }
+        boolean expired = expireIfDue(payment, now);
+        if (payment.status == GatewayStatus.PENDING) {
+            payment.status = status == GatewayStatus.FAILED ? GatewayStatus.FAILED : GatewayStatus.SUCCESS;
+            payment.completedAt = now;
+            payment.errorCode = payment.status == GatewayStatus.FAILED ? errorCode : null;
+            payment.lastEventId = UUID.randomUUID();
+            persist();
+            return new PaymentTransitionResult(copyPayment(payment), true);
+        }
+        return new PaymentTransitionResult(copyPayment(payment), expired);
+    }
+
+    @Override
+    public synchronized CreateRefundTxResult createRefund(CreateRefundRequest request, Instant now) {
+        AttemptKey key = new AttemptKey(request.refundId(), request.attemptId());
+        if (closedMissingAttempts.containsKey(key)) {
+            throw new StoreHttpException(409);
+        }
+        RefundAttemptRecord existing = refundsByAttempt.get(key);
+        if (existing != null) {
+            if (!sameRefundRequest(existing, request)) {
+                throw new StoreHttpException(409);
+            }
+            return new CreateRefundTxResult(copyRefund(existing), FaultMode.NONE, false, 0L);
+        }
+        PaymentRecord payment = paymentsById.get(request.paymentId());
+        if (payment == null || payment.status != GatewayStatus.SUCCESS
+                || !payment.providerTransactionId.equals(request.providerTransactionId())) {
+            throw new StoreHttpException(409);
+        }
+        for (RefundAttemptRecord prior : findRefundsByRefundId(request.refundId())) {
+            if (!sameRefundObligation(prior, request) || prior.status != GatewayStatus.FAILED) {
+                throw new StoreHttpException(409);
+            }
+        }
+        long remaining = payment.amountVnd;
+        for (RefundAttemptRecord attempt : findRefundsByPaymentId(request.paymentId())) {
+            if (attempt.status == GatewayStatus.SUCCESS) {
+                remaining -= attempt.amountVnd;
+            }
+        }
+        if (request.amountVnd() > remaining) {
+            throw new StoreHttpException(409);
+        }
+
+        FaultMode fault = consumeNextRefundFault();
+        GatewayStatus status;
+        Instant completedAt;
+        String errorCode;
+        if (fault == FaultMode.REJECT) {
+            status = GatewayStatus.FAILED;
+            completedAt = now;
+            errorCode = "REFUND_DECLINED";
+        } else if (fault == FaultMode.PENDING || fault == FaultMode.LATE_SUCCESS) {
+            status = GatewayStatus.PENDING;
+            completedAt = null;
+            errorCode = null;
+        } else {
+            status = GatewayStatus.SUCCESS;
+            completedAt = now;
+            errorCode = null;
+        }
+        RefundAttemptRecord created = new RefundAttemptRecord(request, status, completedAt, errorCode);
+        boolean dispatchWebhook = status == GatewayStatus.SUCCESS || status == GatewayStatus.FAILED;
+        if (dispatchWebhook) {
+            created.lastEventId = UUID.randomUUID();
+        }
+        refundsByAttempt.put(key, created);
+        persist();
+        return new CreateRefundTxResult(copyRefund(created), fault, dispatchWebhook, lateSuccessDelayMs);
+    }
+
+    @Override
+    public synchronized Object queryRefund(UUID refundId, UUID attemptId, Instant now) {
+        AttemptKey key = new AttemptKey(refundId, attemptId);
+        RefundAttemptRecord existing = refundsByAttempt.get(key);
+        if (existing != null) {
+            return existing.toResponse();
+        }
+        RefundAttemptAbsence absence = closedMissingAttempts.get(key);
+        if (absence != null) {
+            return absence;
         }
         RefundAttemptAbsence created = new RefundAttemptAbsence(
                 refundId,
                 attemptId,
                 "refund-" + attemptId,
-                completedAt,
-                errorCode
+                now,
+                REFUND_ATTEMPT_NOT_FOUND
         );
         closedMissingAttempts.put(key, created);
         persist();
         return created;
     }
 
-    public synchronized FaultMode consumeNextPaymentFault() {
-        FaultMode fault = this.nextPaymentFault;
-        this.nextPaymentFault = FaultMode.NONE;
-        persist();
-        return fault;
+    @Override
+    public synchronized RefundTransitionResult completeRefundAttempt(UUID refundId, UUID attemptId, GatewayStatus status, String errorCode, Instant now) {
+        RefundAttemptRecord attempt = refundsByAttempt.get(new AttemptKey(refundId, attemptId));
+        if (attempt == null) {
+            return new RefundTransitionResult(null, false);
+        }
+        if (attempt.status == GatewayStatus.PENDING) {
+            attempt.status = status == GatewayStatus.FAILED ? GatewayStatus.FAILED : GatewayStatus.SUCCESS;
+            attempt.completedAt = now;
+            attempt.errorCode = attempt.status == GatewayStatus.FAILED ? errorCode : null;
+            attempt.lastEventId = UUID.randomUUID();
+            persist();
+            return new RefundTransitionResult(copyRefund(attempt), true);
+        }
+        return new RefundTransitionResult(copyRefund(attempt), false);
     }
 
-    public synchronized FaultMode consumeNextRefundFault() {
-        FaultMode fault = this.nextRefundFault;
-        this.nextRefundFault = FaultMode.NONE;
-        persist();
-        return fault;
-    }
-
-    public synchronized void configureScenario(FaultMode paymentFault, FaultMode refundFault, Long delayMs) {
+    @Override
+    public synchronized SnapshotState configureScenario(FaultMode paymentFault, FaultMode refundFault, Long delayMs) {
         if (paymentFault != null) {
             this.nextPaymentFault = paymentFault;
         }
@@ -131,21 +250,75 @@ public final class JsonStateStore {
             this.lateSuccessDelayMs = delayMs;
         }
         persist();
+        return snapshot();
     }
 
-    public synchronized long lateSuccessDelayMs() {
-        return lateSuccessDelayMs;
-    }
-
+    @Override
     public synchronized SnapshotState snapshot() {
+        List<PaymentRecord> payments = new ArrayList<>(paymentsById.size());
+        for (PaymentRecord payment : paymentsById.values()) {
+            payments.add(copyPayment(payment));
+        }
+        List<RefundAttemptRecord> refunds = new ArrayList<>(refundsByAttempt.size());
+        for (RefundAttemptRecord attempt : refundsByAttempt.values()) {
+            refunds.add(copyRefund(attempt));
+        }
         return new SnapshotState(
-                new ArrayList<>(paymentsById.values()),
-                new ArrayList<>(refundsByAttempt.values()),
+                payments,
+                refunds,
                 new ArrayList<>(closedMissingAttempts.values()),
                 nextPaymentFault,
                 nextRefundFault,
                 lateSuccessDelayMs
         );
+    }
+
+    private boolean expireIfDue(PaymentRecord payment, Instant now) {
+        if (payment.status == GatewayStatus.PENDING && !now.isBefore(payment.expiresAt)) {
+            payment.status = GatewayStatus.FAILED;
+            payment.completedAt = now;
+            payment.errorCode = "LINK_EXPIRED";
+            payment.lastEventId = UUID.randomUUID();
+            persist();
+            return true;
+        }
+        return false;
+    }
+
+    private FaultMode consumeNextPaymentFault() {
+        FaultMode fault = this.nextPaymentFault;
+        if (fault != FaultMode.NONE) {
+            this.nextPaymentFault = FaultMode.NONE;
+        }
+        return fault;
+    }
+
+    private FaultMode consumeNextRefundFault() {
+        FaultMode fault = this.nextRefundFault;
+        if (fault != FaultMode.NONE) {
+            this.nextRefundFault = FaultMode.NONE;
+        }
+        return fault;
+    }
+
+    private List<RefundAttemptRecord> findRefundsByRefundId(UUID refundId) {
+        List<RefundAttemptRecord> list = new ArrayList<>();
+        for (RefundAttemptRecord attempt : refundsByAttempt.values()) {
+            if (refundId.equals(attempt.refundId)) {
+                list.add(attempt);
+            }
+        }
+        return list;
+    }
+
+    private List<RefundAttemptRecord> findRefundsByPaymentId(UUID paymentId) {
+        List<RefundAttemptRecord> list = new ArrayList<>();
+        for (RefundAttemptRecord attempt : refundsByAttempt.values()) {
+            if (paymentId.equals(attempt.paymentId)) {
+                list.add(attempt);
+            }
+        }
+        return list;
     }
 
     private void load() {
@@ -208,6 +381,59 @@ public final class JsonStateStore {
             }
         } catch (IOException ignored) {
         }
+    }
+
+    private static PaymentRecord copyPayment(PaymentRecord src) {
+        PaymentRecord copy = new PaymentRecord();
+        copy.paymentId = src.paymentId;
+        copy.checkoutSessionId = src.checkoutSessionId;
+        copy.amountVnd = src.amountVnd;
+        copy.currency = src.currency;
+        copy.expiresAt = src.expiresAt;
+        copy.providerTransactionId = src.providerTransactionId;
+        copy.token = src.token;
+        copy.status = src.status;
+        copy.completedAt = src.completedAt;
+        copy.errorCode = src.errorCode;
+        copy.lastEventId = src.lastEventId;
+        return copy;
+    }
+
+    private static RefundAttemptRecord copyRefund(RefundAttemptRecord src) {
+        RefundAttemptRecord copy = new RefundAttemptRecord();
+        copy.refundId = src.refundId;
+        copy.attemptId = src.attemptId;
+        copy.paymentId = src.paymentId;
+        copy.providerTransactionId = src.providerTransactionId;
+        copy.amountVnd = src.amountVnd;
+        copy.currency = src.currency;
+        copy.providerRefundId = src.providerRefundId;
+        copy.status = src.status;
+        copy.completedAt = src.completedAt;
+        copy.errorCode = src.errorCode;
+        copy.lastEventId = src.lastEventId;
+        return copy;
+    }
+
+    private static boolean samePaymentRequest(PaymentRecord existing, CreatePaymentRequest req) {
+        return Objects.equals(existing.paymentId, req.paymentId())
+                && Objects.equals(existing.checkoutSessionId, req.checkoutSessionId())
+                && existing.amountVnd == req.amountVnd()
+                && Objects.equals(existing.currency, req.currency())
+                && Objects.equals(existing.expiresAt, req.expiresAt());
+    }
+
+    private static boolean sameRefundRequest(RefundAttemptRecord existing, CreateRefundRequest req) {
+        return Objects.equals(existing.refundId, req.refundId())
+                && Objects.equals(existing.attemptId, req.attemptId())
+                && sameRefundObligation(existing, req);
+    }
+
+    private static boolean sameRefundObligation(RefundAttemptRecord existing, CreateRefundRequest req) {
+        return Objects.equals(existing.paymentId, req.paymentId())
+                && Objects.equals(existing.providerTransactionId, req.providerTransactionId())
+                && existing.amountVnd == req.amountVnd()
+                && Objects.equals(existing.currency, req.currency());
     }
 
     private record AttemptKey(UUID refundId, UUID attemptId) {
