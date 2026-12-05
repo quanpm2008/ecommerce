@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -699,7 +700,9 @@ public final class PostgresStateStore implements SimulatorStore {
                 && Objects.equals(existing.checkoutSessionId, req.checkoutSessionId())
                 && existing.amountVnd == req.amountVnd()
                 && Objects.equals(existing.currency, req.currency())
-                && Objects.equals(existing.expiresAt, req.expiresAt());
+                && Objects.equals(
+                        existing.expiresAt == null ? null : existing.expiresAt.truncatedTo(ChronoUnit.MICROS),
+                        req.expiresAt() == null ? null : req.expiresAt().truncatedTo(ChronoUnit.MICROS));
     }
 
     private static boolean sameRefundRequest(RefundAttemptRecord existing, CreateRefundRequest req) {

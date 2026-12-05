@@ -11,10 +11,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
 import java.time.Clock;
-import java.time.Instant;
-import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.List;
@@ -28,7 +25,9 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import com.example.simulator.SimulatorModels.CreatePaymentRequest;
 import com.example.simulator.SimulatorModels.CreatePaymentResponse;
@@ -45,10 +44,14 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.sun.net.httpserver.HttpServer;
 
+@Testcontainers
 class SimulatorServerTests {
     private static final String CRED_HEADER = "X-Provider-Key";
     private static final String CRED_VALUE = "test-key";
     private static final String WEBHOOK_SECRET = "test-webhook-secret";
+
+    @Container
+    static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:16-alpine");
 
     private final ObjectMapper mapper = new ObjectMapper()
             .registerModule(new JavaTimeModule())
@@ -56,8 +59,7 @@ class SimulatorServerTests {
     private final HttpClient http = HttpClient.newHttpClient();
 
     @Test
-    void paymentConfirmDispatchesSignedWebhookAndPersistsAcrossRestart(@TempDir Path tempDir) throws Exception {
-        Path stateFile = tempDir.resolve("sim-state.json");
+    void paymentConfirmDispatchesSignedWebhookAndPersistsAcrossRestart() throws Exception {
         List<JsonNode> receivedWebhooks = new CopyOnWriteArrayList<>();
         CountDownLatch webhookLatch = new CountDownLatch(1);
         HttpServer webhookReceiver = startWebhookReceiver(receivedWebhooks, webhookLatch);
@@ -65,13 +67,11 @@ class SimulatorServerTests {
         try {
             URI webhookUrl = URI.create("http://127.0.0.1:" + webhookReceiver.getAddress().getPort() + "/webhook");
             Clock clock = Clock.systemUTC();
-            SimulatorConfig config = new SimulatorConfig(0, URI.create("http://localhost:8089"),
-                    URI.create("http://localhost:5173/checkout"),
-                    CRED_HEADER, CRED_VALUE, webhookUrl, WEBHOOK_SECRET, stateFile);
+            SimulatorConfig config = dbConfig(webhookUrl);
 
             UUID paymentId = UUID.randomUUID();
             UUID checkoutId = UUID.randomUUID();
-            Instant expiresAt = clock.instant().plus(15, ChronoUnit.MINUTES);
+            var expiresAt = clock.instant().plus(15, ChronoUnit.MINUTES);
             String token;
 
             try (SimulatorServer server = new SimulatorServer(config, clock)) {
@@ -154,8 +154,7 @@ class SimulatorServerTests {
     }
 
     @Test
-    void refundFlowsAndFailuresMatchProviderContracts(@TempDir Path tempDir) throws Exception {
-        Path stateFile = tempDir.resolve("refund-sim-state.json");
+    void refundFlowsAndFailuresMatchProviderContracts() throws Exception {
         List<JsonNode> receivedWebhooks = new CopyOnWriteArrayList<>();
         CountDownLatch webhookLatch = new CountDownLatch(2);
         HttpServer webhookReceiver = startWebhookReceiver(receivedWebhooks, webhookLatch);
@@ -163,9 +162,7 @@ class SimulatorServerTests {
         try {
             URI webhookUrl = URI.create("http://127.0.0.1:" + webhookReceiver.getAddress().getPort() + "/webhook");
             Clock clock = Clock.systemUTC();
-            SimulatorConfig config = new SimulatorConfig(0, URI.create("http://localhost:8089"),
-                    URI.create("http://localhost:5173/checkout"),
-                    CRED_HEADER, CRED_VALUE, webhookUrl, WEBHOOK_SECRET, stateFile);
+            SimulatorConfig config = dbConfig(webhookUrl);
 
             try (SimulatorServer server = new SimulatorServer(config, clock)) {
                 server.start();
@@ -243,6 +240,23 @@ class SimulatorServerTests {
         } finally {
             webhookReceiver.stop(0);
         }
+    }
+
+    private SimulatorConfig dbConfig(URI webhookUrl) {
+        return new SimulatorConfig(
+                0,
+                URI.create("http://localhost:8089"),
+                URI.create("http://localhost:5173/checkout"),
+                CRED_HEADER,
+                CRED_VALUE,
+                webhookUrl,
+                WEBHOOK_SECRET,
+                postgres.getJdbcUrl(),
+                postgres.getUsername(),
+                postgres.getPassword(),
+                "payment_simulator",
+                10
+        );
     }
 
     private HttpResponse<String> postProvider(URI uri, Object body) throws Exception {

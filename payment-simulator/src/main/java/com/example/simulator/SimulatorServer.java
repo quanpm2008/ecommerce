@@ -49,7 +49,7 @@ public final class SimulatorServer implements AutoCloseable {
     public SimulatorServer(SimulatorConfig config, Clock clock) throws IOException {
         this.config = config;
         this.clock = clock;
-        this.store = config.usesDatabase() ? new PostgresStateStore(config) : new JsonStateStore(config.stateFile());
+        this.store = new PostgresStateStore(config);
         this.webhooks = new WebhookDispatcher(config.webhookUrl(), config.webhookSecret(), clock);
         this.mapper = new ObjectMapper()
                 .registerModule(new JavaTimeModule())
@@ -223,7 +223,7 @@ public final class SimulatorServer implements AutoCloseable {
 
     private void handleControl(HttpExchange exchange, String method, String path) throws IOException {
         if ("GET".equals(method) && "/__sim/health".equals(path)) {
-            writeJson(exchange, 200, Map.of("status", "UP", "storage", config.usesDatabase() ? "postgres" : "json"));
+            writeJson(exchange, 200, Map.of("status", "UP", "storage", "postgres", "schema", config.dbSchema()));
             return;
         }
         if ("GET".equals(method) && "/__sim/state".equals(path)) {

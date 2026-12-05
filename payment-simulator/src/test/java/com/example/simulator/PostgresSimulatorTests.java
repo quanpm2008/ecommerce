@@ -77,7 +77,6 @@ class PostgresSimulatorTests {
                     CRED_VALUE,
                     webhookUrl,
                     "pg-webhook-secret",
-                    null,
                     postgres.getJdbcUrl(),
                     postgres.getUsername(),
                     postgres.getPassword(),

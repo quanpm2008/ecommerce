@@ -1,7 +1,6 @@
 package com.example.simulator;
 
 import java.net.URI;
-import java.nio.file.Path;
 import java.util.Map;
 
 public record SimulatorConfig(
@@ -12,29 +11,16 @@ public record SimulatorConfig(
         String credential,
         URI webhookUrl,
         String webhookSecret,
-        Path stateFile,
         String dbUrl,
         String dbUsername,
         String dbPassword,
         String dbSchema,
         int dbPoolSize
 ) {
-    public SimulatorConfig(
-            int port,
-            URI publicOrigin,
-            URI frontendReturnBaseUrl,
-            String credentialHeader,
-            String credential,
-            URI webhookUrl,
-            String webhookSecret,
-            Path stateFile
-    ) {
-        this(port, publicOrigin, frontendReturnBaseUrl, credentialHeader, credential,
-                webhookUrl, webhookSecret, stateFile, null, null, null, "payment_simulator", 20);
-    }
-
-    public boolean usesDatabase() {
-        return dbUrl != null && !dbUrl.isBlank();
+    public SimulatorConfig {
+        if (dbUrl == null || dbUrl.isBlank()) {
+            throw new IllegalArgumentException("SIMULATOR_DB_URL is required");
+        }
     }
 
     public static SimulatorConfig fromEnv() {
@@ -64,7 +50,6 @@ public record SimulatorConfig(
                 env.get("SIMULATOR_WEBHOOK_SECRET"),
                 nonBlank(env.get("PAYMENT_PROVIDER_WEBHOOK_SECRET"), "demo-provider-webhook-secret-0123456789")
         );
-        String statePath = nonBlank(env.get("SIMULATOR_STATE_FILE"), "/tmp/payment-simulator-state.json");
         String dbUrl = nullable(env.get("SIMULATOR_DB_URL"));
         String dbUsername = nullable(env.get("SIMULATOR_DB_USERNAME"));
         String dbPassword = nullable(env.get("SIMULATOR_DB_PASSWORD"));
@@ -78,7 +63,6 @@ public record SimulatorConfig(
                 credential,
                 webhookUrl,
                 webhookSecret,
-                Path.of(statePath),
                 dbUrl,
                 dbUsername,
                 dbPassword,
