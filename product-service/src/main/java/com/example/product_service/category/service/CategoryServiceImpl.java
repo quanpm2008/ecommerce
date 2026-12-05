@@ -9,13 +9,17 @@ import com.example.product_service.category.enums.CategoryStatus;
 import com.example.product_service.category.exception.CategoryInUseException;
 import com.example.product_service.category.exception.CategoryNameDuplicateException;
 import com.example.product_service.category.repository.CategoryRepository;
+import com.example.product_service.common.AdminAuditTrail;
 import com.example.product_service.common.response.ApiResponse;
 import com.example.product_service.product.repository.ProductRepository;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 
@@ -26,6 +30,8 @@ public class CategoryServiceImpl implements CategoryService{
     private final CategoryRepository categoryRepository;
 
     private final ProductRepository productRepository;
+
+    private final AdminAuditTrail auditTrail;
 
     public ApiResponse<List<CategoryResponse>> getVisibleCategories() {
 
@@ -57,7 +63,8 @@ public class CategoryServiceImpl implements CategoryService{
         return ApiResponse.of(categoryAdminResponses);
     }
 
-    public ApiResponse<CategoryAdminResponse> createCategory(CreateCategoryRequest request) {
+    @Transactional
+    public ApiResponse<CategoryAdminResponse> createCategory(UUID actorUserId, CreateCategoryRequest request) {
 
         String categoryName = request.getCategoryName().trim();
 
@@ -71,6 +78,8 @@ public class CategoryServiceImpl implements CategoryService{
                 .build();
 
         categoryRepository.save(category);
+        auditTrail.record(actorUserId, AdminAuditTrail.Action.CREATE, AdminAuditTrail.Target.CATEGORY,
+                category.getCategoryId(), null, null, auditState(category));
 
         CategoryAdminResponse categoryAdminResponse = CategoryAdminResponse.builder()
                 .categoryId(category.getCategoryId())
@@ -82,7 +91,8 @@ public class CategoryServiceImpl implements CategoryService{
         return ApiResponse.of(categoryAdminResponse);
     }
 
-    public ApiResponse<CategoryAdminResponse> updateCategory(String categoryId, UpdateCategoryRequest request) {
+    @Transactional
+    public ApiResponse<CategoryAdminResponse> updateCategory(UUID actorUserId, String categoryId, UpdateCategoryRequest request) {
 
         UUID id = UUID.fromString(categoryId);
 
@@ -93,6 +103,8 @@ public class CategoryServiceImpl implements CategoryService{
         if (request.getCategoryName() == null && request.getStatus() == null) {
             throw new IllegalArgumentException("Phải cung cấp ít nhất một trường cần cập nhật");
         }
+
+        Map<String, Object> before = auditState(category);
 
         if (request.getCategoryName() != null) {
             String categoryName = request.getCategoryName().trim();
@@ -109,6 +121,8 @@ public class CategoryServiceImpl implements CategoryService{
         }
 
         Category updated = categoryRepository.save(category);
+        auditTrail.record(actorUserId, AdminAuditTrail.Action.UPDATE, AdminAuditTrail.Target.CATEGORY,
+                updated.getCategoryId(), null, before, auditState(updated));
 
         CategoryAdminResponse categoryAdminResponse = CategoryAdminResponse.builder()
                 .categoryName(updated.getCategoryName())
@@ -120,7 +134,8 @@ public class CategoryServiceImpl implements CategoryService{
         return ApiResponse.of(categoryAdminResponse);
     }
 
-    public ApiResponse<Void> deleteCategory(String categoryId) {
+    @Transactional
+    public ApiResponse<Void> deleteCategory(UUID actorUserId, String categoryId) {
 
         UUID id = UUID.fromString(categoryId);
 
@@ -134,7 +149,16 @@ public class CategoryServiceImpl implements CategoryService{
         }
 
         categoryRepository.deleteById(id);
+        auditTrail.record(actorUserId, AdminAuditTrail.Action.DELETE, AdminAuditTrail.Target.CATEGORY,
+                id, null, auditState(category), null);
 
         return ApiResponse.of(null);
+    }
+
+    private static Map<String, Object> auditState(Category category) {
+        Map<String, Object> state = new LinkedHashMap<>();
+        state.put("categoryName", category.getCategoryName());
+        state.put("status", category.getStatus() == null ? null : category.getStatus().name());
+        return state;
     }
 }

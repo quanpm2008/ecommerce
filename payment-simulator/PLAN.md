@@ -19,8 +19,8 @@ Deploy a standalone external Payment Provider Simulator (`payment-simulator`) ou
 ## Architecture & Scope
 
 - **Standalone module (`payment-simulator/`, sibling of `payment-service/`):**
-  - `SimulatorConfig`: loads `SIMULATOR_PORT` (8089), `SIMULATOR_PUBLIC_ORIGIN` (`http://localhost:8089`), `SIMULATOR_CREDENTIAL_HEADER` (`X-Provider-Key`), `SIMULATOR_CREDENTIAL`, `SIMULATOR_WEBHOOK_URL` (`http://127.0.0.1:8086/api/v1/payments/webhooks/demo-provider`), `SIMULATOR_WEBHOOK_SECRET`, `SIMULATOR_STATE_FILE` (`/tmp/payment-simulator-state.json`).
-  - `JsonStateStore`: thread-safe store + atomic temp-file-and-move JSON snapshot persistence.
+  - `SimulatorConfig`: loads `SIMULATOR_PORT` (8089), `SIMULATOR_PUBLIC_ORIGIN` (`http://localhost:8089`), `SIMULATOR_FRONTEND_RETURN_URL` (`http://localhost:5173/checkout`), `SIMULATOR_CREDENTIAL_HEADER` (`X-Provider-Key`), `SIMULATOR_CREDENTIAL`, `SIMULATOR_WEBHOOK_URL`, `SIMULATOR_WEBHOOK_SECRET`, and required PostgreSQL config (`SIMULATOR_DB_URL`, `SIMULATOR_DB_USERNAME`, `SIMULATOR_DB_PASSWORD`, `SIMULATOR_DB_SCHEMA=payment_simulator`, `SIMULATOR_DB_POOL_SIZE=20`).
+  - `SimulatorStore` / `PostgresStateStore`: persists all state exclusively in PostgreSQL under dedicated schema `payment_simulator` using HikariCP and row-level locking (`SELECT ... FOR UPDATE`).
   - `WebhookDispatcher`: async HMAC-SHA256 (`X-Webhook-Timestamp`, `X-Webhook-Signature`) webhook delivery with retry backoff until `204`/`200`/`409`.
   - `PaymentPageRenderer`: HTML5 UI for `/pay/{token}` with simulation badge (`Giả lập — không phát sinh tiền thật`) and Confirm (`SUCCESS`) / Decline (`FAILED`) actions.
   - `SimulatorServer`: HTTP endpoints for Provider API, Customer UI, and `/__sim/*` scenario controls.
@@ -39,19 +39,19 @@ Deploy a standalone external Payment Provider Simulator (`payment-simulator`) ou
 - [x] `GET /v1/refunds/{refundId}/attempts/{attemptId}`: attempt lookup (`200`) or persistent closed-missing tombstone (`404` `REFUND_ATTEMPT_NOT_FOUND` with stable `providerRefundId` and `completedAt`)
 - [x] `GET /pay/{token}` & `POST /pay/{token}/confirm`: HTML page + single-capture confirmation (`SUCCESS` / `FAILED`) + signed `payment.result` webhook + configurable frontend return link (`SIMULATOR_FRONTEND_RETURN_URL`)
 - [x] `/__sim/*` control endpoints: `/__sim/health`, `/__sim/state`, `/__sim/scenario`, `/__sim/payments/{paymentId}/complete`, `/__sim/refunds/{refundId}/attempts/{attemptId}/complete`
-- [x] Atomic JSON snapshot persistence (`JsonStateStore`) surviving process restart
+- [x] `SimulatorStore` abstraction with `PostgresStateStore` (dedicated schema `payment_simulator`, HikariCP, row-level `FOR UPDATE` locking) — DB-only storage
 
 ### 2. Container & Runtime Wiring
 - [x] `payment-simulator/Dockerfile` building and running standalone `payment-simulator.jar`
 - [x] `payment-service/Dockerfile` restored to standalone `payment-service` container
-- [x] `compose.yaml` & `up.sh` running `payment-simulator` as a separate container (`network_mode: "service:payment-service"`) with `PAYMENT_PROVIDER_*`, `PAYMENT_REFUND_QUERY_INTERVAL`, `SIMULATOR_*`, and ports `8086:8086`, `8089:8089`
+- [x] `compose.yaml` & `up.sh` running `payment-simulator` as a separate container (`network_mode: "service:payment-service"`) with `PAYMENT_PROVIDER_*`, `PAYMENT_REFUND_QUERY_INTERVAL`, `SIMULATOR_*` (including `SIMULATOR_DB_*` with schema `payment_simulator`), and ports `8086:8086`, `8089:8089`
 
 ### 3. Validation
-- [x] `mvn -B test package -f payment-simulator/pom.xml` (`SimulatorServerTests`: 2/2 passed)
+- [x] `mvn -B test package -f payment-simulator/pom.xml` (`PostgresSimulatorTests`: 1/1 passed, `SimulatorServerTests`: 2/2 passed)
 - [x] `mvn -B -Dtest=ProviderHttpContractTests test -f payment-service/pom.xml` (`ProviderHttpContractTests`: 6/6 passed)
 - [ ] Docker build & compose smoke test (`docker compose -p ecommerce up -d --build payment-service` — requires `.env` with `DB_JDBC_URL`)
 
 ## Risks And Recovery
 
 - `payment-service` container mounts `./payment-service/src:/app/src:ro`; simulator jar lives at `/app/simulator/target/payment-simulator.jar` inside the image so source volume mount does not shadow it.
-- Restarting `payment-service` container preserves `/tmp/payment-simulator-state.json`; recreating the container resets simulator state cleanly.
+- Restarting `payment-simulator` preserves all state in PostgreSQL schema `payment_simulator`.

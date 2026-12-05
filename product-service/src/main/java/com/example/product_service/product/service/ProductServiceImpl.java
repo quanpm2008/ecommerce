@@ -9,6 +9,7 @@ import com.example.product_service.client.notification.NotificationClient;
 import com.example.product_service.client.notification.dto.CreateNotificationInternalRequest;
 import com.example.product_service.client.order.OrderInventoryClientAdapter;
 import com.example.product_service.client.order.dto.InventoryDetailDto;
+import com.example.product_service.common.AdminAuditTrail;
 import com.example.product_service.common.response.ApiPageResponse;
 import com.example.product_service.common.response.PageMetaResponse;
 import com.example.product_service.media.service.S3MediaStorage;
@@ -58,6 +59,7 @@ public class ProductServiceImpl implements ProductService {
     private final NotificationClient notificationClient;
     private final ProductInventoryProvision inventoryProvision;
     private final ProductSaleEvidence saleEvidence;
+    private final AdminAuditTrail auditTrail;
     private final S3MediaStorage s3MediaStorage;
     private final com.fasterxml.jackson.databind.ObjectMapper objectMapper;
 
@@ -413,7 +415,7 @@ public class ProductServiceImpl implements ProductService {
 
     @Override
     @Transactional
-    public AdminProductResponse removeProductByAdmin(UUID productId, RemoveProductRequest request) {
+    public AdminProductResponse removeProductByAdmin(UUID actorUserId, UUID productId, RemoveProductRequest request) {
 
         String reason = validateRemovalReason(request.getReason());
 
@@ -425,12 +427,15 @@ public class ProductServiceImpl implements ProductService {
             return toAdminProductResponse(p, catName, 0, true);
         }
 
+        Map<String, Object> before = auditState(p);
         p.setStatus(ProductStatus.REMOVED);
         p.setRemovalReason(reason);
         p.setRemovedAt(OffsetDateTime.now());
 
         Product saved = productRepository.saveAndFlush(p);
         saleEvidence.record(saved.getProductId(), saved.getSellerId(), saved.getStatus());
+        auditTrail.record(actorUserId, AdminAuditTrail.Action.REMOVE, AdminAuditTrail.Target.PRODUCT,
+                saved.getProductId(), reason, before, auditState(saved));
 
         try {
             notificationClient.sendNotification(CreateNotificationInternalRequest.builder()
@@ -453,6 +458,14 @@ public class ProductServiceImpl implements ProductService {
         return toAdminProductResponse(saved, catName, 0, true);
     }
 
+    private static Map<String, Object> auditState(Product p) {
+        Map<String, Object> state = new java.util.LinkedHashMap<>();
+        state.put("status", p.getStatus() == null ? null : p.getStatus().name());
+        state.put("removalReason", p.getRemovalReason());
+        state.put("removedAt", p.getRemovedAt() == null ? null : p.getRemovedAt().toString());
+        return state;
+    }
+
     private String validateRemovalReason(String rawReason) {
         String trimmed = rawReason == null ? "" : rawReason.trim();
         if (trimmed.isEmpty() || trimmed.length() > 1000) {
@@ -468,7 +481,7 @@ public class ProductServiceImpl implements ProductService {
 
     @Override
     @Transactional
-    public AdminProductResponse restoreProductByAdmin(UUID productId) {
+    public AdminProductResponse restoreProductByAdmin(UUID actorUserId, UUID productId) {
 
         Product p = productRepository.findById(productId)
                 .orElseThrow(() -> new ProductNotFoundException("Không tìm thấy sản phẩm với mã: " + productId));
@@ -481,12 +494,15 @@ public class ProductServiceImpl implements ProductService {
             throw new RestoreWindowExpiredException("Đã quá thời hạn 30 ngày khôi phục.");
         }
 
+        Map<String, Object> before = auditState(p);
         p.setStatus(ProductStatus.HIDDEN);
         p.setRemovalReason(null);
         p.setRemovedAt(null);
 
         Product saved = productRepository.saveAndFlush(p);
         saleEvidence.record(saved.getProductId(), saved.getSellerId(), saved.getStatus());
+        auditTrail.record(actorUserId, AdminAuditTrail.Action.RESTORE, AdminAuditTrail.Target.PRODUCT,
+                saved.getProductId(), null, before, auditState(saved));
 
         String catName = categoryRepository.findById(p.getCategoryId()).map(Category::getCategoryName).orElse("N/A");
         int availableQty = orderInventoryClientAdapter.getAvailabilityMap(List.of(productId)).getOrDefault(productId, 0);

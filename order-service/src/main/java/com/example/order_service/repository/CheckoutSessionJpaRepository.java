@@ -27,6 +27,9 @@ public interface CheckoutSessionJpaRepository extends JpaRepository<CheckoutSess
 		long getPaidTotal();
 		Instant getReadAt();
 	}
+	long countByCloseReasonAndExpiresAtGreaterThanEqualAndExpiresAtLessThan(CheckoutSession.CloseReason reason,
+			Instant from, Instant to);
+
 	Optional<CheckoutSession> findByCustomerIdAndStatus(UUID customerId, CheckoutSession.Status status);
 
 	Optional<CheckoutSession> findByCheckoutSessionIdAndCustomerId(UUID checkoutSessionId, UUID customerId);

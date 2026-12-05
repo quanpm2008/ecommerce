@@ -3,6 +3,7 @@ package com.example.product_service.product.service;
 import com.example.product_service.category.entity.Category;
 import com.example.product_service.category.repository.CategoryRepository;
 import com.example.product_service.client.identity.IdentityClientAdapter;
+import com.example.product_service.common.AdminAuditTrail;
 import com.example.product_service.client.notification.NotificationClient;
 import com.example.product_service.client.order.OrderInventoryClientAdapter;
 import com.example.product_service.client.order.dto.InventoryDetailDto;
@@ -51,6 +52,7 @@ class ProductServiceImplTests {
     @Mock NotificationClient notificationClient;
     @Mock ProductInventoryProvision inventoryProvision;
     @Mock ProductSaleEvidence saleEvidence;
+    @Mock AdminAuditTrail auditTrail;
     @Mock S3MediaStorage s3MediaStorage;
 
     private ProductServiceImpl service;
@@ -68,6 +70,7 @@ class ProductServiceImplTests {
                 notificationClient,
                 inventoryProvision,
                 saleEvidence,
+                auditTrail,
                 s3MediaStorage,
                 new ObjectMapper()
         );
@@ -176,9 +179,9 @@ class ProductServiceImplTests {
     void removeProductRejectsEmptyOtherReasonAndRestoreEnforcesExact30DayWindow() {
         UUID productId = UUID.randomUUID();
         assertThrows(IllegalArgumentException.class, () ->
-                service.removeProductByAdmin(productId, new RemoveProductRequest("Khác")));
+                service.removeProductByAdmin(UUID.randomUUID(), productId, new RemoveProductRequest("Khác")));
         assertThrows(IllegalArgumentException.class, () ->
-                service.removeProductByAdmin(productId, new RemoveProductRequest("Khác:   ")));
+                service.removeProductByAdmin(UUID.randomUUID(), productId, new RemoveProductRequest("Khác:   ")));
 
         Product expired = Product.builder()
                 .productId(productId)
@@ -186,6 +189,6 @@ class ProductServiceImplTests {
                 .removedAt(OffsetDateTime.now().minusDays(30).minusHours(1))
                 .build();
         when(productRepository.findById(productId)).thenReturn(Optional.of(expired));
-        assertThrows(RestoreWindowExpiredException.class, () -> service.restoreProductByAdmin(productId));
+        assertThrows(RestoreWindowExpiredException.class, () -> service.restoreProductByAdmin(UUID.randomUUID(), productId));
     }
 }

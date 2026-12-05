@@ -15,7 +15,7 @@ public final class PaymentSimulatorApplication {
         System.out.println("Payment Simulator started on port " + server.port()
                 + " (publicOrigin=" + config.publicOrigin()
                 + ", webhookUrl=" + config.webhookUrl()
-                + ", stateFile=" + config.stateFile() + ")");
+                + ", storage=postgres[" + config.dbSchema() + "])");
         CountDownLatch shutdown = new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             server.close();

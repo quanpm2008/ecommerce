@@ -37,9 +37,9 @@ public interface ProductService {
 
     AdminProductResponse getAdminProductDetail(UUID productId);
 
-    AdminProductResponse removeProductByAdmin(UUID productId, RemoveProductRequest request);
+    AdminProductResponse removeProductByAdmin(UUID actorUserId, UUID productId, RemoveProductRequest request);
 
-    AdminProductResponse restoreProductByAdmin(UUID productId);
+    AdminProductResponse restoreProductByAdmin(UUID actorUserId, UUID productId);
 
     List<ProductBatchItemResponse> getProductsBatch(List<UUID> productIds);
 }
