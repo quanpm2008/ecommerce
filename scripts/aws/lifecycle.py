@@ -201,6 +201,28 @@ def start_rds(aws,o,timeout):
     aws.call(["rds","wait","db-instance-available","--db-instance-identifier",identifier],timeout=timeout)
 
 
+def stop_rds(aws,o,timeout):
+    identifier=o["rds"]["identifier"]
+    rows=aws.json(["rds","describe-db-instances","--db-instance-identifier",identifier]).get("DBInstances",[])
+    require(len(rows)==1,"RDS instance not found")
+    state=rows[0].get("DBInstanceStatus")
+    if state=="stopped":
+        return
+    require(state in ("available","stopping"),"RDS is not in a safe stop state")
+    if state=="available":
+        aws.call(["rds","stop-db-instance","--db-instance-identifier",identifier])
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        rows=aws.json(["rds","describe-db-instances","--db-instance-identifier",identifier]).get("DBInstances",[])
+        require(len(rows)==1,"RDS instance not found during shutdown")
+        state=rows[0].get("DBInstanceStatus")
+        if state=="stopped":
+            return
+        require(state in ("available","stopping"),"RDS entered an unexpected shutdown state")
+        time.sleep(5)
+    raise OperationError("RDS stopped state was not observed before shutdown timeout")
+
+
 def stop_kafka_host(aws,o,timeout):
     instance=o["hosts"]["d"]["instance_id"]
     rows=aws.json(["ec2","describe-instances","--instance-ids",instance]).get("Reservations",[])
@@ -323,14 +345,7 @@ def main():
                     final=get_service(aws,o,key)[0]
                     require(final.get("runningCount")==0 and final.get("pendingCount")==0,f"{key} tasks did not drain")
                 stop_kafka_host(aws,o,a.timeout)
-                rds=o["rds"]["identifier"]
-                status=aws.json(["rds","describe-db-instances","--db-instance-identifier",rds]).get("DBInstances",[])
-                require(len(status)==1,"RDS instance not found")
-                if status[0].get("DBInstanceStatus")=="available":
-                    aws.call(["rds","stop-db-instance","--db-instance-identifier",rds])
-                elif status[0].get("DBInstanceStatus") not in ("stopped","stopping"):
-                    raise OperationError("RDS is not in a safe stop state")
-                aws.call(["rds","wait","db-instance-stopped","--db-instance-identifier",rds],timeout=a.timeout)
+                stop_rds(aws,o,a.timeout)
                 if access_mode(o)=="ssm":
                     print("Stopped ECS services, Kafka host, then RDS; private isolation verified and resources retained.")
                 else:

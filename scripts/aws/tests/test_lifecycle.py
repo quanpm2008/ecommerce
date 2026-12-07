@@ -41,6 +41,29 @@ def rule(o, hosts=None, status="503"):
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_rds_stop_observes_real_state_and_handles_already_stopped_or_timeout(self):
+        class RdsAws:
+            def __init__(self, states):
+                self.states = iter(states)
+                self.calls = []
+            def json(self, args):
+                self.calls.append(args)
+                return {"DBInstances": [{"DBInstanceStatus": next(self.states)}]}
+            def call(self, args):
+                self.calls.append(args)
+        o = {"rds": {"identifier": "trial-db"}}
+        aws = RdsAws(["available", "stopping", "stopped"])
+        with patch.object(lifecycle.time, "sleep", return_value=None):
+            lifecycle.stop_rds(aws, o, 10)
+        self.assertEqual(sum(row[:2] == ["rds", "stop-db-instance"] for row in aws.calls), 1)
+        stopped = RdsAws(["stopped"])
+        lifecycle.stop_rds(stopped, o, 10)
+        self.assertFalse(any(row[:2] == ["rds", "stop-db-instance"] for row in stopped.calls))
+        waiting = RdsAws(["stopping", "stopping"])
+        with patch.object(lifecycle.time, "sleep", return_value=None), patch.object(lifecycle.time, "monotonic", side_effect=[0, 1, 3]):
+            with self.assertRaisesRegex(operations.OperationError, "not observed"):
+                lifecycle.stop_rds(waiting, o, 2)
+
     def test_maintenance_requires_exact_listener_priority_hosts_and_503(self):
         o = outputs()
         lifecycle.verify_maintenance(GateAws(rule(o)), o, True)

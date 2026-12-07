@@ -286,6 +286,43 @@ for December 22–27. Public opening is not part of this trial.
   stopped days; retained storage/IP resources continue billing. No automatic
   infrastructure stop is installed.
 
+### Resumed trial outcome — original four-hour window exhausted
+
+- Operator renewed approval to resume the private trial. Nine empty Cloud Map
+  services were replaced with custom health configured; EC2/RDS/EBS identities
+  were preserved. Nine ECS services and immutable application/bootstrap task
+  definitions now exist. API access remains private; no ALB/domain/ACM was added.
+- Kafka host bootstrap was repaired in place: official HTTPS Ubuntu mirror,
+  raw lsblk device identity and verified ext4 mount. Operator separately
+  authorized initializing the newly created, unrecognized Kafka data volume
+  `vol-0e810196e38a0179d`; root disk and RDS were excluded. An empty ext4
+  lost+found is removed only by rmdir; recovered files still block startup.
+- Published release `efc19d016c5a07589f94f70ba1818d2c4566b294` contains the
+  repaired RDS-master ownership bootstrap, container SQL path and Product UTC
+  JDBC startup options. Checkout signing key was re-encoded as standard Base64
+  with identical key bytes; generator now emits the consumer's required format.
+- Actual proof exists for database bootstrap, Kafka/topic startup and
+  Identity/Product/Cart/Order/Payment migration startup. Payment CREATE grant
+  was revoked and its exact receipt retained. Finance/Notification startup,
+  steady-state nine-service deployment and SSM API/provider acceptance remain
+  incomplete. Do not claim live application acceptance or publish a successful
+  deployment receipt.
+- The original compute window began around December7 13:18Z and exceeded four
+  hours during recovery. Do not interpret retried lease writes as fresh budget
+  authorization. Rollout was cancelled before raising desired counts; one
+  owned one-off task was stopped. All nine services were observed at
+  desired/running/pending0, the ECS cluster had no active tasks, and Kafka EC2
+  was observed stopped. RDS was subsequently observed stopped as well.
+  Keep the migration recovery marker and preserved data intact.
+- Local proof after repairs: 11 Terraform runs and21 infra regressions;
+  PostgreSQL16 non-superuser bootstrap/reuse and Product Flyway/Hibernate
+  startup; 13 secret/release tests; 24 shutdown/Kafka/recovery tests. The RDS
+  shutdown helper now polls actual status boundedly instead of invoking the
+  nonexistent `rds wait db-instance-stopped` command.
+- Resume only with a new explicitly bounded trial window; retain this plan
+  active. RDS automatically restarts after seven stopped days, while storage,
+  allocated EIP, image/log storage and discovery resources can continue billing.
+
 ## Lịch sử baseline EC2 (đã bị thay thế bởi kế hoạch ECS phía trên)
 
 ## Tiến độ triển khai — 2026-11-30
