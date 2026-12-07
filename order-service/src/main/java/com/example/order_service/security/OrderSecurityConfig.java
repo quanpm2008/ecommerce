@@ -106,6 +106,8 @@ public class OrderSecurityConfig {
 						.hasAuthority("service:product-service")
 						.requestMatchers(HttpMethod.POST, "/internal/v1/inventory")
 						.hasAuthority("service:product-service")
+						.requestMatchers(HttpMethod.GET, "/internal/v1/orders/order-items/{orderItemId}/review-eligibility")
+						.hasAuthority("service:product-service")
 						.requestMatchers(HttpMethod.GET, "/internal/v1/orders/checkout-sessions/{id}/payable")
 						.hasAuthority("service:payment-service")
 						.requestMatchers(HttpMethod.GET, "/internal/v1/orders/collection-reviews")

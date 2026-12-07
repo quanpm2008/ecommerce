@@ -51,7 +51,8 @@ public class ReviewServiceImpl implements ReviewService {
         ReviewEligibilityDto eligibility = orderInventoryClientAdapter.checkReviewEligibility(
                 request.getOrderItemId(), customerId);
 
-        if (eligibility == null || !Boolean.TRUE.equals(eligibility.getEligible())) {
+        if (eligibility == null || !Boolean.TRUE.equals(eligibility.getEligible())
+                || !productId.equals(eligibility.getProductId())) {
             throw new ReviewNotAllowedException("Đơn hàng chưa hoàn thành hoặc mục không đủ điều kiện đánh giá.");
         }
 

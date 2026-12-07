@@ -9,6 +9,7 @@ import com.example.product_service.media.common.MediaPurpose;
 import com.example.product_service.product.exception.ProductMediaInvalidException;
 import com.example.product_service.product.repository.ProductRepository;
 import com.example.product_service.review.dto.CreateReviewRequest;
+import com.example.product_service.review.exception.ReviewNotAllowedException;
 import com.example.product_service.review.repository.ReviewRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -22,6 +23,9 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -62,7 +66,7 @@ class IdentityClientAdapterAndReviewTests {
         when(reviewRepository.existsByOrderItemId(orderItemId)).thenReturn(false);
         when(reviewRepository.existsByCustomerIdAndProductId(customerId, productId)).thenReturn(false);
         when(orderInventoryClientAdapter.checkReviewEligibility(orderItemId, customerId))
-                .thenReturn(ReviewEligibilityDto.builder().eligible(true).build());
+                .thenReturn(ReviewEligibilityDto.builder().eligible(true).productId(productId).build());
 
         CreateReviewRequest request = CreateReviewRequest.builder()
                 .orderItemId(orderItemId)
@@ -73,5 +77,26 @@ class IdentityClientAdapterAndReviewTests {
 
         assertThrows(ProductMediaInvalidException.class, () ->
                 reviewService.createReview(customerId, productId, request));
+    }
+
+    @Test
+    void reviewServiceRejectsOrderItemOfAnotherProduct() {
+        ReviewServiceImpl reviewService = new ReviewServiceImpl(
+                reviewRepository, productRepository, orderInventoryClientAdapter);
+        UUID customerId = UUID.randomUUID();
+        UUID productId = UUID.randomUUID();
+        UUID orderItemId = UUID.randomUUID();
+
+        when(productRepository.existsById(productId)).thenReturn(true);
+        when(reviewRepository.existsByOrderItemId(orderItemId)).thenReturn(false);
+        when(reviewRepository.existsByCustomerIdAndProductId(customerId, productId)).thenReturn(false);
+        when(orderInventoryClientAdapter.checkReviewEligibility(orderItemId, customerId)).thenReturn(
+                ReviewEligibilityDto.builder().eligible(true).productId(UUID.randomUUID()).orderStatus("CONFIRMED").build());
+
+        CreateReviewRequest request = CreateReviewRequest.builder().orderItemId(orderItemId).rating(5).build();
+
+        assertThrows(ReviewNotAllowedException.class, () ->
+                reviewService.createReview(customerId, productId, request));
+        verify(reviewRepository, never()).save(any());
     }
 }
