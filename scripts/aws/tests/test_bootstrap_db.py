@@ -159,7 +159,7 @@ class BootstrapDatabaseIntegrationTests(unittest.TestCase):
     def run_product_migrations_and_validation(self):
         container = "product-hibernate-" + self.suffix
         jdbc = ("jdbc:postgresql://pg-bootstrap-test:5432/ecommerce?currentSchema=public"
-                "&sslmode=verify-full&sslrootcert=/tmp/bootstrap-ca.pem")
+                "&sslmode=verify-full&sslrootcert=/tmp/bootstrap-ca.pem&options=-c%20TimeZone%3DUTC")
         args = [
             "docker", "run", "-d", "--name", container, "--network", self.network,
             "-v", f"{self.cert}:/tmp/bootstrap-ca.pem:ro",
