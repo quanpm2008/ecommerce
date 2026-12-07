@@ -7,6 +7,7 @@ mock_provider "aws" {
   mock_resource "aws_s3_bucket" { defaults = { arn = "arn:aws:s3:::mock-bucket" } }
   mock_resource "aws_security_group" { defaults = { id = "sg-00000000000000001" } }
   mock_resource "aws_instance" { defaults = { id = "i-0123456789abcdef0" } }
+  mock_resource "aws_ecs_task_definition" { defaults = { arn = "arn:aws:ecs:ap-southeast-1:123456789012:task-definition/mock:1" } }
   mock_resource "aws_ecr_repository" { defaults = { arn = "arn:aws:ecr:ap-southeast-1:123456789012:repository/mock", repository_url = "123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/mock" } }
   mock_resource "aws_ebs_volume" { defaults = { id = "vol-0123456789abcdef0" } }
   mock_resource "aws_lb" {
@@ -190,6 +191,10 @@ run "enabled_fargate_service_inventory" {
   assert {
     condition     = length(aws_ecs_task_definition.application) == 9 && length(aws_ecs_service.application) == 9 && sum([for task in aws_ecs_task_definition.application : length(jsondecode(task.container_definitions))]) == 10
     error_message = "The enabled application release defines nine ECS services and ten app containers, with simulator co-located in payment."
+  }
+  assert {
+    condition = alltrue([for key, service in aws_ecs_service.application : service.task_definition == aws_ecs_task_definition.application[key].arn])
+    error_message = "Each ECS service must launch its matching immutable task definition."
   }
   assert {
     condition     = alltrue([for service in aws_ecs_service.application : service.desired_count == 0]) && aws_ecs_service.application["payment-service"].deployment_minimum_healthy_percent == 0 && aws_ecs_service.application["payment-service"].deployment_maximum_percent == 100

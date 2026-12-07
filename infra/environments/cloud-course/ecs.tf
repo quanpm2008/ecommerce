@@ -167,6 +167,7 @@ resource "aws_ecs_service" "application" {
   for_each                           = local.enable_ecs ? local.application_services : {}
   name                               = each.key
   cluster                            = aws_ecs_cluster.main.id
+  task_definition                    = aws_ecs_task_definition.application[each.key].arn
   health_check_grace_period_seconds  = var.access_mode == "public" && (each.key == "gateway-service" || each.key == "payment-service") ? 180 : null
   desired_count                      = 0
   launch_type                        = "FARGATE"
