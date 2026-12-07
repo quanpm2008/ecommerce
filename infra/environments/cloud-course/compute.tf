@@ -30,7 +30,7 @@ resource "aws_instance" "host" {
   private_ip                  = each.value.private_ip
   vpc_security_group_ids      = [aws_security_group.host[each.key].id]
   iam_instance_profile        = aws_iam_instance_profile.host[each.key].name
-  user_data_replace_on_change = true
+  user_data_replace_on_change = false
   user_data                   = local.host_user_data[each.key]
   metadata_options {
     http_endpoint               = "enabled"

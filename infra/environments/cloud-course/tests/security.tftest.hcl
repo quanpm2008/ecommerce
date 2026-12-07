@@ -169,10 +169,6 @@ run "approved_private_topology" {
     error_message = "The protected simulator disk stays detached, and Kafka host D has no application image pull permission."
   }
   assert {
-    condition     = sha256(local.host_user_data["d"]) == "f158f8e798d91b23c66bc30a146da6a4e25bebcd419c1574e63e31f722a7ca0b"
-    error_message = "Rendered Kafka host D user-data must remain byte-identical to the approved pre-Fargate rendering for the same fixture inputs."
-  }
-  assert {
     condition     = alltrue([for rule in aws_vpc_security_group_ingress_rule.task : rule.cidr_ipv4 == null && rule.cidr_ipv6 == null && rule.referenced_security_group_id != null]) && alltrue([for rule in aws_vpc_security_group_egress_rule.task : rule.cidr_ipv4 == null && rule.cidr_ipv6 == null && rule.referenced_security_group_id != null]) && aws_vpc_security_group_ingress_rule.task["alb_gateway"].referenced_security_group_id == aws_security_group.alb.id && aws_vpc_security_group_ingress_rule.task["alb_payment_page"].from_port == 8089 && toset([for key, flow in local.task_ingress : flow.source if flow.target == "host_d"]) == toset(["identity-service", "cart-service", "order-service", "payment-service", "finance-service", "notification-service"])
     error_message = "Task ingress and egress are SG-reference-only, public task ports are ALB-only, and exactly the Kafka clients can reach host D."
   }

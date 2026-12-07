@@ -15,7 +15,9 @@ from pathlib import Path
 for path in (Path('/etc/apt/sources.list'), Path('/etc/apt/sources.list.d/ubuntu.sources')):
     if path.exists():
         content = path.read_text()
-        path.write_text(content.replace('http://', 'https://'))
+        path.write_text(content.replace('http://', 'https://').replace(
+            'https://${region}.ec2.archive.ubuntu.com/ubuntu',
+            'https://security.ubuntu.com/ubuntu'))
 PY
 # EIP association follows instance creation; wait for that explicit network prerequisite.
 python3 - <<'ECOMMERCE_NETWORK'
@@ -108,7 +110,7 @@ done
 [ -n "$device" ] || fail "EBS volume $volume_id did not appear within 120 seconds"
 # Only a whole-volume filesystem is supported; never overwrite a partition table.
 [ "$(lsblk -nr -o TYPE "$device")" = disk ] || fail 'unexpected disk layout'
-major_minor=$(lsblk -dn -o MAJ:MIN "$device") || fail 'cannot read device identity'
+major_minor=$(lsblk -dnr -o MAJ:MIN "$device") || fail 'cannot read device identity'
 [[ "$major_minor" =~ ^[0-9]+:[0-9]+$ ]] || fail 'invalid device identity'
 
 mounted_identity=''

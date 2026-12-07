@@ -35,7 +35,7 @@ if command == "lsblk":
     elif "TYPE" in args:
         output = state.get("layout", "disk") + "\n"
     elif "MAJ:MIN" in args:
-        output = "259:7\n"
+        output = "259:7\n" if "-dnr" in args else " 259:7\n"
     else:
         raise RuntimeError(args)
 elif command == "findmnt":
