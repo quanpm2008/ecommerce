@@ -159,6 +159,21 @@ class KafkaRuntimeTests(unittest.TestCase):
         self.assert_writer_blocked()
         self.assertFalse((self.data / "meta.properties").exists())
 
+    def test_fresh_ext4_empty_lost_found_allows_start_but_recovered_files_block_it(self):
+        (self.data / "meta.properties").unlink()
+        (self.data / "segment.log").unlink()
+        recovered = self.data / "lost+found"
+        recovered.mkdir()
+        (recovered / "recovered-record").write_bytes(b"preserve")
+        with self.assertRaises(operations.OperationError):
+            lifecycle.kafka_start(ExecutableHost(self.root), self.outputs)
+        self.assertEqual((recovered / "recovered-record").read_bytes(), b"preserve")
+        self.assertFalse((self.root / "writer").exists())
+        (recovered / "recovered-record").unlink()
+        lifecycle.kafka_start(ExecutableHost(self.root), self.outputs)
+        self.assertTrue((self.root / "writer").exists())
+        self.assertFalse(recovered.exists())
+
     def test_topic_reuse_and_repeat_start_preserve_records(self):
         topic = self.root / "topics" / lifecycle.TOPICS[0]
         records = ["existing-event-1", "existing-event-2"]
