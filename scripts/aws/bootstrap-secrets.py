@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import getpass
 import json
 import os
@@ -140,6 +141,8 @@ def signing_key() -> str:
 def generate_secret(key: str) -> str:
     if key == "identity.token.signing-key":
         return signing_key()
+    if key == "order.checkout.quote-key":
+        return base64.b64encode(secrets.token_bytes(48)).decode("ascii")
     return secrets.token_urlsafe(48)
 
 

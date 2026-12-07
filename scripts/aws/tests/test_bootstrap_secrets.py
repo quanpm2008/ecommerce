@@ -1,4 +1,5 @@
 import json
+import base64
 import os
 from pathlib import Path
 import subprocess
@@ -90,6 +91,8 @@ print("MkU3OEVBNTcwNTJENDM2Qk")
         key = persisted["/ecommerce/cloud-course/services/identity-service/identity.token.signing-key"]
         self.assertTrue(key.startswith("-----BEGIN PRIVATE KEY-----\n"))
         self.assertNotIn("RSA PRIVATE KEY", key)
+        quote_key = persisted["/ecommerce/cloud-course/services/order-service/order.checkout.quote-key"]
+        self.assertGreaterEqual(len(base64.b64decode(quote_key, validate=True)), 32)
         second = self.run_bootstrap()
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(json.loads(second.stdout), result)
