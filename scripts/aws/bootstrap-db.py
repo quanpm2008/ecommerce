@@ -221,8 +221,9 @@ def main() -> int:
             statements.append("COMMIT;")
             psql(host, DATABASE, username, password, ca_path, "\n".join(statements))
             phase = "product schema base"
-            repo_sql = Path(__file__).resolve().parents[2] / "infra/aws/sql/product-base.sql"
-            base_sql = repo_sql if repo_sql.exists() else Path("/app/product-base.sql")
+            base_sql = Path("/app/product-base.sql")
+            if not base_sql.exists():
+                base_sql = Path(__file__).resolve().parents[2] / "infra/aws/sql/product-base.sql"
             inspect_sql = """SELECT json_build_object(
               'tables', (SELECT json_agg(c.relname ORDER BY c.relname) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r' AND c.relname IN ('categories','products','reviews')),
               'owners', (SELECT json_object_agg(c.relname,pg_get_userbyid(c.relowner)) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r' AND c.relname IN ('categories','products','reviews')),
