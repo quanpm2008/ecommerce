@@ -37,14 +37,6 @@ resource "aws_vpc_security_group_egress_rule" "task" {
   from_port                    = each.value.port
   to_port                      = each.value.port
 }
-resource "aws_vpc_security_group_egress_rule" "host_d_remote" {
-  for_each                     = var.access_mode == "ssm" ? { gateway = 8081, simulator = 8089 } : {}
-  security_group_id            = aws_security_group.host["d"].id
-  referenced_security_group_id = each.key == "gateway" ? aws_security_group.task["gateway-service"].id : aws_security_group.task["payment-service"].id
-  ip_protocol                  = "tcp"
-  from_port                    = each.value
-  to_port                      = each.value
-}
 resource "aws_vpc_security_group_ingress_rule" "bootstrap_database" {
   security_group_id            = aws_security_group.database.id
   referenced_security_group_id = aws_security_group.bootstrap.id
@@ -73,4 +65,13 @@ resource "aws_vpc_security_group_egress_rule" "bootstrap_https" {
   ip_protocol       = "tcp"
   from_port         = 443
   to_port           = 443
+}
+
+moved {
+  from = aws_vpc_security_group_egress_rule.host_d_remote["gateway"]
+  to   = aws_vpc_security_group_egress_rule.task["remote_gateway"]
+}
+moved {
+  from = aws_vpc_security_group_egress_rule.host_d_remote["simulator"]
+  to   = aws_vpc_security_group_egress_rule.task["remote_simulator"]
 }

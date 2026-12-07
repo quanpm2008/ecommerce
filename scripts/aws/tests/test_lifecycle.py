@@ -1,4 +1,6 @@
 import json
+import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -97,6 +99,25 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn("--add-config min.insync.replicas=1,retention.ms=604800000,retention.bytes=134217728,segment.bytes=67108864", aws.ssm_calls[3])
         self.assertIn("retention.ms=604800000", aws.ssm_calls[4])
         self.assertEqual(aws.calls, [["ssm", "put-parameter", "--name", "/ecommerce/cloud-course/operations/kafka-runtime-release", "--type", "String", "--overwrite", "--value", "c" * 40]])
+
+    def test_ssm_transport_runs_bash_with_quoted_payload_and_preserves_pipe_failure(self):
+        class ShellAws:
+            def json(self, args, **kwargs):
+                if args[:2] == ["ssm", "send-command"]:
+                    command = json.loads(args[args.index("--parameters") + 1])["commands"][0]
+                    self.result = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True)
+                    return {"Command": {"CommandId": "local-shell-proof"}}
+                return {"Status": "Success" if self.result.returncode == 0 else "Failed"}
+        with tempfile.TemporaryDirectory() as directory:
+            receipt = Path(directory) / "provider's receipt.txt"
+            payload = "quoted ' payload\n"
+            aws = ShellAws()
+            lifecycle.ssm(aws, "i-local", "set -euo pipefail; values=(ready); printf '%s' " + shlex.quote(payload) + " > " + shlex.quote(str(receipt)))
+            self.assertEqual(receipt.read_text(), payload)
+            marker = Path(directory) / "forbidden"
+            with self.assertRaisesRegex(operations.OperationError, "host command failed"):
+                lifecycle.ssm(aws, "i-local", "set -euo pipefail; false | cat; printf forbidden > " + shlex.quote(str(marker)))
+            self.assertFalse(marker.exists())
 
     def test_kafka_stop_uses_recorded_release_and_graceful_compose_down_before_instance_stop(self):
         class Aws:

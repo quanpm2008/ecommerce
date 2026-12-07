@@ -32,7 +32,7 @@ class ReleaseTests(unittest.TestCase):
             "enable_applications": {"value": False}, "image_release": {"value": RELEASE}, "artifacts_bucket": {"value": "private-artifacts"},
             "domain_name": {"value": "shop.uet.edu.vn"}, "rds_ca_bundle_base64": {"value": "Y2EtZml4dHVyZQ=="},
             "bootstrap_runtime_secret_arns": {"value": {r: f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/ecommerce/{r}" for r in roles}},
-            "runtime_secret_arns": {"value": {n: {"password": f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/ecommerce/{n}/password"} for n in names}},
+            "runtime_secret_arns": {"value": {n: {"password": f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/ecommerce/{n}/password"} for n in names if n not in ("discovery-service", "gateway-service")}},
             "image_repositories": {"value": {n: f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/ecommerce/{n}" for n in names}},
             "bootstrap_repository": {"value": f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/ecommerce/bootstrap"},
         }
@@ -165,7 +165,7 @@ else: raise SystemExit(4)
             },
             "runtime_secret_arns": doc["runtime_secret_arns"]["value"] or {
                 name: {"secret": f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/ecommerce/{name}/secret"}
-                for name in ("discovery-service","gateway-service","identity-service","product-service","cart-service","order-service","payment-service","finance-service","notification-service","payment-simulator")
+                for name in ("identity-service","product-service","cart-service","order-service","payment-service","finance-service","notification-service","payment-simulator")
             },
         }))
         result = self.run_release(output=path, secret_arns=arn_file)

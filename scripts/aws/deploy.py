@@ -37,7 +37,7 @@ def validate_outputs(o):
     require(set(ecs.get("task_definition_arns", {})) == set(KEYS), "ECS task_definition_arns must contain exactly nine service keys")
     require(set(ecs.get("security_group_ids", {})) == set(KEYS), "ECS task security-group map must contain exactly nine services")
     require(bool(ecs.get("bootstrap_security_group_id") and ecs.get("bootstrap_task_definition_arn") and ecs.get("subnet_ids")), "bootstrap task/network IDs missing")
-    require(set(o["runtime_secret_arns"]) == set(KEYS) | {"payment-simulator"}, "runtime secret ARN map must cover ten containers")
+    require(set(o["runtime_secret_arns"]) == (set(KEYS) - {"discovery-service", "gateway-service"}) | {"payment-simulator"}, "runtime secret ARN map must cover exactly eight credential-bearing containers")
     roles = {"identity_app", "product_app", "cart_app", "order_app", "payment_app", "finance_app", "notification_app", "simulator_app"}
     require(set(o["bootstrap_runtime_secret_arns"]) == roles, "bootstrap password ARN map must contain exactly eight database roles")
     for arn in o["bootstrap_runtime_secret_arns"].values():

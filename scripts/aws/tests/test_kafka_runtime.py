@@ -25,8 +25,10 @@ with (root / "cli.jsonl").open("a") as out:
 if name == "aws":
     if "s3" in a:
         if os.environ.get("FAIL_CLI") == "s3": sys.exit(21)
+        if "--recursive" in a: sys.exit(29)  # Host role permits GetObject, not ListBucket.
+        source = pathlib.Path(a[a.index("cp") + 1]).name
         target = pathlib.Path(a[a.index("cp") + 2])
-        shutil.copytree(root / "bundle", target, dirs_exist_ok=True)
+        shutil.copyfile(root / "bundle" / source, target)
     elif "get-parameter" in a:
         if os.environ.get("FAIL_CLI") == "ssm": sys.exit(22)
         print(os.environ.get("CLUSTER_ID", "fixture-cluster-id"))
@@ -89,7 +91,7 @@ class ExecutableHost:
                                     ("/run/ecommerce", self.root / "run")):
                 script = script.replace(original, str(local))
             self.commands.append(script)
-            result = subprocess.run(["bash", "-c", script], env=self.env,
+            result = subprocess.run(["/bin/sh", "-c", script], env=self.env,
                                     text=True, capture_output=True, timeout=10)
             key = str(len(self.commands))
             self.last_output = result.stdout + result.stderr

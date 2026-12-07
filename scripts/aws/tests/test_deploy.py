@@ -21,7 +21,7 @@ def outputs():
         "image_release": "b" * 40, "image_digests": {name: DIGEST for name in image_names}, "bootstrap_image_digest": DIGEST,
         "enable_applications": True, "bootstrap_repository": f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/ecommerce/bootstrap",
         "bootstrap_runtime_secret_arns": {r: f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/ecommerce/{r}" for r in ("identity_app", "product_app", "cart_app", "order_app", "payment_app", "finance_app", "notification_app", "simulator_app")},
-        "runtime_secret_arns": {name: {"secret": f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/ecommerce/{name}/secret"} for name in image_names},
+        "runtime_secret_arns": {name: {"secret": f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/ecommerce/{name}/secret"} for name in image_names if name not in ("discovery-service", "gateway-service")},
         "log_groups": {name: f"/ecs/{name}" for name in operations.KEYS + ("bootstrap",)},
         "rds_ca_bundle_base64": "cHVibGljLWNh", "artifacts_bucket": "artifacts-123", "domain_name": "shop.uet.edu.vn",
         "hosts": {"d": {"instance_id": "i-0123456789abcdef0", "private_ip": "10.42.1.40"}},
@@ -53,6 +53,14 @@ class DeployTests(unittest.TestCase):
         del fixture["ecs"]["service_names"]["finance-service"]
         with self.assertRaisesRegex(operations.OperationError, "exactly nine"):
             deploy.validate_outputs(fixture)
+
+    def test_runtime_secrets_require_only_the_eight_credential_bearing_containers(self):
+        fixture = outputs()
+        deploy.validate_outputs(fixture)
+        for missing in fixture["runtime_secret_arns"]:
+            broken = {**fixture, "runtime_secret_arns": {key: value for key, value in fixture["runtime_secret_arns"].items() if key != missing}}
+            with self.assertRaisesRegex(operations.OperationError, "exactly eight"):
+                deploy.validate_outputs(broken)
 
     def test_ssm_mode_requires_private_contract_and_preserves_public_task_egress(self):
         fixture=outputs()

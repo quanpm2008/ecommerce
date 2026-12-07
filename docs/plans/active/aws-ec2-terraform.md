@@ -252,9 +252,20 @@ for December 22–27. Public opening is not part of this trial.
   local-state preview: 224 creates, no updates/deletes, no public edge, CIDR
   ingress, NAT or interface endpoints; only Kafka EC2 D. Preview inputs use a
   provisional HEAD and must not be applied or published as a release.
-- Pending: clean operator-prepared release, state bootstrap and reviewed actual
-  backend plan/apply, image publication, live SSM/API/provider proof and observed
-  stop. No AWS resource has been created by this trial. Keep this plan active.
+- Live bootstrap created the private/versioned/protected Terraform state bucket.
+  The actual S3-backed infrastructure apply created Kafka D, RDS and supporting
+  resources but stopped on duplicate remote-host egress rules. Preserve their
+  existing IDs using moved blocks into the single generic task-egress owner;
+  review the recovery plan before applying it. No application task has started.
+- Runtime SSM secrets are provisioned for eight credential-bearing containers.
+  Discovery/Gateway have no secret map. Coordinator/release gates must match
+  that producer/Terraform contract. Kafka downloads only the three known
+  objects with GetObject; SSM runs explicitly quoted bash, not Ubuntu sh.
+- The actual project cutoff is December28 00:00Z so a 120-hour start anywhere on
+  December22 UTC fits. Forecast120 includes up to21days of retention and RDS
+  automatic-restart overhead, not only five active days.
+- Pending: recovery apply, immutable image publication/application phase,
+  live SSM/API/provider proof and observed stop. Keep this plan active.
   RDS automatically restarts after seven stopped days; retained storage/IP
   resources continue billing. No automatic infrastructure stop is installed.
 

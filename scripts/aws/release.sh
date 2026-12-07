@@ -65,14 +65,14 @@ if [[ -n "$secret_arns" ]]; then
   jq -e --arg prefix "$arn_prefix" '
     (.db_password_parameter_arns|type=="object" and (keys|sort)==["cart_app","finance_app","identity_app","notification_app","order_app","payment_app","product_app","simulator_app"]) and
     ([.db_password_parameter_arns[]] | all(type=="string" and startswith($prefix) and length>($prefix|length))) and
-    (.runtime_secret_arns|type=="object" and (keys|sort)==["cart-service","discovery-service","finance-service","gateway-service","identity-service","notification-service","order-service","payment-service","payment-simulator","product-service"]) and
+    (.runtime_secret_arns|type=="object" and (keys|sort)==["cart-service","finance-service","identity-service","notification-service","order-service","payment-service","payment-simulator","product-service"]) and
     ([.runtime_secret_arns[] | type=="object" and length>0 and ([.[]] | all(type=="string" and startswith($prefix) and length>($prefix|length)))] | all)
   ' "$secret_arns" >/dev/null || fail 'bootstrap secret ARN file has invalid or mismatched account/region mappings'
 fi
 if jq -e --arg prefix "$arn_prefix" '
     (.bootstrap_runtime_secret_arns.value|type=="object" and (keys|sort)==["cart_app","finance_app","identity_app","notification_app","order_app","payment_app","product_app","simulator_app"]) and
     ([.bootstrap_runtime_secret_arns.value[]] | all(type=="string" and startswith($prefix) and length>($prefix|length))) and
-    (.runtime_secret_arns.value|type=="object" and (keys|sort)==["cart-service","discovery-service","finance-service","gateway-service","identity-service","notification-service","order-service","payment-service","payment-simulator","product-service"]) and
+    (.runtime_secret_arns.value|type=="object" and (keys|sort)==["cart-service","finance-service","identity-service","notification-service","order-service","payment-service","payment-simulator","product-service"]) and
     ([.runtime_secret_arns.value[] | type=="object" and length>0 and ([.[]] | all(type=="string" and startswith($prefix) and length>($prefix|length)))] | all)
   ' "$outputs" >/dev/null 2>&1; then
   :
