@@ -323,6 +323,52 @@ for December 22–27. Public opening is not part of this trial.
   active. RDS automatically restarts after seven stopped days, while storage,
   allocated EIP, image/log storage and discovery resources can continue billing.
 
+### Private trial completed — renewed approval, fixed deadline
+
+- Operator explicitly requested completion after the previous shutdown.
+  Revalidated immutable release, five existing migration receipts, revoked
+  Payment CREATE, stopped services and private isolation before starting.
+- New fixed window: December7 18:17:28Z–22:17:28Z. Retries must preserve that
+  deadline. A temporary operator-session watchdog starts native shutdown at
+  22:02:28Z if necessary; this is not a durable AWS scheduler.
+- RDS/Kafka resumed with retained data. Finance and Notification each produced
+  healthy migration receipts. All nine ECS services stabilized and immutable
+  deployment.json was published for the existing release; the recovery marker
+  was cleared only after successful rollout.
+- Actual HTTPS over SSM returned200 for public categories/products and401 for
+  unauthenticated cart access. Simulator provider create/query/payment page
+  worked. Replacing its Fargate task completed, but the existing SSM tunnel
+  could no longer reach the destination; close/reopen SSM after task changes.
+  The second controlled probe retained its identifier before replacement.
+  After both replacement containers became healthy and SSM was reopened,
+  provider transaction ID, PENDING status, amount/currency, expiry and payment
+  URL hash matched the pre-replacement values. The payment page returned200;
+  the provider query without its credential returned401.
+- Final live snapshot: nine services, nine Fargate tasks and ten HEALTHY
+  containers, with no pending tasks or extra deployments. Categories/products
+  returned200, protected cart401, and simulator health200 through real trusted
+  local HTTPS and SSM. Private receipts were saved under
+  `releases/efc19d016c5a07589f94f70ba1818d2c4566b294/private-trial/` in the
+  artifacts bucket: `private-api-proof.json` and
+  `provider-persistence-proof.json`. Neither contains provider credentials or
+  the payment URL/token; the latter retains a hash and synthetic pending ID.
+- This proves private backend deployment and provider persistence, not frontend,
+  complete checkout/webhook/refund behavior or public-ingress acceptance.
+  Full-stack business acceptance and later five-day operation remain separate;
+  do not reuse private smoke proof as permission to open public ingress.
+- Private access was closed and native shutdown completed after acceptance.
+  Independent AWS observation at December7 19:08:40Z confirmed all nine ECS
+  services desired/running/pending0, zero active tasks, Kafka EC2 stopped and
+  RDS stopped, within the fixed window. Private isolation was reverified;
+  databases, volumes, secrets, images and Terraform state were retained.
+- Saved `private-shutdown-proof.json` beside the two private trial receipts.
+  The temporary local deadline watchdog was removed only after stopped states
+  were verified. All trial access sessions are closed; no automatic future
+  start/stop schedule is installed. Keep this plan active for later five-day
+  operation and remaining acceptance, not because the private trial is pending.
+- RDS restarts automatically after seven stopped days. Storage, allocated EIP,
+  image/log and discovery retention still incur charges while compute is off.
+
 ## Lịch sử baseline EC2 (đã bị thay thế bởi kế hoạch ECS phía trên)
 
 ## Tiến độ triển khai — 2026-11-30
