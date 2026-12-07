@@ -105,7 +105,7 @@ variables {
 run "approved_private_topology" {
   command = plan
   assert {
-    condition     = length(aws_instance.host) == 4 && alltrue([for host in aws_instance.host : host.metadata_options[0].http_tokens == "required" && host.credit_specification[0].cpu_credits == "standard" && one(host.root_block_device).encrypted && !host.associate_public_ip_address])
+    condition     = length(aws_instance.host) == 4 && length(aws_eip_association.host) == 4 && alltrue([for subnet in aws_subnet.public : !subnet.map_public_ip_on_launch]) && alltrue([for host in aws_instance.host : host.metadata_options[0].http_tokens == "required" && host.credit_specification[0].cpu_credits == "standard" && one(host.root_block_device).encrypted])
     error_message = "PLAN step4: retain exactly four encrypted IMDSv2/standard-credit hosts with separately assigned EIPs."
   }
   assert {

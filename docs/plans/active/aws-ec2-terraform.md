@@ -264,6 +264,18 @@ for December 22–27. Public opening is not part of this trial.
 - The actual project cutoff is December28 00:00Z so a 120-hour start anywhere on
   December22 UTC fits. Forecast120 includes up to21days of retention and RDS
   automatic-restart overhead, not only five active days.
+- Recovery planning exposed EC2 EIP readback drift and empty Cloud Map health
+  config drift. Keep subnet auto-IP assignment disabled, let the separately
+  managed EIP determine the instance's computed address, and explicitly request
+  custom health config. PostgreSQL force-SSL uses pending-reboot apply semantics.
+- The corrected recovery plan preserves EC2/RDS/EBS and both existing remote
+  egress-rule IDs. It replaces nine newly created Cloud Map service records;
+  live inventory confirmed zero registered instances and zero ECS tasks.
+  Obtain operator approval for those replacements before applying recovery.
+- Bootstrap receipt lookup derives `ecs/bootstrap/<task-id>` from the actual
+  task ARN and boundedly waits for CloudWatch stream/event visibility; ECS's
+  container response has no logStreamName. Latest scoped checks passed:
+  37 operator/receipt/release tests, 11 Terraform runs and21 infra regressions.
 - Pending: recovery apply, immutable image publication/application phase,
   live SSM/API/provider proof and observed stop. Keep this plan active.
   RDS automatically restarts after seven stopped days; retained storage/IP

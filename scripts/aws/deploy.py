@@ -141,16 +141,27 @@ def run_bootstrap(aws, o, evdir, timeout, action="bootstrap", role=None):
     require(container.get("exitCode") == 0, "database bootstrap task failed (details withheld)")
     group = o.get("log_groups", {}).get("bootstrap")
     require(bool(group), "bootstrap log group output missing")
-    stream = container.get("logStreamName")
-    require(bool(stream), "bootstrap task log stream missing")
-    lines = aws.json(["logs", "get-log-events", "--log-group-name", group, "--log-stream-name", stream, "--start-from-head"]).get("events", [])
+    task_id = arn.rsplit("/", 1)[-1]
+    require(re.fullmatch(r"[0-9a-f]{32}", task_id) is not None, "bootstrap task ARN has no valid task ID")
+    stream = f"ecs/bootstrap/{task_id}"
+    deadline = time.monotonic() + min(timeout, 60)
     valid = False
-    for event in lines:
-        try:
-            if json.loads(event.get("message", "")) == expected:
-                valid = True
-        except (ValueError, TypeError):
-            pass
+    while time.monotonic() < deadline:
+        streams = aws.json(["logs", "describe-log-streams", "--log-group-name", group,
+                            "--log-stream-name-prefix", stream]).get("logStreams", [])
+        if any(item.get("logStreamName") == stream for item in streams):
+            lines = aws.json(["logs", "get-log-events", "--log-group-name", group,
+                              "--log-stream-name", stream, "--start-from-head"]).get("events", [])
+            for event in lines:
+                try:
+                    if json.loads(event.get("message", "")) == expected:
+                        valid = True
+                        break
+                except (ValueError, TypeError):
+                    pass
+        if valid:
+            break
+        time.sleep(2)
     require(valid, "bootstrap did not emit exact database/permission proof")
     receipt = "database-bootstrap.json" if action == "bootstrap" else f"migration-{role}-{action}.json"
     Path(evdir, receipt).write_text(json.dumps({"task_arn": arn, **expected}, sort_keys=True) + "\n")

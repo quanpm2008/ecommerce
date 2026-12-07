@@ -28,7 +28,6 @@ resource "aws_instance" "host" {
   instance_type               = each.value.instance_type
   subnet_id                   = aws_subnet.public["one"].id
   private_ip                  = each.value.private_ip
-  associate_public_ip_address = false
   vpc_security_group_ids      = [aws_security_group.host[each.key].id]
   iam_instance_profile        = aws_iam_instance_profile.host[each.key].name
   user_data_replace_on_change = true
