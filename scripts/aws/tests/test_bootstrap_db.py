@@ -24,7 +24,7 @@ FAKE_AWS = r'''#!/usr/bin/env python3
 import json, os, sys
 args = sys.argv[1:]
 if args[:2] == ["secretsmanager", "get-secret-value"]:
-    print(json.dumps({"SecretString": json.dumps({"username": "postgres", "password": os.environ["TEST_MASTER_PASSWORD"]})}))
+    print(json.dumps({"SecretString": json.dumps({"username": os.environ.get("TEST_MASTER_USER", "postgres"), "password": os.environ["TEST_MASTER_PASSWORD"]})}))
 elif args[:2] == ["ssm", "get-parameters"]:
     values = json.loads(os.environ["TEST_DB_PASSWORDS"])
     names = args[args.index("--names") + 1:args.index("--output")]
@@ -135,6 +135,27 @@ class BootstrapDatabaseIntegrationTests(unittest.TestCase):
                     "PGSSLMODE": "verify-full", "PGSSLROOTCERT": str(self.cert)})
         return subprocess.run(["psql", "--set", "ON_ERROR_STOP=1", "--tuples-only", "--no-align"],
                               input=sql, env=env, capture_output=True, text=True, timeout=60)
+
+    def test_nonsuperuser_master_provisions_and_reuses_schemas_without_retaining_set_role(self):
+        master = "rds_master_fixture"
+        database = "rds_bootstrap_fixture"
+        created = self.run_psql(
+            f"CREATE ROLE {master} LOGIN CREATEROLE CREATEDB PASSWORD 'fixture-master-password';",
+            database="postgres")
+        self.assertEqual(created.returncode, 0, created.stderr)
+        created = self.run_psql(f"CREATE DATABASE {database} OWNER {master};", database="postgres")
+        self.assertEqual(created.returncode, 0, created.stderr)
+        env = dict(self.env, DATABASE_NAME=database, TEST_MASTER_USER=master)
+        for _ in range(2):
+            result = subprocess.run([sys.executable, str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["status"], "ready")
+        permissions = self.run_psql(
+            "SELECT rolname FROM pg_roles WHERE rolname IN (" +
+            ",".join("'" + role + "'" for role in ROLE_SCHEMAS) +
+            f") AND pg_has_role('{master}',oid,'SET');", database=database)
+        self.assertEqual(permissions.returncode, 0, permissions.stderr)
+        self.assertEqual(permissions.stdout.strip(), "")
     def run_product_migrations_and_validation(self):
         container = "product-hibernate-" + self.suffix
         jdbc = ("jdbc:postgresql://pg-bootstrap-test:5432/ecommerce?currentSchema=public"

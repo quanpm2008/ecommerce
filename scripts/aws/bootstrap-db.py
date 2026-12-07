@@ -194,12 +194,30 @@ def main() -> int:
             for role, schema in ROLE_SCHEMAS.items():
                 statements.append(f"DO $b$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname={sql_literal(role)}) THEN CREATE ROLE {role} LOGIN; END IF; END $b$;")
                 statements.append(f"ALTER ROLE {role} LOGIN PASSWORD {sql_literal(scram_verifier(passwords[role]))};")
-                if schema != "public":
-                    statements.append(f"CREATE SCHEMA IF NOT EXISTS {schema} AUTHORIZATION {role};")
-                    statements.append(f"ALTER SCHEMA {schema} OWNER TO {role};")
-            statements.append("REVOKE CREATE ON SCHEMA public FROM PUBLIC;")
-            if owners.get("public", (None, False))[0] != "product_app":
-                statements.append("ALTER SCHEMA public OWNER TO product_app;")
+                # RDS's master has CREATEROLE but is not a PostgreSQL superuser.
+                # PostgreSQL16 role administration does not imply SET ROLE.
+                ownership = (
+                    f"CREATE SCHEMA IF NOT EXISTS {schema} AUTHORIZATION {role}; ALTER SCHEMA {schema} OWNER TO {role};"
+                    if schema != "public" else
+                    ("ALTER SCHEMA public OWNER TO product_app;" if owners.get("public", (None, False))[0] != "product_app" else "") + " REVOKE CREATE ON SCHEMA public FROM PUBLIC;"
+                )
+                if ownership:
+                    statements.append(f"""DO $ownership$
+                      DECLARE had_member boolean := pg_has_role(current_user, {sql_literal(role)}, 'MEMBER');
+                              had_set boolean := pg_has_role(current_user, {sql_literal(role)}, 'SET');
+                      BEGIN
+                        IF NOT had_set THEN
+                          EXECUTE format('GRANT %I TO %I WITH SET TRUE', {sql_literal(role)}, current_user);
+                        END IF;
+                        {ownership}
+                        IF NOT had_set THEN
+                          IF had_member THEN
+                            EXECUTE format('GRANT %I TO %I WITH SET FALSE', {sql_literal(role)}, current_user);
+                          ELSE
+                            EXECUTE format('REVOKE %I FROM %I', {sql_literal(role)}, current_user);
+                          END IF;
+                        END IF;
+                      END $ownership$;""")
             statements.append("COMMIT;")
             psql(host, DATABASE, username, password, ca_path, "\n".join(statements))
             phase = "product schema base"
