@@ -1,4 +1,14 @@
+
+output "access_mode" { value = var.access_mode }
 output "region" { value = local.region }
+output "aws_account_id" { value = var.aws_account_id }
+output "project_start_at" { value = var.project_start_at }
+output "domain_name" { value = var.domain_name }
+output "frontend_origin" { value = local.frontend_origin }
+output "image_release" { value = var.image_release }
+output "image_digests" { value = var.image_digests }
+output "bootstrap_image_digest" { value = var.bootstrap_image_digest }
+output "rds_ca_bundle_base64" { value = base64encode(var.rds_ca_bundle_pem) }
 output "hosts" {
   value = { for key, host in aws_instance.host : key => { instance_id = host.id, private_ip = local.hosts[key].private_ip, public_ip = aws_eip.host[key].public_ip, instance_profile = aws_iam_instance_profile.host[key].name } }
 }
@@ -8,24 +18,45 @@ output "data_volumes" {
 output "media_bucket" { value = aws_s3_bucket.media.id }
 output "artifacts_bucket" { value = aws_s3_bucket.artifacts.id }
 output "image_repositories" { value = { for service, repo in aws_ecr_repository.service : service => repo.repository_url } }
+output "bootstrap_repository" { value = aws_ecr_repository.bootstrap.repository_url }
 output "rds" {
   value = { identifier = aws_db_instance.main.identifier, host = aws_db_instance.main.address, port = 5432, database = "ecommerce", master_secret_arn = aws_db_instance.main.master_user_secret[0].secret_arn, engine_version = var.postgres_engine_version }
 }
 output "edge" {
   value = {
-    alb_arn                    = aws_lb.edge.arn
-    listener_arn               = aws_lb_listener.https.arn
-    maintenance_rule_arn       = aws_lb_listener_rule.maintenance.arn
-    maintenance_priority       = 1
-    gateway_target_group_arn   = aws_lb_target_group.gateway.arn
-    simulator_target_group_arn = aws_lb_target_group.simulator.arn
-    api_origin                 = "https://api.${var.domain_name}"
-    pay_origin                 = "https://pay.${var.domain_name}"
-    trusted_cidrs              = [for subnet in aws_subnet.public : subnet.cidr_block]
-    certificate_arn            = aws_acm_certificate.edge.arn
+    mode = var.access_mode
+    alb_arn = var.access_mode == "public" ? aws_lb.edge[0].arn : null
+    listener_arn = var.access_mode == "public" ? aws_lb_listener.https[0].arn : null
+    maintenance_rule_arn = var.access_mode == "public" ? aws_lb_listener_rule.maintenance[0].arn : null
+    maintenance_priority = 1
+    gateway_target_group_arn = var.access_mode == "public" ? aws_lb_target_group.gateway[0].arn : null
+    simulator_target_group_arn = var.access_mode == "public" ? aws_lb_target_group.simulator[0].arn : null
+    api_origin = local.api_origin
+    pay_origin = local.pay_origin
+    trusted_cidrs = var.access_mode == "public" ? [for subnet in aws_subnet.public : subnet.cidr_block] : []
+    certificate_arn = var.access_mode == "public" ? aws_acm_certificate.edge[0].arn : null
+    vpc_id = aws_vpc.main.id
+    public_ingress_security_group_ids = [aws_security_group.task["gateway-service"].id, aws_security_group.task["payment-service"].id, aws_security_group.host["d"].id]
+    ssm_target_instance_id = aws_instance.host["d"].id
+    ssm_remote_hosts = { gateway = "gateway-service.ecommerce.internal", simulator = "payment-service.ecommerce.internal" }
   }
 }
-output "dns_name_servers" { value = aws_route53_zone.main.name_servers }
+output "dns_name_servers" { value = var.access_mode == "public" ? aws_route53_zone.main[0].name_servers : null }
 output "operations_topic_arn" { value = aws_sns_topic.operations.arn }
 output "project_end_at" { value = var.project_end_at }
 output "forecast_total_usd" { value = var.forecast_total_usd }
+output "runtime_secret_arns" { value = var.runtime_secret_arns }
+output "bootstrap_runtime_secret_arns" { value = var.bootstrap_runtime_secret_arns }
+output "enable_applications" { value = var.enable_applications }
+output "log_groups" { value = merge({ for key, group in aws_cloudwatch_log_group.service : key => group.name }, { bootstrap = aws_cloudwatch_log_group.bootstrap.name }) }
+output "ecs" {
+  value = {
+    cluster_arn = aws_ecs_cluster.main.arn
+    service_names = { for key, service in aws_ecs_service.application : key => service.name }
+    task_definition_arns = { for key, task in aws_ecs_task_definition.application : key => task.arn }
+    bootstrap_task_definition_arn = try(aws_ecs_task_definition.bootstrap[0].arn, null)
+    subnet_ids = [for subnet in aws_subnet.public : subnet.id]
+    security_group_ids = { for key, group in aws_security_group.task : key => group.id }
+    bootstrap_security_group_id = aws_security_group.bootstrap.id
+  }
+}

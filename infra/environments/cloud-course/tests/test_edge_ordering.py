@@ -14,12 +14,18 @@ class MaintenanceOrderingTests(unittest.TestCase):
     def test_no_serving_rule_can_be_created_before_the_maintenance_gate(self):
         source = REPO / 'infra/environments/cloud-course'
         with tempfile.TemporaryDirectory(prefix='ecommerce-edge-graph-') as directory:
-            target = Path(directory)
+            root = Path(directory)
+            target = root / 'infra' / 'environments' / 'cloud-course'
+            target.mkdir(parents=True)
             for path in source.glob('*.tf'):
                 if path.name != 'versions.tf':
                     shutil.copy2(path, target / path.name)
             shutil.copytree(source / 'templates', target / 'templates')
             shutil.copy2(source / '.terraform.lock.hcl', target / '.terraform.lock.hcl')
+            aws_assets = root / 'infra' / 'aws'
+            aws_assets.mkdir(parents=True)
+            for asset in ('fargate-services.json.tftpl', 'fargate-entrypoint.sh', 'start-service.sh'):
+                shutil.copy2(REPO / 'infra' / 'aws' / asset, aws_assets / asset)
             # Keep resource declarations intact; replace only backend/provider setup in this fixture.
             (target / 'versions.tf').write_text('''terraform {
   required_providers {

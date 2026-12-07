@@ -1,4 +1,264 @@
-# AWS Terraform — ALB, bốn EC2, RDS và vận hành bật/tắt
+# AWS Terraform — ECS Fargate, Kafka EC2 và RDS
+
+## Kế hoạch chuyển đổi ECS được duyệt
+
+Authority: kế hoạch ECS + Fargate được operator duyệt trong phiên implementation.
+Các mục bốn EC2 A/B/C/D, simulator JSON/EBS, runtime Compose A/B/C và tổng
+pool 35 bên dưới là lịch sử đã bị thay thế; không dùng để triển khai mới.
+Giữ tên file này để bảo toàn liên kết và một kế hoạch durable duy nhất.
+
+### Đích và giới hạn
+
+- Chín ECS Services, mười application containers Linux/X86_64 Fargate:
+  Discovery, Gateway, Identity, Product, Cart, Order, Payment, Finance,
+  Notification. Payment và simulator essential chung một task/loopback;
+  deployment riêng Payment 0/100, các service khác 100/200.
+- Tổng allocations 3.75 vCPU/13.5 GiB, một replica; không hứa capacity/HA.
+  Kafka vẫn EC2 D t3.medium, IP 10.42.1.40, EBS 30 GiB. Không đổi rendered
+  D user-data/cloudwatch config; không thêm EFS/MSK/NAT/Spot.
+- Cloud Map ecommerce.internal + Eureka; public task IP chỉ cho egress,
+  SG riêng từng task; ALB chỉ Gateway8081/simulator8089, target_type ip.
+- Một RDS PostgreSQL16 private, tám role/schema riêng (thêm
+  simulator_app/payment_simulator), pool max5/min1, verify-full CA bắt buộc.
+  Simulator DB reuse dữ liệu, không JSON importer hoặc reset tables.
+- Secret values ngoài Terraform; execution roles chỉ đọc đúng SSM ARN,
+  bootstrap role riêng đọc master secret. Identity/Product giữ media prefixes.
+- Maintenance503 giữ đóng đến khi live acceptance đạt. Budget toàn đợt
+  200 USD, all-in forecast >0 và <=150, dự phòng50. Không live AWS/apply,
+  login, mua domain hoặc xóa tài nguyên nếu chưa được duyệt riêng.
+- Giữ Compose development/up.sh/Dockerfile.dev và business/event contracts.
+  Checkout delivery=false, Notification/email chưa là bằng chứng E2E.
+
+| ECS service | vCPU | Task MiB | Container hard limit MiB | Port |
+|---|---:|---:|---:|---|
+| discovery-service | 0.25 | 512 | 512 | 8761 |
+| gateway-service | 0.5 | 1024 | 1024 | 8081 |
+| identity-service | 0.5 | 2048 | 2048 | 8083 |
+| product-service | 0.5 | 2048 | 2048 | 8087 |
+| cart-service | 0.25 | 1024 | 1024 | 8080 |
+| order-service | 0.5 | 2048 | 2048 | 8085 |
+| payment-service + payment-simulator | 0.5 | 2048 | 1536 + 512 | 8086, 8089 |
+| finance-service | 0.5 | 2048 | 1536 | 8082 |
+| notification-service | 0.25 | 1024 | 1024 | 8084 |
+
+Database identities: `identity_app→identity`, `product_app→public`,
+`cart_app→cart`, `order_app→orders`, `payment_app→payment_service`,
+`finance_app→finance`, `notification_app→notification`,
+`simulator_app→payment_simulator`. Simulator có credentials DB riêng;
+chỉ provider credential và webhook secret dùng chung với Payment.
+Tám pools max5 = 40 connections steady-state, có rolling/operator headroom.
+
+Inputs live bắt buộc: verified account/profile, dates UTC, contact email,
+purchased/delegated domain, frontend HTTPS thật, pinned Ubuntu24 amd64 AMI,
+PostgreSQL16 minor available, final snapshot identifier, commit SHA40,
+mười SHA256 app digests + bootstrap digest, public RDS CA, canonical SSM
+SecureString ARN map (không values), optional customer KMS ARNs.
+Phase `enable_applications=false` chỉ dựng hạ tầng; phase true tạo services
+desired0. Không phase nào tự là deployment acceptance.
+Quota Fargate cần ít nhất4vCPU cộng rolling headroom; all-in pricing gồm
+CPU/RAM/task IPv4, ALB toàn lifetime/LCU/IPv4, EC2D/EIP/EBS, RDS/backup,
+CloudMap/private zone, ECR/S3/log/egress, domain và thuế. Forecast vượt150
+chỉ giảm giờ giữ/chạy và tính lại; không tự giảm RAM hoặc backup.
+
+### Thứ tự và recovery
+
+1. Inventory/authority và cổng account, quota, pricing, domain, frontend,
+   pinned AMI/PostgreSQL minor, dates, release digests, SSM ARN, CA.
+2. ECS inventory/discovery/compute và retain legacy hosts/volume flags.
+3. SG/IAM/ALB ip targets; preserve resource identity/data protections.
+4. Runtime wrapper/configtree/metadata/CA, runtime env và curl+jq images.
+5. Secret/DB bootstrap riêng; Product base SQL bằng product_app;
+   simulator restricted schema, idempotence/persistence proof.
+6. Release manifest, Kafka/topic bootstrap, lock-gated deploy/start/stop,
+   maintenance, lease operator và ECS alarms.
+7. Cutover safeguards, topology assets và focused acceptance proof.
+8. Ngoại lệ CREATE tạm thời được người dùng duyệt khi proof PostgreSQL16
+   phát hiện V1 Payment cần quyền dù schema đã có: grant có giới hạn,
+   revoke có proof và khóa recovery trước khi start services.
+
+Stages live: infrastructure enable_applications=false → secrets → push digests
+→ enable_applications=true (desired0) → one-off DB bootstrap → Kafka/topics
+→ sequential migration/start proof → nine services → acceptance gate.
+Không scale service trước bootstrap proof, không chạy hai bộ writers.
+Existing A/B/C và c volume cần inventory/snapshot/operator retirement approval;
+retain c protected/unattached, không state rm hoặc deprotect d.
+Rollback chỉ schema-compatible task revisions/DB-backed simulator; không undo
+SQL tự động. Schema/ownership mismatch hoặc JSON cũ: giữ gate, backup, dừng.
+
+### Tiến độ và bằng chứng chuyển đổi
+
+- Đã đọc workflow, engineering, inventory và compute replacement risks.
+- Chưa gọi AWS, chưa xác minh live state/quota/pricing, chưa apply.
+- Code và kiểm chứng cục bộ đã hoàn tất; giữ plan active vì các gate
+  live AWS, chi phí, cutover dữ liệu và nghiệm thu thật chưa được phép chạy.
+- Các input live và frontend thật chưa được cung cấp/kiểm chứng trong phiên.
+- Local proof trong phiên chuyển đổi: `terraform -chdir=infra/bootstrap
+  init -backend=false`, `validate`, `test`: đạt, 2 tests/0 failed.
+- Maven/JDK21 qua `maven:3.9-eclipse-temurin-21`, scoped regressions:
+  Payment `ProviderHttpContractTests` 6; Gateway `AlbProxyFilterTests,
+  AlbProxyTests,HeadersTests,RateLimitTests,RoutingTests` 127; Identity
+  `SigningKeyConfigTests,MediaConfigTests` 9; Product `MediaS3ConfigTests` 4.
+  Tất cả đạt, không failures/errors/skips; không phải live ALB/S3 proof.
+- Runtime Fargate đã có wrapper fail-closed, env template cho10containers,
+  curl+jq trong10production images; secret mapping canonical và simulator DB
+  credentials riêng. Đã build10production images; payment/simulator JRE
+  containers xác nhận UID10001, curl+jq+keytool và file0600 đọc được.
+- `bash -n` guards/release và `python3 -m unittest discover
+  -s infra/aws/tests -v`:17tests đạt. Fixture bắt đầu từ filesystem riêng
+  rỗng; proof bao gồm mkdir/configtree0700, PEM0600, metadata/IP replacement,
+  merge/reject Spring JSON, secret/CA failures và exec status23.
+- Payment–simulator real loopback fixture với PostgreSQL16/TLS:
+  `PAYMENT_IMAGE=ecommerce/payment-service:fargate-runtime-proof
+  SIMULATOR_IMAGE=ecommerce/payment-simulator:fargate-runtime-proof
+  POSTGRES_IMAGE=postgres:16 python3 scripts/aws/tests/test_payment_pair_integration.py`:
+  3tests đạt. Đã create/query/pay/confirm, nhận HMAC thật tại Payment,
+  restart pair giữ ID/token/status/refund/tombstone, sai DB password/CA
+  bị chặn. DB outage vẫn có thể health200 nhưng provider probe fail.
+  Chỉ Order/metadata là HTTP fixtures; Eureka/Kafka tắt trong proof này,
+  không phải checkout/Notification/email/AWS E2E.
+- Đã loại AWS Compose A/B/C sau khi chuyển đủ env/config contracts sang
+  template Fargate. Compose D config fixture đạt; thiếu KRaft cluster ID
+  bị từ chối. Development Compose/up.sh/Dockerfile.dev giữ nguyên.
+- Terraform ECS/network/IAM/ALB/bootstrap task/alarms và retention safeguards
+  đã triển khai. Infrastructure owner chạy init/validate,8Terraform tests và
+  21native infra tests đạt; gồm golden rendered D user-data không đổi và
+  transition tắt retain-c bị planner từ chối vì prevent_destroy.
+  Parent chạy lại `validate`,8Terraform tests và21native tests: đều đạt.
+- Bootstrap image non-root `ecommerce-deployment-bootstrap:bootstrap-proof`
+  đã build từ repo-root context: Python3.12, AWS CLIv2 và psql có sẵn.
+  PG16 integration đã chạy Product V1–V6 rồi Boot/Hibernate validate,
+  categories10, bootstrap lần2 giữ row, partial/wrong shape abort và8role
+  isolation/TLS. Simulator hai test classes final đạt4tests; từng quan sát
+  idempotent confirm POST409 chập chờn, không sửa behavior ngoài phạm vi.
+- Final `python3 -m unittest scripts.aws.tests.test_bootstrap_db
+  scripts.aws.tests.test_bootstrap_secrets -v`:8tests đạt. Product image
+  chạy Flyway thật baseline0/V1–V6 rồi Hibernate validate; không tắt Flyway
+  hoặc áp SQL thủ công để thay proof. Tám role giữ isolation; grant/revoke
+  CREATE được kiểm chứng trên PG16; simulator không được grant.
+- Các modules `test_operations,test_release,test_deploy,test_lifecycle,
+  test_deploy_lease,test_kafka_runtime,test_migration_permissions`:38tests
+  đạt. Gồm lease1/168 và reject0/169/end/forecast trước AWS; failure cleanup,
+  marker/orphan recovery, current/previous publication, Kafka CLI/SSM/
+  cluster-ID failures và repeat topic reuse giữ records.
+- Kafka ID bootstrap chỉ generate bằng image pin trong Compose D khi
+  operator đặt `--initialize-kafka` cho storage đã inventory là fresh.
+  Existing ID reuse; missing khi chưa cho phép init hoặc malformed ID
+  đều abort, không rotate/reformat. Đã chạy UUID generator bằng image thật
+  với AWS boundary cô lập; chỉ ARN được in trong output bootstrap.
+- Hai sơ đồ Draw.io và exports SVG/PNG/HTML đã đồng bộ, giữ layout
+  Cloud/Region/VPC/AZ/Subnet. Slide9 cập nhật9ECS/10containers/8schemas.
+  Native diagrams.net exports, XML graph/accessibility/asset validation
+  và browser desktop/mobile390px đạt. `self_check.py --offline` và
+  `verify_geometry.py` trên hai HTML đều0findings. Diagram lớn có local
+  horizontal scroll; deck giữ canvas16:9 nên chữ nhỏ trên điện thoại.
+- Validation hiện là local commands. Không tìm thấy workflow CI/hook
+  entrypoint trong các config thông dụng đã kiểm tra; không cài hook hoặc
+  sửa CI. Branch protection chưa kiểm chứng.
+
+### Ngoại lệ migration và recovery đã được duyệt
+
+PostgreSQL16 từ chối `CREATE SCHEMA IF NOT EXISTS payment_service` trong
+Payment V1 dù schema đã tồn tại. Không sửa checksum/migration đã áp dụng.
+Người dùng đã chọn cấp CREATE trên database tạm thời cho đúng Spring role,
+chỉ khi writer tương ứng đã dừng; không cấp cho simulator hoặc giữ lâu dài.
+Hiện chỉ Payment V1 cần ngoại lệ này; các migration service khác không có
+CREATE SCHEMA nên coordinator không cấp quyền dư.
+
+`bootstrap-db.py` hỗ trợ `BOOTSTRAP_ACTION=grant|revoke` và
+`MIGRATION_ROLE=payment_app` bằng task bootstrap/master role riêng.
+Grant kiểm tra schema owner, effective CREATE hiện chưa có và không còn
+session của role. Coordinator xác minh services/tasks đều đã dừng, chạy
+one-off, chờ STOPPED rồi revoke và xác minh effective CREATE=false.
+Kể cả grant/start/health/stop lỗi vẫn thử revoke; không emit ready giả.
+
+Object `operations/migration-permission.json` giữ recovery gate đến khi
+toàn bộ deployment và manifest thành công. `lifecycle start` từ chối
+marker còn tồn tại, one-off orphan hoặc thiếu deployment proof đúng
+release/digest/task definitions. Không tự xóa marker/lock theo tuổi.
+Nếu process chết hoặc revoke lỗi: giữ maintenance; operator kiểm kê và
+dừng writer, chạy bootstrap task action=revoke với đúng role, xác minh
+quyền đã mất rồi rerun deploy để tạo đủ proof. Không xóa marker để bỏ gate.
+Trong cửa sổ grant, role có khả năng tạo schema khác; đây là rủi ro tạm
+thời đã được duyệt, không phải runtime privilege.
+
+### Handoff operator sau phê duyệt AWS/chi phí riêng
+
+Không chạy Terraform đồng thời coordinator. Backend/state, tài nguyên
+legacy, snapshot/volume inventory và maintenance phải được reconcile
+trước live apply. Không có domain/frontend/account/CA/AMI/minor/digests
+thật thì không thay bằng fixtures của tests.
+
+Sau infra phasefalse, lưu `terraform output -json` ngoài Git. Chạy
+`bootstrap-secrets.py --region ap-southeast-1 --profile ecommerce`;
+chỉ thêm `--initialize-kafka` khi inventory chứng minh Kafka storage fresh.
+Output gồm ARN maps và Kafka parameter ARN, không values.
+`bash scripts/aws/release.sh --outputs "$TF_OUTPUTS_INFRA"
+--release "$RELEASE_SHA" --profile ecommerce --secret-arns "$SECRET_ARNS"`
+nhận output JSON đó mà không đòi apply lại để lấy secret ARNs. Checkout phải
+clean và SHA đúng HEAD; chưa có commit/release thật được publish trong phiên.
+
+Đưa `runtime_secret_arns`, `bootstrap_runtime_secret_arns` (lấy từ
+`db_password_parameter_arns`), CA và app/bootstrap image digests vào inputs
+phase true; services vẫn desired0. Sau apply đã được review, export outputs
+mới và chạy `python3 scripts/aws/deploy.py --outputs "$TF_OUTPUTS_APPS"
+--profile ecommerce --evidence-dir "$EVIDENCE_DIR" --hours "$HOURS"`.
+HOURS phải1..168 và không vượt project_end_at/forecast. Deploy giữ maintenance
+và yêu cầu writers cũ đều dừng trước bootstrap/migrate.
+
+Build manifest immutable là `releases/<sha>/manifest.json`; deployment
+manifest đầy đủ task definitions là `releases/<sha>/deployment.json`.
+`releases/current.json` và `releases/previous.json` giữ bản đã deploy để
+operator chọn rollback tương thích schema; không tự undo SQL hoặc dùng
+binary simulator JSON cũ. Publication/restart đều kiểm tra target/digests.
+
+`lifecycle.py start --outputs "$TF_OUTPUTS_APPS" --hours "$HOURS"` chỉ restart
+bản đã có successful deployment proof; `stop` bắt buộc
+`--confirm-no-inflight`. Không có automatic stop/watchdog. Operator phải
+chạy stop trước lease end và kiểm tra RDS tự bật sau7ngày stopped.
+Chỉ gỡ maintenance với explicit approval + actual API/provider/TG acceptance;
+restore snapshot/RDS riêng, task-IP replacement/Eureka, direct-public-IP deny,
+AWS IAM/S3 và HTTPS thật vẫn chưa được kiểm chứng trong phiên.
+
+### Private SSM trial — approved 2026-12-07
+
+Operator approved a four-hour private deployment trial without a domain, then
+stopping application tasks, Kafka EC2 and RDS; a later continuous run is intended
+for December 22–27. Public opening is not part of this trial.
+
+- Add explicit `access_mode=ssm`; keep public mode as the unchanged default.
+  Do not create ALB, public Route 53, ACM or public inbound rules in SSM mode.
+  Only Kafka host D may reach Gateway8081 and simulator8089 for SSM forwarding.
+- Local API/pay origins are `https://localhost:8443` and
+  `https://localhost:8444`, served by a loopback-only TLS proxy over SSM tunnels.
+  `https://localhost:8445` reserves a local frontend origin; no frontend is
+  deployed or claimed working. Keep secure cookies and RDS verify-full.
+- Authority for the private-access guard is the operator's explicit SSM-only
+  trial request. Positive/negative Terraform and operator tests must prove that
+  private mode rejects public exposure while retaining public-mode safeguards.
+- Preflight verified AWS SSO for account 682872380618, Terraform 1.16.2 and
+  Docker; Canonical AMI `ami-0e4f0eb7047bced24` and PostgreSQL16.16 are available
+  in Singapore. Alert contact was supplied privately as a Terraform input.
+- Operator confirmed that all current changes belong to the desired release and
+  explicitly requested committing them. Exclude generated bytecode and local
+  credentials/state from that commit. Never bypass clean-checkout or immutable
+  release guards, or deploy an older HEAD as if it contained working-tree changes.
+- Local proof passed: environment `terraform validate`; 11 Terraform runs
+  covering public/SSM modes, null/domain/origin rejection and private CORS;
+  21 infrastructure Python regressions; 44 scoped operator/release/lease/
+  migration/local-TLS tests; 17 runtime guard tests; `bash -n release.sh`.
+  Local HTTPS proof checks real TLS trust, secure/multiple cookies, streamed
+  request bodies, malformed framing and upstream failure, not live AWS traffic.
+- A read-only live plan against Singapore data sources passed in an isolated
+  local-state preview: 224 creates, no updates/deletes, no public edge, CIDR
+  ingress, NAT or interface endpoints; only Kafka EC2 D. Preview inputs use a
+  provisional HEAD and must not be applied or published as a release.
+- Pending: clean operator-prepared release, state bootstrap and reviewed actual
+  backend plan/apply, image publication, live SSM/API/provider proof and observed
+  stop. No AWS resource has been created by this trial. Keep this plan active.
+  RDS automatically restarts after seven stopped days; retained storage/IP
+  resources continue billing. No automatic infrastructure stop is installed.
+
+## Lịch sử baseline EC2 (đã bị thay thế bởi kế hoạch ECS phía trên)
 
 ## Tiến độ triển khai — 2026-11-30
 

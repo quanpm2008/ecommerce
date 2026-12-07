@@ -43,7 +43,7 @@ resource "aws_s3_bucket_cors_configuration" "media" {
   cors_rule {
     allowed_headers = ["Content-Type", "x-amz-checksum-*", "x-amz-sdk-checksum-algorithm"]
     allowed_methods = ["GET", "PUT", "HEAD"]
-    allowed_origins = [var.frontend_origin]
+    allowed_origins = [local.frontend_origin]
     expose_headers  = ["ETag"]
     max_age_seconds = 3600
   }

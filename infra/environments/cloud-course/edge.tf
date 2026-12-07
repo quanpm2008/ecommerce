@@ -1,23 +1,29 @@
-resource "aws_route53_zone" "main" { name = var.domain_name }
+resource "aws_route53_zone" "main" {
+  count = var.access_mode == "public" ? 1 : 0
+  name  = var.domain_name
+}
 resource "aws_acm_certificate" "edge" {
+  count = var.access_mode == "public" ? 1 : 0
   domain_name               = "api.${var.domain_name}"
   subject_alternative_names = ["pay.${var.domain_name}"]
   validation_method         = "DNS"
   lifecycle { create_before_destroy = true }
 }
 resource "aws_route53_record" "validation" {
-  for_each = toset(["api", "pay"])
-  zone_id  = aws_route53_zone.main.zone_id
-  name     = one([for option in aws_acm_certificate.edge.domain_validation_options : option.resource_record_name if option.domain_name == "${each.value}.${var.domain_name}"])
+  for_each = var.access_mode == "public" ? toset(["api", "pay"]) : toset([])
+  zone_id  = aws_route53_zone.main[0].zone_id
+  name     = one([for option in aws_acm_certificate.edge[0].domain_validation_options : option.resource_record_name if option.domain_name == "${each.value}.${var.domain_name}"])
   type     = "CNAME"
-  records  = [one([for option in aws_acm_certificate.edge.domain_validation_options : option.resource_record_value if option.domain_name == "${each.value}.${var.domain_name}"])]
+  records  = [one([for option in aws_acm_certificate.edge[0].domain_validation_options : option.resource_record_value if option.domain_name == "${each.value}.${var.domain_name}"])]
   ttl      = 60
 }
 resource "aws_acm_certificate_validation" "edge" {
-  certificate_arn         = aws_acm_certificate.edge.arn
+  count = var.access_mode == "public" ? 1 : 0
+  certificate_arn         = aws_acm_certificate.edge[0].arn
   validation_record_fqdns = [for record in aws_route53_record.validation : record.fqdn]
 }
 resource "aws_lb" "edge" {
+  count = var.access_mode == "public" ? 1 : 0
   name                       = local.name
   load_balancer_type         = "application"
   internal                   = false
@@ -35,19 +41,20 @@ resource "aws_lb" "edge" {
   drop_invalid_header_fields = true
 }
 resource "aws_route53_record" "public" {
-  for_each = toset(["api", "pay"])
-  zone_id  = aws_route53_zone.main.zone_id
+  for_each = var.access_mode == "public" ? toset(["api", "pay"]) : toset([])
+  zone_id  = aws_route53_zone.main[0].zone_id
   name     = "${each.value}.${var.domain_name}"
   type     = "A"
   alias {
-    name                   = aws_lb.edge.dns_name
-    zone_id                = aws_lb.edge.zone_id
+    name                   = aws_lb.edge[0].dns_name
+    zone_id                = aws_lb.edge[0].zone_id
     evaluate_target_health = true
   }
 }
 resource "aws_lb_target_group" "gateway" {
-  name                              = "${local.name}-api"
-  target_type                       = "instance"
+  count = var.access_mode == "public" ? 1 : 0
+  name                              = "${local.name}-api-ecs"
+  target_type                       = "ip"
   port                              = 8081
   protocol                          = "HTTP"
   vpc_id                            = aws_vpc.main.id
@@ -59,10 +66,12 @@ resource "aws_lb_target_group" "gateway" {
     protocol = "HTTP"
     matcher  = "200"
   }
+  lifecycle { create_before_destroy = true }
 }
 resource "aws_lb_target_group" "simulator" {
-  name                              = "${local.name}-pay"
-  target_type                       = "instance"
+  count = var.access_mode == "public" ? 1 : 0
+  name                              = "${local.name}-pay-ecs"
+  target_type                       = "ip"
   port                              = 8089
   protocol                          = "HTTP"
   vpc_id                            = aws_vpc.main.id
@@ -74,19 +83,11 @@ resource "aws_lb_target_group" "simulator" {
     protocol = "HTTP"
     matcher  = "200"
   }
-}
-resource "aws_lb_target_group_attachment" "gateway" {
-  target_group_arn = aws_lb_target_group.gateway.arn
-  target_id        = aws_instance.host["a"].id
-  port             = 8081
-}
-resource "aws_lb_target_group_attachment" "simulator" {
-  target_group_arn = aws_lb_target_group.simulator.arn
-  target_id        = aws_instance.host["c"].id
-  port             = 8089
+  lifecycle { create_before_destroy = true }
 }
 resource "aws_lb_listener" "http" {
-  load_balancer_arn = aws_lb.edge.arn
+  count = var.access_mode == "public" ? 1 : 0
+  load_balancer_arn = aws_lb.edge[0].arn
   port              = 80
   protocol          = "HTTP"
   default_action {
@@ -98,7 +99,8 @@ resource "aws_lb_listener" "http" {
   }
 }
 resource "aws_lb_listener_rule" "https_redirect" {
-  listener_arn = aws_lb_listener.http.arn
+  count = var.access_mode == "public" ? 1 : 0
+  listener_arn = aws_lb_listener.http[0].arn
   priority     = 100
   condition {
     host_header { values = ["api.${var.domain_name}", "pay.${var.domain_name}"] }
@@ -113,10 +115,11 @@ resource "aws_lb_listener_rule" "https_redirect" {
   }
 }
 resource "aws_lb_listener" "https" {
-  load_balancer_arn = aws_lb.edge.arn
+  count = var.access_mode == "public" ? 1 : 0
+  load_balancer_arn = aws_lb.edge[0].arn
   port              = 443
   protocol          = "HTTPS"
-  certificate_arn   = aws_acm_certificate_validation.edge.certificate_arn
+  certificate_arn   = aws_acm_certificate_validation.edge[0].certificate_arn
   ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
   default_action {
     type = "fixed-response"
@@ -127,7 +130,8 @@ resource "aws_lb_listener" "https" {
   }
 }
 resource "aws_lb_listener_rule" "maintenance" {
-  listener_arn = aws_lb_listener.https.arn
+  count = var.access_mode == "public" ? 1 : 0
+  listener_arn = aws_lb_listener.https[0].arn
   priority     = 1
   condition {
     host_header { values = ["api.${var.domain_name}", "pay.${var.domain_name}"] }
@@ -142,9 +146,10 @@ resource "aws_lb_listener_rule" "maintenance" {
   }
 }
 resource "aws_lb_listener_rule" "api" {
-  listener_arn = aws_lb_listener.https.arn
+  count = var.access_mode == "public" ? 1 : 0
+  listener_arn = aws_lb_listener.https[0].arn
   priority     = 100
-  depends_on   = [aws_lb_listener_rule.maintenance]
+  depends_on   = [aws_lb_listener_rule.maintenance[0]]
   condition {
     host_header { values = ["api.${var.domain_name}"] }
   }
@@ -153,13 +158,14 @@ resource "aws_lb_listener_rule" "api" {
   }
   action {
     type             = "forward"
-    target_group_arn = aws_lb_target_group.gateway.arn
+    target_group_arn = aws_lb_target_group.gateway[0].arn
   }
 }
 resource "aws_lb_listener_rule" "pay_get" {
-  listener_arn = aws_lb_listener.https.arn
+  count = var.access_mode == "public" ? 1 : 0
+  listener_arn = aws_lb_listener.https[0].arn
   priority     = 110
-  depends_on   = [aws_lb_listener_rule.maintenance]
+  depends_on   = [aws_lb_listener_rule.maintenance[0]]
   condition {
     host_header { values = ["pay.${var.domain_name}"] }
   }
@@ -171,13 +177,14 @@ resource "aws_lb_listener_rule" "pay_get" {
   }
   action {
     type             = "forward"
-    target_group_arn = aws_lb_target_group.simulator.arn
+    target_group_arn = aws_lb_target_group.simulator[0].arn
   }
 }
 resource "aws_lb_listener_rule" "pay_post" {
-  listener_arn = aws_lb_listener.https.arn
+  count = var.access_mode == "public" ? 1 : 0
+  listener_arn = aws_lb_listener.https[0].arn
   priority     = 120
-  depends_on   = [aws_lb_listener_rule.maintenance]
+  depends_on   = [aws_lb_listener_rule.maintenance[0]]
   condition {
     host_header { values = ["pay.${var.domain_name}"] }
   }
@@ -189,6 +196,58 @@ resource "aws_lb_listener_rule" "pay_post" {
   }
   action {
     type             = "forward"
-    target_group_arn = aws_lb_target_group.simulator.arn
+    target_group_arn = aws_lb_target_group.simulator[0].arn
   }
+}
+moved {
+  from = aws_route53_zone.main
+  to   = aws_route53_zone.main[0]
+}
+moved {
+  from = aws_acm_certificate.edge
+  to   = aws_acm_certificate.edge[0]
+}
+moved {
+  from = aws_acm_certificate_validation.edge
+  to   = aws_acm_certificate_validation.edge[0]
+}
+moved {
+  from = aws_lb.edge
+  to   = aws_lb.edge[0]
+}
+moved {
+  from = aws_lb_target_group.gateway
+  to   = aws_lb_target_group.gateway[0]
+}
+moved {
+  from = aws_lb_target_group.simulator
+  to   = aws_lb_target_group.simulator[0]
+}
+moved {
+  from = aws_lb_listener.http
+  to   = aws_lb_listener.http[0]
+}
+moved {
+  from = aws_lb_listener.https
+  to   = aws_lb_listener.https[0]
+}
+moved {
+  from = aws_lb_listener_rule.https_redirect
+  to   = aws_lb_listener_rule.https_redirect[0]
+}
+moved {
+  from = aws_lb_listener_rule.maintenance
+  to   = aws_lb_listener_rule.maintenance[0]
+}
+moved {
+  from = aws_lb_listener_rule.api
+  to   = aws_lb_listener_rule.api[0]
+}
+moved {
+  from = aws_lb_listener_rule.pay_get
+  to   = aws_lb_listener_rule.pay_get[0]
+}
+moved {
+  from = aws_lb_listener_rule.pay_post
+  to   = aws_lb_listener_rule.pay_post[0]
 }

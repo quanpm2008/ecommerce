@@ -80,7 +80,7 @@ locals {
     latency   = { metric = "TargetResponseTime", statistic = "Average", threshold = 2, operator = "GreaterThanThreshold" }
     errors    = { metric = "HTTPCode_Target_5XX_Count", statistic = "Sum", threshold = 5, operator = "GreaterThanThreshold" }
   }
-  targets              = { gateway = aws_lb_target_group.gateway.arn_suffix, simulator = aws_lb_target_group.simulator.arn_suffix }
+  targets = var.access_mode == "public" ? { gateway = aws_lb_target_group.gateway[0].arn_suffix, simulator = aws_lb_target_group.simulator[0].arn_suffix } : {}
   target_metric_alarms = { for pair in setproduct(keys(local.targets), keys(local.target_alarms)) : "${pair[0]}-${pair[1]}" => merge(local.target_alarms[pair[1]], { target = pair[0] }) }
 }
 resource "aws_cloudwatch_metric_alarm" "host" {
@@ -135,11 +135,12 @@ resource "aws_cloudwatch_metric_alarm" "target" {
   threshold           = each.value.threshold
   period              = 60
   evaluation_periods  = 2
-  dimensions          = { LoadBalancer = aws_lb.edge.arn_suffix, TargetGroup = local.targets[each.value.target] }
+  dimensions          = { LoadBalancer = aws_lb.edge[0].arn_suffix, TargetGroup = local.targets[each.value.target] }
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.operations.arn]
 }
 resource "aws_cloudwatch_metric_alarm" "elb_errors" {
+  count               = var.access_mode == "public" ? 1 : 0
   alarm_name          = "${local.name}-elb-5xx"
   namespace           = "AWS/ApplicationELB"
   metric_name         = "HTTPCode_ELB_5XX_Count"
@@ -148,7 +149,11 @@ resource "aws_cloudwatch_metric_alarm" "elb_errors" {
   threshold           = 5
   period              = 60
   evaluation_periods  = 2
-  dimensions          = { LoadBalancer = aws_lb.edge.arn_suffix }
+  dimensions          = { LoadBalancer = aws_lb.edge[0].arn_suffix }
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.operations.arn]
+}
+moved {
+  from = aws_cloudwatch_metric_alarm.elb_errors
+  to   = aws_cloudwatch_metric_alarm.elb_errors[0]
 }

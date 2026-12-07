@@ -67,7 +67,7 @@ resource "aws_eip_association" "host" {
   instance_id   = aws_instance.host[each.key].id
 }
 resource "aws_volume_attachment" "data" {
-  for_each     = local.data_disks
+  for_each     = { for key, disk in local.data_disks : key => disk if key == "d" }
   device_name  = "/dev/sdf"
   volume_id    = aws_ebs_volume.data[each.key].id
   instance_id  = aws_instance.host[each.key].id

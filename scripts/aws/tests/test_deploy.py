@@ -1,0 +1,168 @@
+import json
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import deploy
+import operations
+
+
+ACCOUNT = "123456789012"
+REGION = "ap-southeast-1"
+DIGEST = "sha256:" + "a" * 64
+
+
+def outputs():
+    image_names = operations.KEYS + ("payment-simulator",)
+    repositories = {name: f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/ecommerce/{name}" for name in image_names}
+    return {
+        "aws_account_id": ACCOUNT, "region": REGION, "project_start_at": "2026-01-01T00:00:00Z", "project_end_at": "2099-12-31T00:00:00Z", "forecast_total_usd": 100,
+        "image_release": "b" * 40, "image_digests": {name: DIGEST for name in image_names}, "bootstrap_image_digest": DIGEST,
+        "enable_applications": True, "bootstrap_repository": f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/ecommerce/bootstrap",
+        "bootstrap_runtime_secret_arns": {r: f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/ecommerce/{r}" for r in ("identity_app", "product_app", "cart_app", "order_app", "payment_app", "finance_app", "notification_app", "simulator_app")},
+        "runtime_secret_arns": {name: {"secret": f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/ecommerce/{name}/secret"} for name in image_names},
+        "log_groups": {name: f"/ecs/{name}" for name in operations.KEYS + ("bootstrap",)},
+        "rds_ca_bundle_base64": "cHVibGljLWNh", "artifacts_bucket": "artifacts-123", "domain_name": "shop.uet.edu.vn",
+        "hosts": {"d": {"instance_id": "i-0123456789abcdef0", "private_ip": "10.42.1.40"}},
+        "edge": {"maintenance_rule_arn": "arn:rule", "api_origin": "https://api.shop.uet.edu.vn", "pay_origin": "https://pay.shop.uet.edu.vn"},
+        "rds": {"host": "ecommerce.x.ap-southeast-1.rds.amazonaws.com", "master_secret_arn": f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:rds-master", "identifier": "ecommerce-db"},
+        "image_repositories": repositories,
+        "ecs": {
+            "cluster_arn": f"arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/main",
+            "service_names": {k: k for k in operations.KEYS},
+            "task_definition_arns": {k: f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/{k}:1" for k in operations.KEYS},
+            "bootstrap_task_definition_arn": f"arn:aws:ecs:{REGION}:{ACCOUNT}:task-definition/bootstrap:1",
+            "subnet_ids": ["subnet-a", "subnet-b"], "security_group_ids": {k: f"sg-{i:08d}" for i,k in enumerate(operations.KEYS)},
+            "bootstrap_security_group_id": "sg-000000aa",
+        },
+    }
+
+
+class ManifestAws:
+    def __init__(self, document): self.document = document
+    def call(self, args, **kwargs):
+        self.args = args
+        return json.dumps(self.document)
+
+
+class DeployTests(unittest.TestCase):
+    def test_valid_output_contract_rejects_placeholder_or_missing_service(self):
+        fixture = outputs()
+        deploy.validate_outputs(fixture)
+        del fixture["ecs"]["service_names"]["finance-service"]
+        with self.assertRaisesRegex(operations.OperationError, "exactly nine"):
+            deploy.validate_outputs(fixture)
+
+    def test_ssm_mode_requires_private_contract_and_preserves_public_task_egress(self):
+        fixture=outputs()
+        fixture["access_mode"]="ssm"
+        fixture.pop("domain_name")
+        fixture["edge"]={"api_origin":"https://localhost:8443","pay_origin":"https://localhost:8444",
+                         "alb_arn":None,"listener_arn":None,"maintenance_rule_arn":None,
+                         "ssm_target_instance_id":fixture["hosts"]["d"]["instance_id"],
+                         "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"},
+                         "public_ingress_security_group_ids":["sg-a","sg-b","sg-c"],"vpc_id":"vpc-1"}
+        deploy.validate_outputs(fixture)
+        self.assertEqual(json.loads(deploy.network_config(fixture))["awsvpcConfiguration"]["assignPublicIp"],"ENABLED")
+        for key,value in (("api_origin","http://localhost:8443"),("pay_origin","https://localhost:9444")):
+            broken={**fixture,"edge":{**fixture["edge"],key:value}}
+            with self.assertRaisesRegex(operations.OperationError,"exact loopback HTTPS"):
+                deploy.validate_outputs(broken)
+        broken={**fixture,"access_mode":"public"}
+        with self.assertRaisesRegex(operations.OperationError,"domain"):
+            deploy.validate_outputs(broken)
+        broken={**fixture,"access_mode":"typo"}
+        with self.assertRaisesRegex(operations.OperationError,"access_mode"):
+            deploy.validate_outputs(broken)
+
+    def test_public_contract_still_rejects_placeholder_domains_and_nonmatching_origins(self):
+        fixture=outputs()
+        fixture["domain_name"]="shop.example.net"
+        with self.assertRaisesRegex(operations.OperationError,"placeholder"):
+            deploy.validate_outputs(fixture)
+        fixture=outputs()
+        fixture["edge"]["pay_origin"]="https://pay.other.example"
+        with self.assertRaisesRegex(operations.OperationError,"exactly match"):
+            deploy.validate_outputs(fixture)
+
+    def test_oneoff_network_uses_bootstrap_or_service_scoped_security_group(self):
+        fixture = outputs()
+        self.assertEqual(json.loads(deploy.network_config(fixture))["awsvpcConfiguration"]["securityGroups"], ["sg-000000aa"])
+        self.assertEqual(json.loads(deploy.network_config(fixture, "payment-service"))["awsvpcConfiguration"]["securityGroups"], [fixture["ecs"]["security_group_ids"]["payment-service"]])
+
+    def test_manifest_requires_all_immutable_repository_digests(self):
+        fixture = outputs()
+        manifest = {"release": fixture["image_release"], "account": ACCOUNT, "region": REGION,
+                    "images": {name: {"repository": fixture["image_repositories"][name], "digest": DIGEST} for name in fixture["image_digests"]},
+                    "bootstrap": {"repository": fixture["bootstrap_repository"], "digest": DIGEST}}
+        deploy.verify_manifest(ManifestAws(manifest), fixture)
+        manifest["images"]["payment-service"]["digest"] = "latest"
+        with self.assertRaisesRegex(operations.OperationError, "digest mismatch"):
+            deploy.verify_manifest(ManifestAws(manifest), fixture)
+
+    def test_bootstrap_requires_exact_role_mapping_not_container_keys(self):
+        fixture = outputs()
+        fixture["bootstrap_runtime_secret_arns"] = {"payment-service": "arn:wrong"}
+        with self.assertRaisesRegex(operations.OperationError, "exactly eight"):
+            deploy.validate_outputs(fixture)
+
+
+class PublicationAws:
+    def __init__(self):
+        self.objects = {}
+
+    def json(self, args, **kwargs):
+        key = args[args.index("--key") + 1] if "--key" in args else None
+        if args[:2] == ["s3api", "put-object"]:
+            if "--if-none-match" in args and key in self.objects:
+                raise operations.OperationError("object already exists")
+            self.objects[key] = Path(args[args.index("--body") + 1]).read_bytes()
+            return {"ETag": '"fixture"'}
+        if args[:2] == ["s3api", "list-objects-v2"]:
+            prefix = args[args.index("--prefix") + 1]
+            return {"Contents": [{"Key": name} for name in sorted(self.objects) if name.startswith(prefix)][:1]}
+        raise AssertionError(args)
+
+    def call(self, args, **kwargs):
+        key = args[args.index("--key") + 1]
+        if args[:2] == ["s3api", "get-object"]:
+            Path(args[-1]).write_bytes(self.objects[key])
+            return "{}"
+        if args[:2] == ["s3api", "copy-object"]:
+            source = args[args.index("--copy-source") + 1].split("/", 1)[1]
+            self.objects[key] = self.objects[source]
+            return "{}"
+        raise AssertionError(args)
+
+
+class DeploymentPublicationTests(unittest.TestCase):
+    def test_current_previous_and_repeat_publication_preserve_rollback_manifest(self):
+        aws = PublicationAws()
+        first = outputs()
+        deploy.publish_deployment_manifest(aws, first)
+        first_pointer = aws.objects["releases/current.json"]
+        self.assertNotIn("releases/previous.json", aws.objects)
+        self.assertEqual(json.loads(first_pointer)["task_definitions"], first["ecs"]["task_definition_arns"])
+        second = outputs()
+        second["image_release"] = "c" * 40
+        deploy.publish_deployment_manifest(aws, second)
+        self.assertEqual(aws.objects["releases/previous.json"], first_pointer)
+        self.assertEqual(json.loads(aws.objects["releases/current.json"])["release"], second["image_release"])
+        before = aws.objects.copy()
+        deploy.publish_deployment_manifest(aws, second)
+        self.assertEqual(aws.objects, before)
+
+    def test_conflicting_immutable_manifest_cannot_change_current_or_previous(self):
+        aws = PublicationAws()
+        first = outputs()
+        deploy.publish_deployment_manifest(aws, first)
+        before = aws.objects.copy()
+        first["ecs"]["task_definition_arns"]["payment-service"] += "corrupt-revision"
+        with self.assertRaisesRegex(operations.OperationError, "different deployment data"):
+            deploy.publish_deployment_manifest(aws, first)
+        self.assertEqual(aws.objects, before)
+
+
+if __name__ == "__main__":
+    unittest.main()

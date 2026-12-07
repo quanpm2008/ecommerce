@@ -64,7 +64,7 @@ resource "aws_security_group" "database" {
   vpc_id = aws_vpc.main.id
 }
 resource "aws_vpc_security_group_ingress_rule" "public_edge" {
-  for_each          = toset(["80", "443"])
+  for_each          = var.access_mode == "public" ? toset(["80", "443"]) : toset([])
   security_group_id = aws_security_group.alb.id
   cidr_ipv4         = "0.0.0.0/0"
   ip_protocol       = "tcp"
@@ -72,14 +72,14 @@ resource "aws_vpc_security_group_ingress_rule" "public_edge" {
   to_port           = tonumber(each.value)
 }
 locals {
-  service_flows = merge(
+  service_flows = { for key, flow in merge(
     { alb_gateway = { source = "alb", target = "a", port = 8081 }, alb_simulator = { source = "alb", target = "c", port = 8089 } },
     { for entry in setproduct(["b", "c"], [8761, 8083]) : "${entry[0]}_a_${entry[1]}" => { source = entry[0], target = "a", port = entry[1] } },
     { for entry in setproduct(["a", "c", "b"], [8080, 8085, 8087]) : "${entry[0]}_b_${entry[1]}" => { source = entry[0], target = "b", port = entry[1] } },
     { for entry in setproduct(["a", "b", "c"], [8082, 8084, 8086]) : "${entry[0]}_c_${entry[1]}" => { source = entry[0], target = "c", port = entry[1] } },
     { for host in ["a", "b", "c"] : "${host}_d_9092" => { source = host, target = "d", port = 9092 } },
     { for host in ["a", "b", "c"] : "${host}_database_5432" => { source = host, target = "database", port = 5432 } }
-  )
+  ) : key => flow if ((flow.source == "alb" && var.access_mode == "public") || contains(keys(local.hosts), flow.source)) && (flow.target == "database" || contains(keys(local.hosts), flow.target)) }
   security_groups = merge({ for key, sg in aws_security_group.host : key => sg.id }, { alb = aws_security_group.alb.id, database = aws_security_group.database.id })
 }
 resource "aws_vpc_security_group_ingress_rule" "service" {

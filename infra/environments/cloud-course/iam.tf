@@ -27,7 +27,7 @@ resource "aws_iam_role_policy" "runtime" {
 # Owner approved bucket-level listing on 2026-12-02 to retain HeadBucket.
 # Object access remains scoped; C/D receive no media permissions.
 resource "aws_iam_role_policy" "media" {
-  for_each = { a = ["avatars/*"], b = ["tmp/product_media/*", "tmp/review_media/*"] }
+  for_each = var.retain_legacy_app_hosts ? { a = ["avatars/*"], b = ["tmp/product_media/*", "tmp/review_media/*"] } : {}
   name     = "media-prefix-objects"
   role     = aws_iam_role.host[each.key].id
   policy = jsonencode({ Version = "2012-10-17", Statement = [

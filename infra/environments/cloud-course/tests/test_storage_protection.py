@@ -15,24 +15,31 @@ FIXTURE = {
     "frontend_origin": "https://shop.example.test", "contact_email": "operator@example.test",
     "image_release": "a" * 40, "ubuntu_ami_id": "ami-0123456789abcdef0",
     "postgres_engine_version": "16.6", "final_snapshot_identifier": "fixture-final",
-    "forecast_total_usd": 100,
+    "forecast_total_usd": 100, "retain_legacy_app_hosts": True,
+    "retain_legacy_simulator_volume": True,
 }
 
 
 class StorageProtectionTests(unittest.TestCase):
-    def refuse_destroy(self, source, protected):
+    def refuse_destroy(self, source, protected, fixture_overrides=None):
         self.assertTrue((source / '.terraform/providers').is_dir(),
                         f'Run terraform -chdir={source.relative_to(REPO)} init -backend=false first')
         with tempfile.TemporaryDirectory(prefix='ecommerce-protection-') as directory:
-            target = Path(directory)
+            root = Path(directory)
+            target = root / 'infra' / 'environments' / 'cloud-course'
+            target.mkdir(parents=True)
             for path in source.glob('*.tf'):
                 # The environment's S3 backend/provider are replaced only in this
-                # disposable fixture; the actual protected resource declarations are copied intact.
+                # disposable fixture; protected resource declarations stay intact.
                 if path.name != 'versions.tf':
                     shutil.copy2(path, target / path.name)
             shutil.copy2(source / '.terraform.lock.hcl', target / '.terraform.lock.hcl')
             if (source / 'templates').exists():
                 shutil.copytree(source / 'templates', target / 'templates')
+            aws_assets = root / 'infra' / 'aws'
+            aws_assets.mkdir(parents=True)
+            for asset in ('fargate-services.json.tftpl', 'fargate-entrypoint.sh', 'start-service.sh'):
+                shutil.copy2(REPO / 'infra' / 'aws' / asset, aws_assets / asset)
             # Use only the already-installed provider as an unpacked filesystem mirror.
             # No registry discovery, AWS credentials, or real remote state participates.
             mirror = target / 'terraform.rc'
@@ -90,8 +97,12 @@ provider "aws" {
                      'outputs': {}, 'resources': list(resources.values())}
             state_file = target / 'protected.tfstate'
             state_file.write_text(json.dumps(state))
-            (target / 'inputs.tfvars.json').write_text(json.dumps(
-                FIXTURE if source.name == 'cloud-course' else {'aws_account_id': FIXTURE['aws_account_id']}))
+            if source.name == 'cloud-course':
+                inputs = dict(FIXTURE)
+                inputs.update(fixture_overrides or {})
+            else:
+                inputs = {'aws_account_id': FIXTURE['aws_account_id']}
+            (target / 'inputs.tfvars.json').write_text(json.dumps(inputs))
             result = run('plan', '-destroy', '-refresh=false', '-input=false', '-no-color',
                          '-state=' + str(state_file), '-var-file=inputs.tfvars.json')
             output = result.stdout + result.stderr
@@ -103,6 +114,11 @@ provider "aws" {
 
     def test_state_bucket_cannot_be_destroyed(self):
         self.refuse_destroy(REPO / 'infra/bootstrap', [('aws_s3_bucket', 'state', None)])
+
+    def test_disabling_retention_cannot_destroy_existing_simulator_volume(self):
+        self.refuse_destroy(REPO / 'infra/environments/cloud-course',
+                            [('aws_ebs_volume', 'data', 'c')],
+                            {'retain_legacy_simulator_volume': False})
 
     def test_database_media_artifacts_and_both_data_volumes_cannot_be_destroyed(self):
         self.refuse_destroy(REPO / 'infra/environments/cloud-course', [

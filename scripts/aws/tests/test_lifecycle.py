@@ -1,0 +1,191 @@
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import lifecycle
+import operations
+
+
+class GateAws:
+    def __init__(self, rule=None): self.rule = rule; self.calls = []
+    def json(self, args, **kwargs):
+        self.calls.append(args)
+        if args[0:2] == ["elbv2", "describe-rules"]:
+            return {"Rules": [self.rule] if self.rule else []}
+        if args[0:2] == ["elbv2", "create-rule"]:
+            conditions = json.loads(args[args.index("--conditions") + 1])
+            actions = json.loads(args[args.index("--actions") + 1])
+            self.rule = {"RuleArn": "arn:new", "ListenerArn": args[args.index("--listener-arn") + 1], "Priority": args[args.index("--priority") + 1], "Conditions": conditions, "Actions": actions}
+            return {"Rules": [self.rule]}
+        raise AssertionError(args)
+    def call(self, args, **kwargs): self.calls.append(args); return "{}"
+
+
+def outputs():
+    return {"aws_account_id": "123456789012", "image_release": "a" * 40, "region": "ap-southeast-1", "domain_name": "shop.example.net",
+            "edge": {"listener_arn": "arn:listener", "maintenance_rule_arn": "arn:terraform-rule", "maintenance_priority": 1,
+                     "gateway_target_group_arn": "arn:gateway-tg", "simulator_target_group_arn": "arn:pay-tg",
+                     "api_origin": "https://api.shop.example.net", "pay_origin": "https://pay.shop.example.net"}}
+
+
+def rule(o, hosts=None, status="503"):
+    return {"RuleArn": o["edge"]["maintenance_rule_arn"], "ListenerArn": o["edge"]["listener_arn"], "Priority": "1",
+            "Conditions": [{"Field": "host-header", "Values": hosts or ["api.shop.example.net", "pay.shop.example.net"]}],
+            "Actions": [{"Type": "fixed-response", "FixedResponseConfig": {"StatusCode": status}}]}
+
+
+class LifecycleTests(unittest.TestCase):
+    def test_maintenance_requires_exact_listener_priority_hosts_and_503(self):
+        o = outputs()
+        lifecycle.verify_maintenance(GateAws(rule(o)), o, True)
+        with self.assertRaisesRegex(operations.OperationError, "host conditions"):
+            lifecycle.verify_maintenance(GateAws(rule(o, ["api.shop.example.net"])), o, True)
+        with self.assertRaisesRegex(operations.OperationError, "503"):
+            lifecycle.verify_maintenance(GateAws(rule(o, status="200")), o, True)
+
+    def test_stop_gate_recreation_is_exact_and_idempotent(self):
+        o = outputs()
+        aws = GateAws()
+        lifecycle.put_gate(aws, o)
+        self.assertEqual(aws.rule["Conditions"][0]["HostHeaderConfig"]["Values"], ["api.shop.example.net", "pay.shop.example.net"])
+        self.assertEqual(aws.rule["Actions"][0]["FixedResponseConfig"]["StatusCode"], "503")
+        calls = len(aws.calls)
+        lifecycle.put_gate(aws, o)
+        self.assertEqual(len(aws.calls), calls + 1)
+        self.assertEqual(aws.calls[-1][0:2], ["elbv2", "describe-rules"])
+
+    def test_kafka_topic_inventory_is_exact_and_includes_notification_literals(self):
+        self.assertEqual(lifecycle.TOPICS[:4], ("ecommerce.identity.events.v1", "ecommerce.order.events.v1", "ecommerce.payment.events.v1", "ecommerce.finance.events.v1"))
+        for topic in ("checkout.paid", "seller.unbanned", "customer.unbanned", "product.removed"):
+            self.assertIn(topic, lifecycle.TOPICS)
+        self.assertEqual(len(lifecycle.TOPICS), len(set(lifecycle.TOPICS)))
+
+    def test_kafka_start_publishes_checksummed_runtime_and_idempotent_topic_commands(self):
+        o = outputs()
+        o.update({"hosts": {"d": {"instance_id": "i-0123456789abcdef0", "private_ip": "10.42.1.40"}}, "artifacts_bucket": "private-artifacts", "image_release": "c" * 40})
+        class Aws:
+            def __init__(self): self.ssm_calls = []; self.calls = []
+            def json(self, args, **kwargs):
+                if args[0:2] == ["ssm", "send-command"]:
+                    self.ssm_calls.append(json.loads(args[args.index("--parameters") + 1])["commands"][0])
+                    return {"Command": {"CommandId": str(len(self.ssm_calls))}}
+                if args[0:2] == ["ssm", "get-command-invocation"]:
+                    return {"Status": "Success"}
+                raise AssertionError(args)
+            def call(self, args, **kwargs):
+                self.calls.append(args)
+                return "{}"
+        aws = Aws()
+        with patch.object(lifecycle.time, "sleep", return_value=None):
+            lifecycle.kafka_start(aws, o)
+        self.assertEqual(len(aws.ssm_calls), 5)
+        start = aws.ssm_calls[0]
+        self.assertIn("sha256sum -c SHA256SUMS", start)
+        self.assertIn("meta.properties", start)
+        self.assertIn("refusing to format", start)
+        self.assertIn("--env-file /run/ecommerce/kafka.env", start)
+        create = aws.ssm_calls[1]
+        self.assertIn("--if-not-exists", create)
+        self.assertIn("--partitions 3", create)
+        self.assertIn("--replication-factor 1", create)
+        self.assertIn("ecommerce.identity.events.v1", create)
+        self.assertIn("product.removed", create)
+        self.assertIn("--add-config min.insync.replicas=1,retention.ms=604800000,retention.bytes=134217728,segment.bytes=67108864", aws.ssm_calls[3])
+        self.assertIn("retention.ms=604800000", aws.ssm_calls[4])
+        self.assertEqual(aws.calls, [["ssm", "put-parameter", "--name", "/ecommerce/cloud-course/operations/kafka-runtime-release", "--type", "String", "--overwrite", "--value", "c" * 40]])
+
+    def test_kafka_stop_uses_recorded_release_and_graceful_compose_down_before_instance_stop(self):
+        class Aws:
+            def __init__(self): self.ssm_commands=[]; self.calls=[]
+            def json(self,args,**kwargs):
+                if args[0:2]==["ec2","describe-instances"]:
+                    return {"Reservations":[{"Instances":[{"State":{"Name":"running"}}]}]}
+                if args[0:2]==["ssm","send-command"]:
+                    self.ssm_commands.append(json.loads(args[args.index("--parameters")+1])["commands"][0])
+                    return {"Command":{"CommandId":"c1"}}
+                if args[0:2]==["ssm","get-command-invocation"]:
+                    return {"Status":"Success"}
+                raise AssertionError(args)
+            def call(self,args,**kwargs):
+                self.calls.append(args)
+                if args[0:2]==["ssm","get-parameter"]: return "c"*40
+                return "{}"
+        o=outputs()
+        o["hosts"]={"d":{"instance_id":"i-0123456789abcdef0"}}
+        aws=Aws()
+        lifecycle.stop_kafka_host(aws,o,10)
+        self.assertIn("--env-file /run/ecommerce/kafka.env",aws.ssm_commands[0])
+        self.assertIn("/opt/ecommerce/releases/"+"c"*40+"/compose.d.yaml",aws.ssm_commands[0])
+        self.assertEqual(aws.calls[1][0:2],["ec2","stop-instances"])
+        self.assertEqual(aws.calls[2][0:2],["ec2","wait"])
+
+    def test_acceptance_receipt_must_be_present_before_any_public_change(self):
+        o = outputs()
+        aws = GateAws(rule(o))
+        with self.assertRaisesRegex(operations.OperationError, "acceptance receipt"):
+            lifecycle.prove_acceptance(aws, o, None)
+        self.assertEqual(aws.calls, [])
+
+    def test_ssm_maintenance_verifies_isolation_and_rejects_public_ingress(self):
+        o=outputs()
+        o["access_mode"]="ssm"
+        o.pop("domain_name")
+        o["hosts"]={"d":{"instance_id":"i-target"}}
+        o["edge"]={"api_origin":"https://localhost:8443","pay_origin":"https://localhost:8444",
+                   "alb_arn":None,"listener_arn":None,"maintenance_rule_arn":None,
+                   "ssm_target_instance_id":"i-target",
+                   "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"},
+                   "public_ingress_security_group_ids":["sg-a","sg-b","sg-c"],"vpc_id":"vpc-1"}
+        class IsolationAws:
+            def __init__(self,rules=(),lbs=(),extra_groups=()): self.rules=rules; self.lbs=lbs; self.extra_groups=extra_groups
+            def json(self,args,**kwargs):
+                if args[:2]==["ec2","describe-security-groups"]:
+                    ids=args[args.index("--group-ids")+1:]
+                    allowed=set(o["edge"]["public_ingress_security_group_ids"])|set(self.extra_groups)
+                    return {"SecurityGroups":[{"GroupId":g,"VpcId":"vpc-2" if g=="sg-cross" else "vpc-1"} for g in ids if g in allowed]}
+                if args[:2]==["ec2","describe-security-group-rules"]: return {"SecurityGroupRules":self.rules}
+                if args[:2]==["elbv2","describe-load-balancers"]: return {"LoadBalancers":self.lbs}
+                raise AssertionError(args)
+        private_rule={"GroupId":"sg-a","IsEgress":False,"ReferencedGroupInfo":{"GroupId":"sg-source"}}
+        lifecycle.verify_maintenance(IsolationAws([private_rule],extra_groups=("sg-source",)),o,True)
+        with self.assertRaisesRegex(operations.OperationError,"ingress CIDR or prefix-list"):
+            lifecycle.verify_maintenance(IsolationAws([{"GroupId":"sg-a","IsEgress":False,"PrefixListId":"pl-123"}]),o,True)
+        with self.assertRaisesRegex(operations.OperationError,"outside the target VPC"):
+            lifecycle.verify_maintenance(IsolationAws([{"GroupId":"sg-a","IsEgress":False,"ReferencedGroupInfo":{"GroupId":"sg-cross"}}],extra_groups=("sg-cross",)),o,True)
+        with self.assertRaisesRegex(operations.OperationError,"internet-facing load balancer"):
+            lifecycle.verify_maintenance(IsolationAws(lbs=[{"VpcId":"vpc-1","Scheme":"internet-facing","LoadBalancerArn":"arn:public"}]),o,True)
+        with self.assertRaisesRegex(operations.OperationError,"cannot approve"):
+            lifecycle.prove_acceptance(IsolationAws(),o,None)
+        with self.assertRaisesRegex(operations.OperationError,"cannot approve"):
+            lifecycle.verify_maintenance(IsolationAws(),o,False)
+
+    def test_lifecycle_output_contract_accepts_ssm_and_rejects_fake_domain_or_origin(self):
+        names=operations.KEYS+("payment-simulator",)
+        account="123456789012"
+        o={"aws_account_id":account,"image_release":"a"*40,"image_digests":{n:"sha256:"+"b"*64 for n in names},
+           "bootstrap_image_digest":"sha256:"+"c"*64,"region":"ap-southeast-1","enable_applications":True,
+           "access_mode":"ssm","hosts":{"d":{"instance_id":"i-target","private_ip":"10.42.1.40"}},
+           "domain_name":None,"edge":{"api_origin":"https://localhost:8443","pay_origin":"https://localhost:8444",
+             "alb_arn":None,"listener_arn":None,"maintenance_rule_arn":None,"ssm_target_instance_id":"i-target",
+             "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"},
+             "public_ingress_security_group_ids":["sg-a","sg-b","sg-c"],"vpc_id":"vpc-1"},
+           "ecs":{"service_names":{k:k for k in operations.KEYS},
+             "task_definition_arns":{k:f"arn:aws:ecs:ap-southeast-1:{account}:task-definition/{k}:1" for k in operations.KEYS},
+             "security_group_ids":{k:"sg-task" for k in operations.KEYS},"bootstrap_security_group_id":"sg-bootstrap",
+             "cluster_arn":f"arn:aws:ecs:ap-southeast-1:{account}:cluster/main"},
+           "image_repositories":{n:"repository" for n in names},"rds":{"identifier":"db"}}
+        lifecycle.validate_outputs(o)
+        bad={**o,"domain_name":"shop.example.net"}
+        with self.assertRaisesRegex(operations.OperationError,"absent or null"):
+            lifecycle.validate_outputs(bad)
+        bad={**o,"edge":{**o["edge"],"api_origin":"https://api.example.net"}}
+        with self.assertRaisesRegex(operations.OperationError,"exact loopback HTTPS"):
+            lifecycle.validate_outputs(bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

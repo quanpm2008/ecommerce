@@ -52,7 +52,14 @@ public final class PostgresStateStore implements SimulatorStore {
 
     private void ensureSchema() {
         try (Connection conn = dataSource.getConnection(); Statement stmt = conn.createStatement()) {
-            stmt.execute("CREATE SCHEMA IF NOT EXISTS " + schema);
+            boolean schemaExists;
+            try (ResultSet schemas = stmt.executeQuery(
+                    "SELECT 1 FROM pg_namespace WHERE nspname = '" + schema + "'")) {
+                schemaExists = schemas.next();
+            }
+            if (!schemaExists) {
+                stmt.execute("CREATE SCHEMA " + schema);
+            }
             stmt.execute("SET search_path TO " + schema);
             stmt.execute("""
                     CREATE TABLE IF NOT EXISTS sim_payments (

@@ -2,6 +2,7 @@ package com.example.simulator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.InetSocketAddress;
@@ -12,6 +13,7 @@ import java.net.http.HttpResponse;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
 import java.time.Instant;
@@ -24,6 +26,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+
 
 import org.junit.jupiter.api.Test;
 import org.testcontainers.junit.jupiter.Container;
@@ -198,6 +201,88 @@ class PostgresSimulatorTests {
         } finally {
             webhookReceiver.stop(0);
         }
+    }
+    @Test
+    void restrictedSimulatorRoleRestartsAgainstPrecreatedSchemaWithoutCrossSchemaAccess() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String role = "simulator_runtime_" + suffix;
+        String schema = "payment_simulator_" + suffix;
+        String foreignSchema = "payment_service_" + suffix;
+        String dbPassword = "simulator-test-password";
+        try (Connection admin = DriverManager.getConnection(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+             Statement statement = admin.createStatement()) {
+            statement.execute("CREATE ROLE " + role + " LOGIN PASSWORD '" + dbPassword + "'");
+            statement.execute("CREATE SCHEMA " + schema + " AUTHORIZATION " + role);
+            statement.execute("CREATE SCHEMA " + foreignSchema);
+            statement.execute("CREATE TABLE " + foreignSchema + ".private_payments (id integer)");
+            statement.execute("INSERT INTO " + foreignSchema + ".private_payments VALUES (1)");
+        }
+
+        URI webhook = URI.create("http://127.0.0.1:1/not-used");
+        SimulatorConfig config = new SimulatorConfig(
+                0, URI.create("http://localhost:8089"), URI.create("http://localhost:5173/checkout"),
+                CRED_HEADER, CRED_VALUE, webhook, "pg-webhook-secret",
+                postgres.getJdbcUrl(), role, dbPassword, schema, 5);
+        UUID paymentId = UUID.randomUUID();
+        UUID checkoutId = UUID.randomUUID();
+        UUID missingRefundId = UUID.randomUUID();
+        UUID missingAttemptId = UUID.randomUUID();
+        String token;
+        try (SimulatorServer server = new SimulatorServer(config, Clock.systemUTC())) {
+            server.start();
+            URI base = URI.create("http://127.0.0.1:" + server.port());
+            CreatePaymentRequest request = new CreatePaymentRequest(
+                    paymentId, checkoutId, 42000L, "VND", Instant.now().plus(15, ChronoUnit.MINUTES));
+            HttpResponse<String> created = postProvider(base.resolve("/v1/payments"), request);
+            assertEquals(200, created.statusCode());
+            CreatePaymentResponse response = mapper.readValue(created.body(), CreatePaymentResponse.class);
+            token = response.paymentUrl().substring(response.paymentUrl().lastIndexOf('/') + 1);
+
+            HttpResponse<String> tombstone = http.send(
+                    HttpRequest.newBuilder(base.resolve("/v1/refunds/" + missingRefundId + "/attempts/" + missingAttemptId))
+                            .header(CRED_HEADER, CRED_VALUE).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(404, tombstone.statusCode());
+        }
+
+        assertThrows(SQLException.class, () -> {
+            try (Connection restricted = DriverManager.getConnection(postgres.getJdbcUrl(), role, dbPassword);
+                 Statement statement = restricted.createStatement()) {
+                statement.executeQuery("SELECT * FROM " + foreignSchema + ".private_payments");
+            }
+        });
+
+        try (SimulatorServer restarted = new SimulatorServer(config, Clock.systemUTC())) {
+            restarted.start();
+            URI base = URI.create("http://127.0.0.1:" + restarted.port());
+            HttpResponse<String> query = http.send(
+                    HttpRequest.newBuilder(base.resolve("/v1/payments/" + paymentId))
+                            .header(CRED_HEADER, CRED_VALUE).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, query.statusCode());
+            PaymentQueryResponse persisted = mapper.readValue(query.body(), PaymentQueryResponse.class);
+            assertEquals(GatewayStatus.PENDING, persisted.status());
+        }
+        try (Connection admin = DriverManager.getConnection(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+             Statement statement = admin.createStatement();
+             ResultSet row = statement.executeQuery(
+                     "SELECT token FROM " + schema + ".sim_payments WHERE payment_id = '" + paymentId + "'")) {
+            assertTrue(row.next());
+            assertEquals(token, row.getString(1));
+        }
+        try (Connection admin = DriverManager.getConnection(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
+             Statement statement = admin.createStatement();
+             ResultSet row = statement.executeQuery(
+                     "SELECT count(*) FROM " + schema + ".sim_closed_missing_attempts WHERE refund_id = '" +
+                             missingRefundId + "' AND attempt_id = '" + missingAttemptId + "'")) {
+            assertTrue(row.next());
+            assertEquals(1, row.getInt(1));
+        }
+
+
     }
 
     private HttpResponse<String> postProvider(URI uri, Object body) throws Exception {

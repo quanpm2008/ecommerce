@@ -6,7 +6,8 @@ mock_provider "aws" {
   mock_resource "aws_sns_topic" { defaults = { arn = "arn:aws:sns:ap-southeast-1:123456789012:operations" } }
   mock_resource "aws_s3_bucket" { defaults = { arn = "arn:aws:s3:::mock-bucket" } }
   mock_resource "aws_security_group" { defaults = { id = "sg-00000000000000001" } }
-  mock_resource "aws_ecr_repository" { defaults = { arn = "arn:aws:ecr:ap-southeast-1:123456789012:repository/mock" } }
+  mock_resource "aws_instance" { defaults = { id = "i-0123456789abcdef0" } }
+  mock_resource "aws_ecr_repository" { defaults = { arn = "arn:aws:ecr:ap-southeast-1:123456789012:repository/mock", repository_url = "123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/mock" } }
   mock_resource "aws_ebs_volume" { defaults = { id = "vol-0123456789abcdef0" } }
   mock_resource "aws_lb" {
     defaults = { arn = "arn:aws:elasticloadbalancing:ap-southeast-1:123456789012:loadbalancer/app/edge/1234567890123456", arn_suffix = "app/edge/1234567890123456", zone_id = "Z1234567890", dns_name = "edge.ap-southeast-1.elb.amazonaws.com" }
@@ -69,6 +70,37 @@ variables {
   postgres_engine_version   = "16.6"
   final_snapshot_identifier = "ecommerce-final-fixture"
   forecast_total_usd        = 100
+  retain_legacy_app_hosts  = true
+  retain_legacy_simulator_volume = true
+  enable_applications = false
+  image_digests = { for name in ["discovery-service", "gateway-service", "identity-service", "product-service", "cart-service", "order-service", "payment-service", "payment-simulator", "finance-service", "notification-service"] : name => format("sha256:%064d", 1) }
+  bootstrap_image_digest = format("sha256:%064d", 2)
+  rds_ca_bundle_pem = "-----BEGIN CERTIFICATE-----\nZm9v\n-----END CERTIFICATE-----"
+  runtime_secret_arns = {
+    identity-service = { for key in ["spring.datasource.username", "spring.datasource.password", "identity.token.signing-key", "identity.obligations.service-token", "identity.internal.clients.cart-service", "identity.internal.clients.order-service", "identity.internal.clients.product-service", "identity.internal.clients.payment-service", "identity.internal.clients.finance-service", "identity.internal.clients.notification-service"] : key => "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/identity-service/${replace(key, ".", "-")}" }
+    product-service = { for key in ["spring.datasource.username", "spring.datasource.password", "internal.security.service-token", "product.order.service-token", "product.notification.service-token", "product.internal.tokens.order", "product.internal.tokens.cart"] : key => "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/product-service/${replace(key, ".", "-")}" }
+    cart-service = { for key in ["spring.datasource.username", "spring.datasource.password", "cart.internal.service-token", "cart.internal.order-token", "cart.product-token", "cart.order-token"] : key => "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/cart-service/${replace(key, ".", "-")}" }
+    order-service = { for key in ["spring.datasource.username", "spring.datasource.password", "order.identity.service-token", "order.product.service-token", "order.cart.service-token", "order.payment.service-token", "order.finance.service-token", "order.internal.tokens.product", "order.internal.tokens.cart", "order.internal.tokens.payment", "order.internal.tokens.finance", "order.internal.tokens.identity", "order.checkout.quote-key"] : key => "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/order-service/${replace(key, ".", "-")}" }
+    payment-service = { for key in ["spring.datasource.username", "spring.datasource.password", "payment.order.credential", "payment.identity.service-token", "payment.internal.order-token", "payment.internal.finance-token", "payment.provider.credential", "payment.provider.webhook-secret"] : key => key == "payment.provider.credential" ? "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/payment-service/payment-provider-credential" : key == "payment.provider.webhook-secret" ? "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/payment-service/payment-provider-webhook-secret" : "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/payment-service/${replace(key, ".", "-")}" }
+    finance-service = { for key in ["spring.datasource.username", "spring.datasource.password", "finance.identity.service-token", "finance.order.credential", "finance.payment.credential", "finance.internal.tokens.order", "finance.internal.tokens.identity"] : key => "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/finance-service/${replace(key, ".", "-")}" }
+    notification-service = { for key in ["spring.datasource.username", "spring.datasource.password", "notification.internal.service-token", "notification.internal.clients.identity-service", "notification.internal.clients.product-service", "notification.internal.clients.order-service", "notification.internal.clients.payment-service", "notification.internal.clients.finance-service"] : key => "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/notification-service/${replace(key, ".", "-")}" }
+    payment-simulator = {
+      SIMULATOR_DB_USERNAME = "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/payment-simulator/db-username"
+      SIMULATOR_DB_PASSWORD = "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/payment-simulator/db-password"
+      SIMULATOR_CREDENTIAL = "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/payment-service/payment-provider-credential"
+      SIMULATOR_WEBHOOK_SECRET = "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/payment-service/payment-provider-webhook-secret"
+    }
+  }
+  bootstrap_runtime_secret_arns = {
+    identity_app = "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/identity-service/spring-datasource-password"
+    product_app = "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/product-service/spring-datasource-password"
+    cart_app = "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/cart-service/spring-datasource-password"
+    order_app = "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/order-service/spring-datasource-password"
+    payment_app = "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/payment-service/spring-datasource-password"
+    finance_app = "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/finance-service/spring-datasource-password"
+    notification_app = "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/notification-service/spring-datasource-password"
+    simulator_app = "arn:aws:ssm:ap-southeast-1:123456789012:parameter/ecommerce/cloud-course/services/payment-simulator/db-password"
+  }
 }
 run "approved_private_topology" {
   command = plan
@@ -89,23 +121,23 @@ run "approved_private_topology" {
     error_message = "Gateway8081 and simulator8089 must receive only SG ALB, not host subnet or public CIDRs."
   }
   assert {
-    condition     = aws_lb.edge.ip_address_type == "ipv4" && !aws_lb.edge.internal && aws_lb.edge.preserve_host_header && !aws_lb.edge.enable_xff_client_port && aws_lb.edge.xff_header_processing_mode == "append" && !one(aws_lb.edge.access_logs).enabled
+    condition     = aws_lb.edge[0].ip_address_type == "ipv4" && !aws_lb.edge[0].internal && aws_lb.edge[0].preserve_host_header && !aws_lb.edge[0].enable_xff_client_port && aws_lb.edge[0].xff_header_processing_mode == "append" && !one(aws_lb.edge[0].access_logs).enabled
     error_message = "ALB trust contract: append final XFF, no client port, preserve Host; token-bearing access logs must stay disabled."
   }
   assert {
-    condition     = aws_lb_listener.http.default_action[0].type == "fixed-response" && aws_lb_listener.http.default_action[0].fixed_response[0].status_code == "404" && aws_lb_listener.https.default_action[0].type == "fixed-response" && aws_lb_listener.https.default_action[0].fixed_response[0].status_code == "404"
+    condition     = aws_lb_listener.http[0].default_action[0].type == "fixed-response" && aws_lb_listener.http[0].default_action[0].fixed_response[0].status_code == "404" && aws_lb_listener.https[0].default_action[0].type == "fixed-response" && aws_lb_listener.https[0].default_action[0].fixed_response[0].status_code == "404"
     error_message = "No default forward/redirect: unknown HTTP/HTTPS hosts must remain404."
   }
   assert {
-    condition     = aws_lb_listener_rule.maintenance.priority < min(aws_lb_listener_rule.api.priority, aws_lb_listener_rule.pay_get.priority, aws_lb_listener_rule.pay_post.priority) && aws_lb_listener_rule.maintenance.action[0].fixed_response[0].status_code == "503" && aws_lb_listener_rule.api.action[0].type == "forward" && aws_lb_listener_rule.pay_get.action[0].type == "forward" && aws_lb_listener_rule.pay_post.action[0].type == "forward"
+    condition     = aws_lb_listener_rule.maintenance[0].priority < min(aws_lb_listener_rule.api[0].priority, aws_lb_listener_rule.pay_get[0].priority, aws_lb_listener_rule.pay_post[0].priority) && aws_lb_listener_rule.maintenance[0].action[0].fixed_response[0].status_code == "503" && aws_lb_listener_rule.api[0].action[0].type == "forward" && aws_lb_listener_rule.pay_get[0].action[0].type == "forward" && aws_lb_listener_rule.pay_post[0].action[0].type == "forward"
     error_message = "Maintenance503 must precede serving forwards; both TGs must remain attached to forwarding rules even during maintenance."
   }
   assert {
-    condition     = one([for condition in aws_lb_listener_rule.api.condition : condition.path_pattern if length(condition.path_pattern) > 0])[0].values == toset(["/api/v1/*"]) && one([for condition in aws_lb_listener_rule.pay_get.condition : condition.http_request_method if length(condition.http_request_method) > 0])[0].values == toset(["GET"]) && one([for condition in aws_lb_listener_rule.pay_post.condition : condition.http_request_method if length(condition.http_request_method) > 0])[0].values == toset(["POST"]) && one([for condition in aws_lb_listener_rule.pay_get.condition : condition.path_pattern if length(condition.path_pattern) > 0])[0].regex_values == toset(["^/pay/[^/]+$"]) && one([for condition in aws_lb_listener_rule.pay_post.condition : condition.path_pattern if length(condition.path_pattern) > 0])[0].regex_values == toset(["^/pay/[^/]+/confirm$"])
+    condition     = one([for condition in aws_lb_listener_rule.api[0].condition : condition.path_pattern if length(condition.path_pattern) > 0])[0].values == toset(["/api/v1/*"]) && one([for condition in aws_lb_listener_rule.pay_get[0].condition : condition.http_request_method if length(condition.http_request_method) > 0])[0].values == toset(["GET"]) && one([for condition in aws_lb_listener_rule.pay_post[0].condition : condition.http_request_method if length(condition.http_request_method) > 0])[0].values == toset(["POST"]) && one([for condition in aws_lb_listener_rule.pay_get[0].condition : condition.path_pattern if length(condition.path_pattern) > 0])[0].regex_values == toset(["^/pay/[^/]+$"]) && one([for condition in aws_lb_listener_rule.pay_post[0].condition : condition.path_pattern if length(condition.path_pattern) > 0])[0].regex_values == toset(["^/pay/[^/]+/confirm$"])
     error_message = "Public API path and exact pay method/segment boundaries must not expose health, internal or simulator control paths."
   }
   assert {
-    condition     = aws_lb_target_group.gateway.load_balancing_cross_zone_enabled == "true" && aws_lb_target_group.simulator.load_balancing_cross_zone_enabled == "true" && aws_lb_target_group.gateway.health_check[0].path == "/actuator/health" && aws_lb_target_group.simulator.health_check[0].path == "/__sim/health"
+    condition     = aws_lb_target_group.gateway[0].target_type == "ip" && aws_lb_target_group.simulator[0].target_type == "ip" && aws_lb_target_group.gateway[0].load_balancing_cross_zone_enabled == "true" && aws_lb_target_group.simulator[0].load_balancing_cross_zone_enabled == "true" && aws_lb_target_group.gateway[0].health_check[0].path == "/actuator/health" && aws_lb_target_group.simulator[0].health_check[0].path == "/__sim/health"
     error_message = "Keep cross-zone routing and private health checks for both one-replica targets."
   }
   assert {
@@ -128,6 +160,65 @@ run "approved_private_topology" {
     condition     = aws_budgets_budget.project.time_unit == "CUSTOM" && aws_budgets_budget.project.limit_amount == "200" && length(aws_budgets_budget.project.notification) == 5 && alltrue([for script in local.host_user_data : length(script) <= 16384])
     error_message = "Keep the total-project200USD budget and fit bootstrap within EC2 user-data limits."
   }
+  assert {
+    condition = length(local.application_services) == 9 && length(local.repositories) == 10 && length(aws_cloudwatch_log_group.service) == 11 && length(aws_service_discovery_service.application) == 9 && aws_ecs_cluster.main.name == local.name && aws_ecr_repository.bootstrap.name == "ecommerce/cloud-course/deployment-bootstrap" && length(aws_ecs_task_definition.application) == 0 && length(aws_ecs_service.application) == 0
+    error_message = "Step 2 defines nine ECS services/ten app images/eleven retained log groups and private discovery, with task definitions gated off before image digests are enabled."
+  }
+  assert {
+    condition = keys(aws_volume_attachment.data) == ["d"] && aws_ebs_volume.data["c"].size == 5 && !contains([for statement in jsondecode(aws_iam_role_policy.runtime["d"].policy).Statement : statement.Sid], "PullOwnImages")
+    error_message = "The protected simulator disk stays detached, and Kafka host D has no application image pull permission."
+  }
+  assert {
+    condition     = sha256(local.host_user_data["d"]) == "f158f8e798d91b23c66bc30a146da6a4e25bebcd419c1574e63e31f722a7ca0b"
+    error_message = "Rendered Kafka host D user-data must remain byte-identical to the approved pre-Fargate rendering for the same fixture inputs."
+  }
+  assert {
+    condition     = alltrue([for rule in aws_vpc_security_group_ingress_rule.task : rule.cidr_ipv4 == null && rule.cidr_ipv6 == null && rule.referenced_security_group_id != null]) && alltrue([for rule in aws_vpc_security_group_egress_rule.task : rule.cidr_ipv4 == null && rule.cidr_ipv6 == null && rule.referenced_security_group_id != null]) && aws_vpc_security_group_ingress_rule.task["alb_gateway"].referenced_security_group_id == aws_security_group.alb.id && aws_vpc_security_group_ingress_rule.task["alb_payment_page"].from_port == 8089 && toset([for key, flow in local.task_ingress : flow.source if flow.target == "host_d"]) == toset(["identity-service", "cart-service", "order-service", "payment-service", "finance-service", "notification-service"])
+    error_message = "Task ingress and egress are SG-reference-only, public task ports are ALB-only, and exactly the Kafka clients can reach host D."
+  }
+}
+run "fresh_install_omits_all_legacy_app_hosts_and_simulator_disk" {
+  command = plan
+  variables {
+    retain_legacy_app_hosts       = false
+    retain_legacy_simulator_volume = false
+  }
+  assert {
+    condition     = keys(local.hosts) == ["d"] && keys(local.data_disks) == ["d"] && keys(aws_volume_attachment.data) == ["d"] && keys(aws_iam_role_policy.media) == []
+    error_message = "A fresh setup provisions only Kafka host D and its EBS volume, with no legacy app hosts, media host roles, or simulator disk."
+  }
+}
+run "enabled_fargate_service_inventory" {
+  command = plan
+  variables { enable_applications = true }
+  assert {
+    condition     = length(aws_ecs_task_definition.application) == 9 && length(aws_ecs_service.application) == 9 && sum([for task in aws_ecs_task_definition.application : length(jsondecode(task.container_definitions))]) == 10
+    error_message = "The enabled application release defines nine ECS services and ten app containers, with simulator co-located in payment."
+  }
+  assert {
+    condition     = alltrue([for service in aws_ecs_service.application : service.desired_count == 0]) && aws_ecs_service.application["payment-service"].deployment_minimum_healthy_percent == 0 && aws_ecs_service.application["payment-service"].deployment_maximum_percent == 100
+    error_message = "Services start at zero and payment replacement is stop-before-start."
+  }
+  assert {
+    condition     = one([for container in jsondecode(aws_ecs_task_definition.application["payment-service"].container_definitions) : container if container.name == "payment-service"]).memory == 1536 && one([for container in jsondecode(aws_ecs_task_definition.application["payment-service"].container_definitions) : container if container.name == "payment-simulator"]).memory == 512 && one([for mapping in aws_ecs_service.application["payment-service"].load_balancer : mapping if mapping.container_name == "payment-simulator"]).container_port == 8089
+    error_message = "Payment and simulator are essential separate containers in one awsvpc task with a single public simulator mapping."
+  }
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.ecs_service) == 18 && alltrue([for alarm in aws_cloudwatch_metric_alarm.ecs_service : alarm.period == 60 && alarm.evaluation_periods == 2 && (alarm.metric_name == "CPUUtilization" ? alarm.threshold == 80 : alarm.threshold == 85)])
+    error_message = "Each ECS service receives the approved two-period CPU80% and memory85% alarms."
+  }
+}
+run "reject_application_release_without_required_inputs" {
+  command = plan
+  variables {
+    enable_applications       = true
+    image_digests             = {}
+    bootstrap_image_digest    = null
+    runtime_secret_arns       = {}
+    bootstrap_runtime_secret_arns = {}
+    rds_ca_bundle_pem         = ""
+  }
+  expect_failures = [var.image_digests, var.bootstrap_image_digest, var.runtime_secret_arns, var.bootstrap_runtime_secret_arns, var.rds_ca_bundle_pem]
 }
 run "reject_over_budget" {
   command = plan
@@ -148,4 +239,49 @@ run "reject_budget_period_reversal" {
   command = plan
   variables { project_start_at = "2027-02-01T00:00:00Z" }
   expect_failures = [var.project_start_at]
+}
+run "ssm_access_has_no_public_edge_and_private_tunnel_paths" {
+  command = plan
+  variables {
+    access_mode    = "ssm"
+    domain_name    = null
+    frontend_origin = null
+    enable_applications = true
+    retain_legacy_app_hosts = false
+    retain_legacy_simulator_volume = false
+  }
+  assert {
+    condition = length(aws_route53_zone.main) == 0 && length(aws_acm_certificate.edge) == 0 && length(aws_acm_certificate_validation.edge) == 0 && length(aws_lb.edge) == 0 && length(aws_lb_target_group.gateway) == 0 && length(aws_lb_target_group.simulator) == 0 && length(aws_lb_listener.http) == 0 && length(aws_lb_listener.https) == 0 && length(aws_lb_listener_rule.maintenance) == 0 && length(aws_route53_record.public) == 0 && length(aws_route53_record.validation) == 0
+    error_message = "SSM access must not create public DNS, ACM, ALB listeners, or target groups."
+  }
+  assert {
+    condition = output.edge.mode == "ssm" && output.edge.alb_arn == null && output.edge.listener_arn == null && output.edge.api_origin == "https://localhost:8443" && output.edge.pay_origin == "https://localhost:8444" && output.frontend_origin == "https://localhost:8445"
+    error_message = "SSM outputs must use loopback TLS origins and omit ALB identities."
+  }
+  assert {
+    condition = toset(one(aws_s3_bucket_cors_configuration.media.cors_rule).allowed_origins) == toset(["https://localhost:8445"])
+    error_message = "SSM media CORS must use the local HTTPS frontend origin, never null or a public wildcard."
+  }
+  assert {
+    condition = length(aws_vpc_security_group_ingress_rule.public_edge) == 0 && length(aws_cloudwatch_metric_alarm.target) == 0 && length(aws_cloudwatch_metric_alarm.elb_errors) == 0 && local.task_ingress["remote_gateway"].source == "host_d" && local.task_ingress["remote_gateway"].port == 8081 && local.task_ingress["remote_simulator"].source == "host_d" && local.task_ingress["remote_simulator"].port == 8089 && aws_vpc_security_group_ingress_rule.task["remote_gateway"].referenced_security_group_id == aws_security_group.host["d"].id && output.edge.ssm_target_instance_id == aws_instance.host["d"].id && output.edge.ssm_remote_hosts.gateway == "gateway-service.ecommerce.internal" && output.edge.ssm_remote_hosts.simulator == "payment-service.ecommerce.internal" && toset(output.edge.public_ingress_security_group_ids) == toset([aws_security_group.task["gateway-service"].id, aws_security_group.task["payment-service"].id, aws_security_group.host["d"].id]) && aws_ecs_service.application["gateway-service"].network_configuration[0].assign_public_ip
+    error_message = "SSM mode must have no public ingress/ALB alarms; only Kafka D may reach gateway8081 and simulator8089."
+  }
+}
+run "reject_ssm_supplied_domain" {
+  command = plan
+  variables {
+    access_mode     = "ssm"
+    domain_name     = "owned.example"
+    frontend_origin = null
+  }
+  expect_failures = [var.domain_name]
+}
+run "reject_ssm_supplied_frontend_origin" {
+  command = plan
+  variables {
+    access_mode     = "ssm"
+    domain_name     = null
+    frontend_origin = "https://shop.example.test"
+  }
+  expect_failures = [var.frontend_origin]
 }
