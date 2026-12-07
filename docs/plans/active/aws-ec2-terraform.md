@@ -276,10 +276,15 @@ for December 22–27. Public opening is not part of this trial.
   task ARN and boundedly waits for CloudWatch stream/event visibility; ECS's
   container response has no logStreamName. Latest scoped checks passed:
   37 operator/receipt/release tests, 11 Terraform runs and21 infra regressions.
-- Pending: recovery apply, immutable image publication/application phase,
-  live SSM/API/provider proof and observed stop. Keep this plan active.
-  RDS automatically restarts after seven stopped days; retained storage/IP
-  resources continue billing. No automatic infrastructure stop is installed.
+- Operator cancelled the recovery approval. Do not replace Cloud Map services
+  or resume the trial without renewed approval. Image publication and live
+  SSM/API/provider acceptance remain pending; the deployment is not complete.
+- Shutdown was observed after cancellation: Kafka EC2 `i-0269216770eeb7956`
+  and RDS `ecommerce-cloud-course` both reached `stopped`. Pre-stop inventory
+  confirmed zero ECS tasks. Keep databases, volumes, state and secrets intact.
+- Keep this plan active for resumption. RDS automatically restarts after seven
+  stopped days; retained storage/IP resources continue billing. No automatic
+  infrastructure stop is installed.
 
 ## Lịch sử baseline EC2 (đã bị thay thế bởi kế hoạch ECS phía trên)
 
