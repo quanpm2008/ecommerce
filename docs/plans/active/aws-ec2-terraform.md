@@ -474,9 +474,49 @@ for December 22–27. Public opening is not part of this trial.
   replace the unused ALB SG only because its description changed. Restore its
   existing immutable description before apply; use standalone rule changes to
   enforce the new private-origin boundary without needless SG replacement.
-- Four-hour trial deadline will be fixed before first live cutover apply,
-  with no renewal on retries. Public/provider acceptance and final stop proof
-  remain pending until actual execution.
+- Fixed trial window:04:48:23Z–08:48:23Z, watchdog shutdown at08:33:23Z.
+  No retry extends this window. Gateway image packaging succeeded locally;
+  no new image release was pushed and no application compute was started.
+
+### CloudFront account-verification block and verified cleanup
+
+- VPC origin creation succeeded, but CreateDistributionWithTags returned403:
+  `Your account must be verified before you can add new CloudFront resources.`
+  AWS Request ID012c73f2-b570-48dc-a75c-a3ae0f29f466. The target account owner
+  must contact AWS Support; do not switch accounts or bypass this service gate.
+  No distribution/default-domain public URL was created.
+- Reviewed rollback deleted only this trial's private ALB, listener/rules,
+  target groups, CloudFront ingress rules and VPC origin. Deletion protection
+  was disabled only on the newly created, tag-verified internal ALB to permit
+  cleanup. Existing EC2, RDS, EBS, S3, ALB SG and nine ECS services were retained.
+- Independent observation at05:12:49Z verified SSM mode/private isolation,
+  all nine services desired/running/pending0, zero tasks, Kafka EC2 stopped,
+  RDS stopped and trial ALB/VPC origin absent. Kafka volume identity and
+  attachment were also verified unchanged. The temporary watchdog was stopped
+  only after these checks.
+- This restores private topology, NOT restart readiness. Rollback created nine
+  new task-definition revisions. The read-only require_deployment_ready gate
+  rejects refreshed outputs with `successful deployment proof does not match
+  this release; run deploy before start`. Do not bypass this guard or overwrite
+  the old immutable deployment.json to pretend acceptance.
+- Current canonical operator-ssm.uVTSFO/applications-outputs.json now contains
+  refreshed real SSM outputs, so old start commands fail closed before compute
+  starts. The prior validated snapshot is archived in
+  operator-cloudfront.nTIvYI/validated-ssm-outputs-before-cutover.json.
+  Both directories remain private under the environment's ignored .terraform.
+- Private failure and rollback evidence is saved in the artifacts bucket under
+  operations/cloudfront-trial/20261208T044823Z/ as
+  account-verification-block.json and rollback-proof.json. Immutable release
+  receipts/current pointers were not modified. No public acceptance is claimed.
+- Remaining live tasks are blocked by AWS account verification. After it is
+  resolved, review current pricing/plan and remaining or newly approved runtime,
+  publish an actual new immutable release and obtain matching fresh deployment
+  proof before restart. Finish/re-query a fresh synthetic provider payment
+  privately before public-page acceptance: its transaction ID is rendered only
+  after PENDING ends. Then verify real CloudFront API/page/security behavior and
+  record the agreed shutdown. No private fallback rollout was performed.
+- The removed ALB no longer accrues retention hours; prior partial-hour usage
+  and retained storage/IP/image/log costs can still appear on the bill.
 
 ## Lịch sử baseline EC2 (đã bị thay thế bởi kế hoạch ECS phía trên)
 
