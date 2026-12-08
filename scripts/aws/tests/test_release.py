@@ -141,6 +141,36 @@ else: raise SystemExit(4)
         result=self.run_release(output=path)
         self.assertNotEqual(result.returncode,0)
         self.assertFalse(self.log.exists())
+    def test_cloudfront_release_accepts_private_origin_and_rejects_public_or_forged_origin(self):
+        doc = json.loads(self.outputs.read_text())
+        doc["access_mode"] = {"value": "cloudfront"}
+        doc["domain_name"] = {"value": None}
+        edge = {
+            "cloudfront_domain_name": "d123test.cloudfront.net",
+            "api_origin": "https://d123test.cloudfront.net",
+            "pay_origin": "https://d123test.cloudfront.net",
+            "alb_scheme": "internal", "listener_port": 80, "maintenance_priority": 1,
+            **{key: "fixture-" + key for key in (
+                "cloudfront_distribution_id", "vpc_origin_id", "alb_arn", "alb_security_group_id",
+                "listener_arn", "maintenance_rule_arn", "gateway_target_group_arn", "simulator_target_group_arn")},
+        }
+        doc["edge"] = {"value": edge}
+        path = self.path / "cloudfront.json"
+        path.write_text(json.dumps(doc))
+        result = self.run_release(output=path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.log.unlink()
+        for key, value in (("alb_scheme", "internet-facing"), ("listener_port", 443),
+                           ("maintenance_rule_arn", None), ("api_origin", "http://d123test.cloudfront.net"),
+                           ("cloudfront_domain_name", "d123test.cloudfront.net.attacker.test")):
+            with self.subTest(key=key):
+                bad = {**doc, "edge": {"value": {**edge, key: value}}}
+                path.write_text(json.dumps(bad))
+                result = self.run_release(output=path)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("CloudFront access requires", result.stderr)
+                self.assertFalse(self.log.exists())
+
     def test_enabled_infra_can_republish_without_changing_ecs(self):
         doc = json.loads(self.outputs.read_text())
         doc["enable_applications"]["value"] = True

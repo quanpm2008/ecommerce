@@ -72,7 +72,8 @@ class OperationsTests(unittest.TestCase):
     def test_access_mode_defaults_to_public_and_rejects_unknown_values(self):
         self.assertEqual(operations.access_mode({}),"public")
         self.assertEqual(operations.access_mode({"access_mode":"ssm"}),"ssm")
-        with self.assertRaisesRegex(operations.OperationError,"access_mode must be public or ssm"):
+        self.assertEqual(operations.access_mode({"access_mode":"cloudfront"}),"cloudfront")
+        with self.assertRaisesRegex(operations.OperationError,"public, ssm, or cloudfront"):
             operations.access_mode({"access_mode":"private"})
 
     def test_digest_map_requires_exact_ten_names_and_sha256_digests(self):

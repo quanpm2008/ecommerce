@@ -4,8 +4,8 @@ variable "access_mode" {
   default     = "public"
   description = "Public ALB access or private SSM-tunnel access."
   validation {
-    condition     = contains(["public", "ssm"], var.access_mode)
-    error_message = "access_mode must be public or ssm."
+    condition     = contains(["public", "ssm", "cloudfront"], var.access_mode)
+    error_message = "access_mode must be public, ssm, or cloudfront."
   }
 }
 variable "aws_account_id" {
@@ -32,8 +32,8 @@ variable "domain_name" {
   default  = null
   nullable = true
   validation {
-    condition     = var.access_mode == "ssm" ? var.domain_name == null : (var.domain_name != null && can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.domain_name)) && !endswith(var.domain_name, ".localhost") && var.domain_name != "localhost")
-    error_message = "Public mode requires an owned lowercase DNS domain without scheme, wildcard or trailing dot; SSM mode requires null."
+    condition     = var.access_mode == "ssm" || var.access_mode == "cloudfront" ? var.domain_name == null : (var.domain_name != null && can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.domain_name)) && !endswith(var.domain_name, ".localhost") && var.domain_name != "localhost")
+    error_message = "Public mode requires an owned lowercase DNS domain; SSM and CloudFront modes require null."
   }
 }
 variable "frontend_origin" {
@@ -41,8 +41,8 @@ variable "frontend_origin" {
   default  = null
   nullable = true
   validation {
-    condition     = var.access_mode == "ssm" ? var.frontend_origin == null : (var.frontend_origin != null && can(regex("^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:443)?$", var.frontend_origin)) && !strcontains(var.frontend_origin, "localhost"))
-    error_message = "Public mode requires a real HTTPS frontend origin; SSM mode requires null and derives the local frontend origin."
+    condition     = var.access_mode == "ssm" ? var.frontend_origin == null : (var.access_mode == "cloudfront" ? var.frontend_origin == null || can(regex("^https://[a-z0-9.-]+$", var.frontend_origin)) : (var.frontend_origin != null && can(regex("^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:443)?$", var.frontend_origin)) && !strcontains(var.frontend_origin, "localhost")))
+    error_message = "Public mode requires a real HTTPS frontend origin; SSM mode requires null; CloudFront accepts null or an HTTPS origin."
   }
 }
 variable "contact_email" {

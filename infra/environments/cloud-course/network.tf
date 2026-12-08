@@ -50,8 +50,24 @@ resource "aws_vpc_endpoint" "s3" {
 }
 resource "aws_security_group" "alb" {
   name        = "${local.name}-alb"
-  description = "The only Internet-facing entry point"
+  description = "Private origin ALB; ingress restricted to CloudFront prefix list in cloudfront mode"
   vpc_id      = aws_vpc.main.id
+}
+resource "aws_vpc_security_group_ingress_rule" "public_edge" {
+  for_each          = var.access_mode == "public" ? toset(["80", "443"]) : toset([])
+  security_group_id = aws_security_group.alb.id
+  cidr_ipv4         = "0.0.0.0/0"
+  ip_protocol       = "tcp"
+  from_port         = tonumber(each.value)
+  to_port           = tonumber(each.value)
+}
+resource "aws_vpc_security_group_ingress_rule" "cloudfront_edge" {
+  count                        = var.access_mode == "cloudfront" ? 1 : 0
+  security_group_id            = aws_security_group.alb.id
+  prefix_list_id               = data.aws_ec2_managed_prefix_list.cloudfront_origin_facing[0].id
+  ip_protocol                  = "tcp"
+  from_port                    = 80
+  to_port                      = 80
 }
 resource "aws_security_group" "host" {
   for_each    = local.hosts
@@ -62,14 +78,6 @@ resource "aws_security_group" "host" {
 resource "aws_security_group" "database" {
   name   = "${local.name}-database"
   vpc_id = aws_vpc.main.id
-}
-resource "aws_vpc_security_group_ingress_rule" "public_edge" {
-  for_each          = var.access_mode == "public" ? toset(["80", "443"]) : toset([])
-  security_group_id = aws_security_group.alb.id
-  cidr_ipv4         = "0.0.0.0/0"
-  ip_protocol       = "tcp"
-  from_port         = tonumber(each.value)
-  to_port           = tonumber(each.value)
 }
 locals {
   service_flows = { for key, flow in merge(

@@ -159,6 +159,29 @@ class DeploymentRecoveryTests(unittest.TestCase):
                 with self.assertRaisesRegex(operations.OperationError, "does not match"):
                     lifecycle.require_deployment_ready(aws, fixture)
 
+    def test_cloudfront_restart_rejects_private_or_different_public_edge_proof(self):
+        fixture = outputs()
+        fixture["access_mode"] = "cloudfront"
+        fixture["edge"].update({
+            "api_origin": "https://d123abc.cloudfront.net", "pay_origin": "https://d123abc.cloudfront.net",
+            "cloudfront_distribution_id": "E123ABC", "cloudfront_domain_name": "d123abc.cloudfront.net",
+            "vpc_origin_id": "vo-123",
+        })
+        aws = DeploymentProofAws(fixture)
+        with self.assertRaisesRegex(operations.OperationError, "does not match"):
+            lifecycle.require_deployment_ready(aws, fixture)
+        binding = {
+            "access_mode": "cloudfront",
+            "public_origins": {"api": fixture["edge"]["api_origin"], "pay": fixture["edge"]["pay_origin"]},
+            "cloudfront": {key: fixture["edge"][key] for key in (
+                "cloudfront_distribution_id", "cloudfront_domain_name", "vpc_origin_id")},
+        }
+        aws.document.update(copy.deepcopy(binding))
+        lifecycle.require_deployment_ready(aws, fixture)
+        aws.document["cloudfront"]["vpc_origin_id"] = "vo-other"
+        with self.assertRaisesRegex(operations.OperationError, "does not match"):
+            lifecycle.require_deployment_ready(aws, fixture)
+
     def test_status_cli_reports_services_without_mutation(self):
         fixture = outputs()
         fixture["edge"].update({"listener_arn": "arn:listener", "gateway_target_group_arn": "arn:gateway",

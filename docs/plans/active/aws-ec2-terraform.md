@@ -369,6 +369,51 @@ for December 22–27. Public opening is not part of this trial.
 - RDS restarts automatically after seven stopped days. Storage, allocated EIP,
   image/log and discovery retention still incur charges while compute is off.
 
+### CloudFront default-domain public demo — requested 2026-12-08
+
+- Operator requested CloudFront deployment without purchasing a domain. This
+  authorizes a third access mode, cloudfront, alongside unchanged public-domain
+  and private-SSM modes. Public demo scope is backend API plus simulator payment
+  pages; no frontend source exists and no frontend or real-money payment
+  readiness is claimed.
+- Use one default CloudFront HTTPS hostname for API/pay and, unless a real SPA
+  origin is supplied, the exact allowed browser origin. Do not invent or deploy
+  placeholder frontend pages. Viewer HTTP redirects to HTTPS. API/auth/payment
+  caching and error caching are disabled; credentials, cookies and query
+  parameters must reach the origin without logging capability URLs.
+- Origin is an internal ALB in private subnets through a CloudFront VPC origin,
+  not an Internet-facing HTTP endpoint. Existing API/pay method/path allowlists,
+  maintenance503 and actual provider-backed acceptance remain mandatory.
+  Public provider-control, health, internal and actuator endpoints remain denied.
+- Preserve per-client Gateway rate limiting: trust only ALB subnet peers; in
+  CloudFront mode the viewer hop is immediately before ALB's final XFF hop.
+  Ignore forged earlier hops and reject missing/malformed trusted hops.
+  Direct-ALB and local modes retain their prior trust rules.
+- Preserve existing compute/data identities, immutable images and secret values.
+  Recalculate the all-in forecast including ALB retention and CloudFront usage
+  before live apply; the accepted150USD forecast ceiling still applies. Keep
+  public maintenance until new HTTPS API/provider proof passes.
+- Local implementation is complete: Terraform validate and13 native plan runs
+  passed, plus21 infrastructure regressions,59 operator/release/Kafka tests and
+  134 focused Gateway proxy/header/routing/rate-limit tests on Java21.
+  Negative cases cover spoofed/missing viewer hops, narrowed maintenance gates,
+  invalid CloudFront origins, public ALB substitution and mismatched edge proof.
+- Gateway proof first needed the uncached Maven JUnit provider; fetching it
+  resolved the environment-only failure, and all selected tests then passed.
+  Existing Service Discovery failure_threshold deprecation remains a warning.
+- ECS desired counts remain operator-owned; Terraform ignores desired_count.
+  ALB egress retains only standalone SG-reference rule ownership; there is no
+  competing inline egress list. VPC-origin creation explicitly waits for IGW,
+  CloudFront ingress and the maintained ALB listener/rules.
+- Enforcement evidence is local only. No hook/CI/branch-protection changes were
+  made, and no new CloudFront CI execution or required branch check is claimed.
+- AWS SSO remains expired at the final pre-apply identity check. No CloudFront
+  resource, new release image or live Terraform change has been applied.
+  Operator must log in with profile ecommerce before live quota/pricing/plan
+  checks. The runtime-choice form was cancelled: do not assume authorization
+  for a new continuously running120-hour public window. Live acceptance,
+  updated all-in forecast, fixed runtime and shutdown plan remain pending.
+
 ## Lịch sử baseline EC2 (đã bị thay thế bởi kế hoạch ECS phía trên)
 
 ## Tiến độ triển khai — 2026-11-30

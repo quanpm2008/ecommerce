@@ -94,6 +94,29 @@ class DeployTests(unittest.TestCase):
         with self.assertRaisesRegex(operations.OperationError,"exactly match"):
             deploy.validate_outputs(fixture)
 
+    def test_cloudfront_mode_requires_same_real_https_edge_and_internal_http_origin(self):
+        fixture=outputs()
+        fixture["access_mode"]="cloudfront"
+        fixture["domain_name"]=None
+        fixture["edge"]={"api_origin":"https://d123abc.cloudfront.net","pay_origin":"https://d123abc.cloudfront.net",
+                         "cloudfront_domain_name":"d123abc.cloudfront.net","cloudfront_distribution_id":"E123ABC","vpc_origin_id":"vo-123",
+                         "alb_arn":"arn:alb","alb_scheme":"internal","listener_arn":"arn:http80","listener_port":80,"maintenance_rule_arn":"arn:rule","maintenance_priority":1,
+                         "gateway_target_group_arn":"arn:gateway","simulator_target_group_arn":"arn:simulator","alb_security_group_id":"sg-alb",
+                         "ssm_target_instance_id":fixture["hosts"]["d"]["instance_id"],
+                         "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"}}
+        deploy.validate_outputs(fixture)
+        for patch in ({"cloudfront_domain_name":"fake.example"},
+                      {"pay_origin":"https://else.cloudfront.net"},
+                      {"listener_port":443},
+                      {"alb_scheme":"internet-facing"},
+                      {"ssm_remote_hosts":{"gateway":"arbitrary.internal","simulator":"payment-service.ecommerce.internal"}}):
+            broken={**fixture,"edge":{**fixture["edge"],**patch}}
+            with self.assertRaises(operations.OperationError):
+                deploy.validate_outputs(broken)
+        broken={**fixture,"domain_name":"shop.example.com"}
+        with self.assertRaisesRegex(operations.OperationError,"domain_name absent"):
+            deploy.validate_outputs(broken)
+
     def test_oneoff_network_uses_bootstrap_or_service_scoped_security_group(self):
         fixture = outputs()
         self.assertEqual(json.loads(deploy.network_config(fixture))["awsvpcConfiguration"]["securityGroups"], ["sg-000000aa"])

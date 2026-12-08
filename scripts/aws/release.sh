@@ -55,7 +55,21 @@ case "$access_mode" in
   ssm)
     jq -e '(.domain_name.value? == null) and (.edge.value.api_origin == "https://localhost:8443") and (.edge.value.pay_origin == "https://localhost:8444") and (.edge.value.ssm_target_instance_id|type=="string" and length>0) and (.hosts.value.d.instance_id|type=="string" and length>0) and (.edge.value.ssm_target_instance_id == .hosts.value.d.instance_id) and (.edge.value.alb_arn == null) and (.edge.value.listener_arn == null)' "$outputs" >/dev/null || fail 'SSM access requires no domain/ALB and exact loopback origins with Kafka host D as target'
     ;;
-  *) fail 'access_mode must be public or ssm' ;;
+  cloudfront)
+    jq -e '
+      .edge.value as $e |
+      (.domain_name.value? == null) and
+      ($e.cloudfront_domain_name | type == "string" and test("^[a-z0-9]+[.]cloudfront[.]net$")) and
+      ($e.api_origin == ("https://" + $e.cloudfront_domain_name)) and
+      ($e.pay_origin == $e.api_origin) and
+      ($e.alb_scheme == "internal") and ($e.listener_port == 80) and
+      (($e.maintenance_priority // 1) == 1) and
+      (["cloudfront_distribution_id", "vpc_origin_id", "alb_arn", "alb_security_group_id",
+        "listener_arn", "maintenance_rule_arn", "gateway_target_group_arn", "simulator_target_group_arn"] |
+        all(.[]; . as $key | $e[$key] | type == "string" and length > 0))
+    ' "$outputs" >/dev/null || fail 'CloudFront access requires exact default-domain HTTPS origins and a private gated VPC origin'
+    ;;
+  *) fail 'access_mode must be public, ssm or cloudfront' ;;
 esac
 ca_contract=$(jq -er '.rds_ca_bundle_base64.value|type=="string" and length>0' "$outputs") || fail 'public RDS CA bundle missing'
 [[ "$ca_contract" == true ]] || fail 'public RDS CA bundle missing'

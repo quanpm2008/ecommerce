@@ -9,6 +9,9 @@ mock_provider "aws" {
   mock_resource "aws_instance" { defaults = { id = "i-0123456789abcdef0" } }
   mock_resource "aws_ecs_task_definition" { defaults = { arn = "arn:aws:ecs:ap-southeast-1:123456789012:task-definition/mock:1" } }
   mock_resource "aws_ecr_repository" { defaults = { arn = "arn:aws:ecr:ap-southeast-1:123456789012:repository/mock", repository_url = "123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/mock" } }
+  mock_data "aws_ec2_managed_prefix_list" { defaults = { id = "pl-0123456789abcdef0" } }
+  mock_resource "aws_cloudfront_vpc_origin" { defaults = { id = "origin-id" } }
+  mock_resource "aws_cloudfront_distribution" { defaults = { id = "distribution-id", domain_name = "d111111abcdef8.cloudfront.net" } }
   mock_resource "aws_ebs_volume" { defaults = { id = "vol-0123456789abcdef0" } }
   mock_resource "aws_lb" {
     defaults = { arn = "arn:aws:elasticloadbalancing:ap-southeast-1:123456789012:loadbalancer/app/edge/1234567890123456", arn_suffix = "app/edge/1234567890123456", zone_id = "Z1234567890", dns_name = "edge.ap-southeast-1.elb.amazonaws.com" }
@@ -285,4 +288,44 @@ run "reject_ssm_supplied_frontend_origin" {
     frontend_origin = "https://shop.example.test"
   }
   expect_failures = [var.frontend_origin]
+}
+run "cloudfront_private_api_edge_contract" {
+  command = plan
+  variables {
+    access_mode = "cloudfront"
+    domain_name = null
+    frontend_origin = null
+    enable_applications = true
+    retain_legacy_app_hosts = false
+    retain_legacy_simulator_volume = false
+  }
+  assert {
+    condition = length(aws_cloudfront_distribution.edge[0].origin) == 1 && one(one(aws_cloudfront_distribution.edge[0].origin).vpc_origin_config).vpc_origin_id == aws_cloudfront_vpc_origin.edge[0].id && one(aws_cloudfront_distribution.edge[0].viewer_certificate).cloudfront_default_certificate && one(aws_cloudfront_distribution.edge[0].default_cache_behavior).viewer_protocol_policy == "redirect-to-https" && one(aws_cloudfront_distribution.edge[0].default_cache_behavior).allowed_methods == toset(["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]) && one(aws_cloudfront_distribution.edge[0].default_cache_behavior).cache_policy_id == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" && one(aws_cloudfront_distribution.edge[0].default_cache_behavior).origin_request_policy_id == "b689b0a8-53d0-40ab-baf2-68738e2966ac" && length(aws_cloudfront_distribution.edge[0].custom_error_response) == 10 && alltrue([for response in aws_cloudfront_distribution.edge[0].custom_error_response : response.error_caching_min_ttl == 0])
+    error_message = "CloudFront must use its default HTTPS cert, allow API methods, forward all viewer inputs and disable caching."
+  }
+  assert {
+    condition = aws_lb.edge[0].internal && length(aws_route53_zone.main) == 0 && length(aws_acm_certificate.edge) == 0 && length(aws_acm_certificate_validation.edge) == 0 && length(aws_route53_record.public) == 0 && length(aws_route53_record.validation) == 0 && length(aws_vpc_security_group_ingress_rule.public_edge) == 0 && length(aws_vpc_security_group_ingress_rule.cloudfront_edge) == 1 && aws_vpc_security_group_ingress_rule.cloudfront_edge[0].prefix_list_id == data.aws_ec2_managed_prefix_list.cloudfront_origin_facing[0].id && aws_vpc_security_group_ingress_rule.cloudfront_edge[0].from_port == 80
+    error_message = "CloudFront origin must be a private ALB without DNS/cert resources or public ingress, permitting only prefix-list HTTP."
+  }
+  assert {
+    condition = aws_lb_listener_rule.cloudfront_maintenance[0].priority == 1 && aws_lb_listener_rule.cloudfront_api[0].priority > 1 && aws_lb_listener_rule.cloudfront_pay_get[0].priority > 1 && aws_lb_listener_rule.cloudfront_pay_post[0].priority > 1 && length(aws_ecs_service.application) == 9 && aws_ecs_service.application["gateway-service"].task_definition == aws_ecs_task_definition.application["gateway-service"].arn && aws_ecs_service.application["payment-service"].task_definition == aws_ecs_task_definition.application["payment-service"].arn && one(aws_ecs_service.application["gateway-service"].load_balancer).target_group_arn == aws_lb_target_group.gateway[0].arn && one([for link in aws_ecs_service.application["payment-service"].load_balancer : link if link.container_name == "payment-simulator"]).target_group_arn == aws_lb_target_group.simulator[0].arn && aws_ecs_service.application["gateway-service"].network_configuration[0].assign_public_ip && local.task_ingress["remote_simulator"].source == "host_d" && !contains(keys(local.task_ingress), "remote_gateway") && length(toset([for role in aws_iam_role.task : role.name])) == 9
+    error_message = "CloudFront keeps maintenance first, attaches only gateway/simulator targets to matching tasks, and uses isolated task roles."
+  }
+  assert {
+    condition = toset([for key, flow in local.task_ingress : key if flow.source == "alb"]) == toset(["alb_gateway", "alb_payment_page"]) && aws_vpc_security_group_egress_rule.task["alb_gateway"].from_port == 8081 && aws_vpc_security_group_egress_rule.task["alb_gateway"].referenced_security_group_id == aws_security_group.task["gateway-service"].id && aws_vpc_security_group_egress_rule.task["alb_payment_page"].from_port == 8089 && aws_vpc_security_group_egress_rule.task["alb_payment_page"].referenced_security_group_id == aws_security_group.task["payment-service"].id
+    error_message = "The private ALB has no broad egress and can reach only the exact gateway and simulator task ports."
+  }
+  assert {
+    condition = output.edge.alb_scheme == "internal" && output.edge.listener_port == 80 && output.edge.alb_arn == aws_lb.edge[0].arn && output.edge.listener_arn == aws_lb_listener.http[0].arn && output.edge.alb_security_group_id == aws_security_group.alb.id && output.edge.gateway_target_group_arn == aws_lb_target_group.gateway[0].arn && output.edge.simulator_target_group_arn == aws_lb_target_group.simulator[0].arn && output.edge.api_origin == "https://${aws_cloudfront_distribution.edge[0].domain_name}" && output.edge.pay_origin == output.edge.api_origin && toset(output.edge.trusted_cidrs) == toset([for subnet in aws_subnet.database : subnet.cidr_block]) && output.edge.cloudfront_distribution_id == aws_cloudfront_distribution.edge[0].id && output.edge.vpc_origin_id == aws_cloudfront_vpc_origin.edge[0].id && length(output.edge.public_ingress_security_group_ids) == 0
+    error_message = "CloudFront outputs must expose its HTTPS domain, private ALB listener identity, origin identity and accurate trusted subnet CIDRs."
+  }
+}
+run "reject_cloudfront_custom_domain_inputs" {
+  command = plan
+  variables {
+    access_mode = "cloudfront"
+    domain_name = "owned.example"
+    frontend_origin = "http://localhost:5173"
+  }
+  expect_failures = [var.domain_name, var.frontend_origin]
 }

@@ -156,7 +156,7 @@ def main():
         require(shutil.which("openssl") is not None, "openssl is required for local HTTPS")
         outputs = load_outputs(args.outputs)
         validate_outputs(outputs)
-        require(outputs.get("access_mode") == "ssm", "ssm-access requires explicit access_mode=ssm; public mode is not accepted")
+        require(outputs.get("access_mode") in ("ssm","cloudfront"), "ssm-access requires access_mode=ssm or cloudfront; public mode is not accepted")
         aws = Aws(args.profile, outputs["aws_account_id"], outputs["region"])
         aws.verify_identity()
         verify_maintenance(aws, outputs, True)
@@ -173,7 +173,8 @@ def main():
             signal.signal(sig, lambda *_: stop.set())
         sessions = []
         with ExitStack() as stack:
-            for name, remote_port, tunnel_port, https_port in (("gateway", 8081, 19081, 8443), ("simulator", 8089, 19089, 8444)):
+            tunnels=(("gateway",8081,19081,8443),("simulator",8089,19089,8444)) if outputs["access_mode"]=="ssm" else (("simulator",8089,19089,8444),)
+            for name, remote_port, tunnel_port, https_port in tunnels:
                 with socket.socket() as probe:
                     probe.bind(("127.0.0.1", tunnel_port))
                 log = stack.enter_context((directory / f"{name}-ssm.log").open("xb"))
@@ -189,8 +190,12 @@ def main():
                 _wait_tunnel(session, tunnel_port)
                 server, thread = _serve(tunnel_port, https_port, cert, key)
                 stack.callback(_stop_server, server, thread)
-            print(f"Private HTTPS ready: API https://localhost:8443 ; payment https://localhost:8444 ; CA {cert}", flush=True)
-            print("Trust only this local certificate explicitly (curl --cacert); no frontend is deployed. Closing access does NOT stop ECS/EC2/RDS.", flush=True)
+            if outputs["access_mode"]=="cloudfront":
+                print(f"CloudFront public API {edge['api_origin']} ; public payment {edge['pay_origin']} ; private simulator proof https://localhost:8444 ; CA {cert}",flush=True)
+                print("No Gateway tunnel is opened: CloudFront viewer-IP trust must be tested through the public CloudFront API. Closing access does NOT stop AWS resources.",flush=True)
+            else:
+                print(f"Private HTTPS ready: API https://localhost:8443 ; payment https://localhost:8444 ; CA {cert}", flush=True)
+                print("Trust only this local certificate explicitly (curl --cacert); no frontend is deployed. Closing access does NOT stop ECS/EC2/RDS.", flush=True)
             deadline = time.monotonic() + args.hours * 3600
             while not stop.wait(1):
                 require(all(p.poll() is None for p in sessions), "SSM session ended; closing local access")

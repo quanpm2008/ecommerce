@@ -25,8 +25,8 @@ import org.springframework.web.util.UriComponentsBuilder;
 import reactor.core.publisher.Mono;
 
 /**
- * ALB appends the socket client's IP to XFF, after anything the client forged. Trust only that final literal,
- * and only from a configured ALB subnet with SG ALB as the sole ingress to Gateway. No DNS lookup is used.
+ * ALB appends its socket client's IP to XFF. Direct ALB mode trusts that final literal; CloudFront VPC-origin
+ * mode trusts the preceding viewer literal appended by CloudFront. Both require an ALB subnet peer and sole ALB SG ingress.
  * Normalize before CORS, rate limits and security; share the validated IP with access logging at response commit.
  */
 @Component
@@ -37,6 +37,7 @@ class AlbProxyFilter implements WebFilter {
 	static final String CLIENT_ADDRESS_ATTRIBUTE = AlbProxyFilter.class.getName() + ".clientAddress";
 
 	private final boolean enabled;
+	private final boolean cloudfrontEnabled;
 	private final List<Subnet> trusted;
 	private final URI origin;
 	private final ErrorWriter errors;
@@ -44,6 +45,10 @@ class AlbProxyFilter implements WebFilter {
 	AlbProxyFilter(AlbProxyProperties properties, ErrorWriter errors,
 			@Value("${server.forward-headers-strategy:}") String forwardHeadersStrategy) {
 		this.enabled = properties.enabled();
+		this.cloudfrontEnabled = properties.cloudfrontEnabled();
+		if (cloudfrontEnabled && !enabled) {
+			throw new IllegalArgumentException("gateway.alb.cloudfront-enabled requires gateway.alb.enabled");
+		}
 		this.errors = errors;
 		if (!enabled) {
 			this.trusted = List.of();
@@ -91,8 +96,7 @@ class AlbProxyFilter implements WebFilter {
 			return errors.write(exchange, ErrorCode.FORBIDDEN);
 		}
 		List<String> values = request.getHeaders().get(XFF);
-		String last = values == null || values.isEmpty() ? "" : values.getLast();
-		byte[] address = literal(last.substring(last.lastIndexOf(',') + 1).trim());
+		byte[] address = forwardedClient(values, cloudfrontEnabled ? 2 : 1);
 		if (address == null) {
 			return errors.write(exchange, ErrorCode.VALIDATION_ERROR, "The forwarding metadata is not valid.");
 		}
@@ -107,6 +111,28 @@ class AlbProxyFilter implements WebFilter {
 					headers.set(HttpHeaders.HOST, origin.getHost());
 				}).build();
 		return chain.filter(exchange.mutate().request(withClient).build());
+	}
+
+	private static byte[] forwardedClient(List<String> headers, int hops) {
+		if (headers == null) {
+			return null;
+		}
+		for (int i = headers.size() - 1; i >= 0; i--) {
+			String value = headers.get(i);
+			int end = value.length();
+			do {
+				int comma = value.lastIndexOf(',', end - 1);
+				byte[] address = literal(value.substring(comma + 1, end).trim());
+				if (address == null) {
+					return null;
+				}
+				if (--hops == 0) {
+					return address;
+				}
+				end = comma;
+			} while (end >= 0);
+		}
+		return null;
 	}
 
 	private boolean trusts(InetAddress peer) {

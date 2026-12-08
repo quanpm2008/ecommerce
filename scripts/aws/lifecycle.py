@@ -53,6 +53,17 @@ def validate_outputs(o):
         groups=edge.get("public_ingress_security_group_ids")
         require(isinstance(groups,list) and len(groups)==3 and all(isinstance(x,str) and x for x in groups),"SSM isolation security-group outputs missing")
         require(bool(edge.get("vpc_id")),"SSM isolation VPC output missing")
+    elif mode=="cloudfront":
+        require(domain is None,"CloudFront access requires domain_name absent or null")
+        name=edge.get("cloudfront_domain_name")
+        require(isinstance(name,str) and re.fullmatch(r"d[a-z0-9]+\.cloudfront\.net",name) is not None,"CloudFront default HTTPS domain output missing or invalid")
+        require(edge.get("api_origin")==f"https://{name}" and edge.get("pay_origin")==edge.get("api_origin"),"CloudFront API/pay origins must be the same exact HTTPS default domain")
+        for key in ("cloudfront_distribution_id","vpc_origin_id","alb_arn","listener_arn","maintenance_rule_arn","gateway_target_group_arn","simulator_target_group_arn","alb_security_group_id"):
+            require(bool(edge.get(key)),f"CloudFront edge output missing: {key}")
+        require(edge.get("maintenance_priority")==1,"CloudFront maintenance rule priority output must be 1")
+        require(edge.get("alb_scheme")=="internal" and edge.get("listener_port")==80,"CloudFront origin must be an internal ALB HTTP:80 listener")
+        require(edge.get("ssm_target_instance_id")==d["instance_id"],"CloudFront operator tunnel target must be Kafka host D")
+        require(edge.get("ssm_remote_hosts")=={"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"},"CloudFront operator tunnel must target only private gateway and payment services")
     else:
         require(re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+",domain or "") is not None,"real purchased domain missing")
         require(not any(x in domain for x in ("localhost","example.com","example.net","example.org",".example",".test")),"placeholder domain is forbidden")
@@ -65,15 +76,23 @@ def maintenance_rule(aws,o):
     rows=aws.json(["elbv2","describe-rules","--listener-arn",o["edge"]["listener_arn"]]).get("Rules",[])
     matches=[r for r in rows if str(r.get("Priority"))==str(o["edge"].get("maintenance_priority",1))]
     require(len(matches)<=1,"multiple rules occupy the maintenance priority")
-    return matches[0] if matches else None
+    if not matches:
+        return None
+    # DescribeRules omits ListenerArn; the scoped API query establishes it.
+    matches[0].setdefault("ListenerArn",o["edge"]["listener_arn"])
+    return matches[0]
 
 
 def verify_maintenance_rule(rule,o):
     require(rule is not None,"maintenance rule missing")
     edge=o["edge"]
     require(rule.get("ListenerArn")==edge["listener_arn"],"maintenance rule listener differs from Terraform")
-    hosts={v for c in rule.get("Conditions",[]) if c.get("Field")=="host-header" for v in (c.get("Values") or c.get("HostHeaderConfig",{}).get("Values",[]))}
-    require(hosts=={f"api.{o['domain_name']}",f"pay.{o['domain_name']}"},"maintenance rule host conditions do not match exact API/pay domains")
+    if access_mode(o)=="cloudfront":
+        paths={v for c in rule.get("Conditions",[]) if c.get("Field")=="path-pattern" for v in (c.get("Values") or c.get("PathPatternConfig",{}).get("Values",[]))}
+        require(paths=={"/*"} and len(rule.get("Conditions",[]))==1,"CloudFront maintenance rule path condition must match /* without narrowing conditions")
+    else:
+        hosts={v for c in rule.get("Conditions",[]) if c.get("Field")=="host-header" for v in (c.get("Values") or c.get("HostHeaderConfig",{}).get("Values",[]))}
+        require(hosts=={f"api.{o['domain_name']}",f"pay.{o['domain_name']}"},"maintenance rule host conditions do not match exact API/pay domains")
     require(any(a.get("Type")=="fixed-response" and str(a.get("FixedResponseConfig",{}).get("StatusCode"))=="503" for a in rule.get("Actions",[])),"maintenance rule must return 503")
 
 
@@ -113,13 +132,16 @@ def verify_maintenance(aws,o,expected=True):
         return
     verify_maintenance_rule(rule,o)
 def put_gate(aws,o):
-    require(access_mode(o)=="public","SSM private access cannot create or remove a public maintenance gate")
+    require(access_mode(o)!="ssm","SSM private access cannot create or remove a public maintenance gate")
     rule=maintenance_rule(aws,o)
     if rule:
         verify_maintenance_rule(rule,o)
         return
     edge=o["edge"]
-    conditions=[{"Field":"host-header","HostHeaderConfig":{"Values":[f"api.{o['domain_name']}",f"pay.{o['domain_name']}"]}}]
+    if access_mode(o)=="cloudfront":
+        conditions=[{"Field":"path-pattern","PathPatternConfig":{"Values":["/*"]}}]
+    else:
+        conditions=[{"Field":"host-header","HostHeaderConfig":{"Values":[f"api.{o['domain_name']}",f"pay.{o['domain_name']}"]}}]
     actions=[{"Type":"fixed-response","FixedResponseConfig":{"StatusCode":"503","ContentType":"text/plain","MessageBody":"maintenance"}}]
     aws.json(["elbv2","create-rule","--listener-arn",edge["listener_arn"],"--priority",str(edge.get("maintenance_priority",1)),"--conditions",json.dumps(conditions),"--actions",json.dumps(actions)])
     verify_maintenance(aws,o,True)
@@ -129,7 +151,7 @@ def put_gate(aws,o):
 
 
 def prove_acceptance(aws,o,path):
-    require(access_mode(o)=="public","SSM private access cannot approve opening public maintenance")
+    require(access_mode(o)!="ssm","SSM private access cannot approve opening public maintenance")
     require(path,"maintenance cannot be removed without an acceptance receipt")
     try:
         with open(path) as f: proof=json.load(f)
@@ -145,7 +167,7 @@ def prove_acceptance(aws,o,path):
         rows=tg.get("TargetHealthDescriptions",[])
         require(bool(rows) and all(x.get("TargetHealth",{}).get("State")=="healthy" for x in rows),f"target group health check failed: {name}")
     rule=maintenance_rule(aws,o)
-    require(rule is not None and any(a.get("Type")=="fixed-response" and str(a.get("FixedResponseConfig",{}).get("StatusCode"))=="503" for a in rule.get("Actions",[])),"maintenance rule must be verified before acceptance")
+    verify_maintenance_rule(rule,o)
     aws.call(["elbv2","delete-rule","--rule-arn",rule["RuleArn"]])
     verify_maintenance(aws,o,False)
     try:
@@ -282,6 +304,12 @@ def require_deployment_ready(aws, o):
         "images": {name: {"repository": o["image_repositories"][name], "digest": digest}
                    for name, digest in exact_digest_map(o).items()},
     }
+    if access_mode(o)=="cloudfront":
+        expected.update({
+            "access_mode":"cloudfront",
+            "public_origins":{"api":o["edge"]["api_origin"],"pay":o["edge"]["pay_origin"]},
+            "cloudfront":{key:o["edge"][key] for key in ("cloudfront_distribution_id","cloudfront_domain_name","vpc_origin_id")},
+        })
     require(all(proof.get(key) == value for key, value in expected.items()),
             "successful deployment proof does not match this release; run deploy before start")
 

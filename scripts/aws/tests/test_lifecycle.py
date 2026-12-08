@@ -83,6 +83,25 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(len(aws.calls), calls + 1)
         self.assertEqual(aws.calls[-1][0:2], ["elbv2", "describe-rules"])
 
+    def test_cloudfront_maintenance_is_path_wide_and_rejects_arbitrary_host_conditions(self):
+        o=outputs()
+        o.update({"access_mode":"cloudfront","domain_name":None})
+        o["edge"].update({"cloudfront_domain_name":"d123abc.cloudfront.net","api_origin":"https://d123abc.cloudfront.net","pay_origin":"https://d123abc.cloudfront.net"})
+        aws=GateAws()
+        lifecycle.put_gate(aws,o)
+        self.assertEqual(aws.rule["Conditions"],[{"Field":"path-pattern","PathPatternConfig":{"Values":["/*"]}}])
+        aws.rule.pop("ListenerArn")  # Actual DescribeRules response omits the query's listener.
+        lifecycle.verify_maintenance(GateAws(aws.rule),o,True)
+        bad={**aws.rule,"Conditions":[{"Field":"host-header","Values":["attacker.example"]}]}
+        with self.assertRaisesRegex(operations.OperationError,"path condition"):
+            lifecycle.verify_maintenance(GateAws(bad),o,True)
+        narrowed={**aws.rule,"Conditions":[*aws.rule["Conditions"],{"Field":"host-header","Values":["attacker.example"]}]}
+        with self.assertRaisesRegex(operations.OperationError,"path condition"):
+            lifecycle.verify_maintenance(GateAws(narrowed),o,True)
+        with self.assertRaisesRegex(operations.OperationError,"acceptance receipt"):
+            lifecycle.prove_acceptance(GateAws(aws.rule),o,None)
+
+
     def test_kafka_topic_inventory_is_exact_and_includes_notification_literals(self):
         self.assertEqual(lifecycle.TOPICS[:4], ("ecommerce.identity.events.v1", "ecommerce.order.events.v1", "ecommerce.payment.events.v1", "ecommerce.finance.events.v1"))
         for topic in ("checkout.paid", "seller.unbanned", "customer.unbanned", "product.removed"):
@@ -229,6 +248,32 @@ class LifecycleTests(unittest.TestCase):
         bad={**o,"edge":{**o["edge"],"api_origin":"https://api.example.net"}}
         with self.assertRaisesRegex(operations.OperationError,"exact loopback HTTPS"):
             lifecycle.validate_outputs(bad)
+
+    def test_lifecycle_cloudfront_outputs_require_real_domain_and_private_http_origin(self):
+        names=operations.KEYS+("payment-simulator",)
+        account="123456789012"
+        o={"aws_account_id":account,"image_release":"a"*40,"image_digests":{n:"sha256:"+"b"*64 for n in names},
+           "bootstrap_image_digest":"sha256:"+"c"*64,"region":"ap-southeast-1","enable_applications":True,
+           "access_mode":"cloudfront","hosts":{"d":{"instance_id":"i-target","private_ip":"10.42.1.40"}},
+           "domain_name":None,"edge":{"api_origin":"https://d123abc.cloudfront.net","pay_origin":"https://d123abc.cloudfront.net",
+             "cloudfront_domain_name":"d123abc.cloudfront.net","cloudfront_distribution_id":"E123ABC","vpc_origin_id":"vo-123",
+             "alb_arn":"arn:alb","alb_scheme":"internal","listener_arn":"arn:http80","listener_port":80,"maintenance_rule_arn":"arn:rule","maintenance_priority":1,
+             "gateway_target_group_arn":"arn:gateway","simulator_target_group_arn":"arn:simulator","alb_security_group_id":"sg-alb",
+             "ssm_target_instance_id":"i-target","ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"}},
+           "ecs":{"service_names":{k:k for k in operations.KEYS},
+             "task_definition_arns":{k:f"arn:aws:ecs:ap-southeast-1:{account}:task-definition/{k}:1" for k in operations.KEYS},
+             "security_group_ids":{k:"sg-task" for k in operations.KEYS},"bootstrap_security_group_id":"sg-bootstrap",
+             "cluster_arn":f"arn:aws:ecs:ap-southeast-1:{account}:cluster/main"},
+           "image_repositories":{n:"repository" for n in names},"rds":{"identifier":"db"}}
+        lifecycle.validate_outputs(o)
+        for patch in ({"cloudfront_domain_name":"attacker.example"},
+                      {"api_origin":"https://other.cloudfront.net"},
+                      {"listener_port":443},
+                      {"alb_scheme":"internet-facing"},
+                      {"ssm_remote_hosts":{"gateway":"arbitrary.internal","simulator":"payment-service.ecommerce.internal"}}):
+            broken={**o,"edge":{**o["edge"],**patch}}
+            with self.assertRaises(operations.OperationError):
+                lifecycle.validate_outputs(broken)
 
 
 if __name__ == "__main__":

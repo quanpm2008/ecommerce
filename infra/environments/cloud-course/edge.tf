@@ -23,12 +23,12 @@ resource "aws_acm_certificate_validation" "edge" {
   validation_record_fqdns = [for record in aws_route53_record.validation : record.fqdn]
 }
 resource "aws_lb" "edge" {
-  count = var.access_mode == "public" ? 1 : 0
+  count = var.access_mode == "public" || var.access_mode == "cloudfront" ? 1 : 0
   name                       = local.name
   load_balancer_type         = "application"
-  internal                   = false
+  internal                   = var.access_mode == "cloudfront"
   ip_address_type            = "ipv4"
-  subnets                    = [for subnet in aws_subnet.public : subnet.id]
+  subnets                    = var.access_mode == "cloudfront" ? [for subnet in aws_subnet.database : subnet.id] : [for subnet in aws_subnet.public : subnet.id]
   security_groups            = [aws_security_group.alb.id]
   preserve_host_header       = true
   xff_header_processing_mode = "append"
@@ -52,7 +52,7 @@ resource "aws_route53_record" "public" {
   }
 }
 resource "aws_lb_target_group" "gateway" {
-  count = var.access_mode == "public" ? 1 : 0
+  count = var.access_mode == "public" || var.access_mode == "cloudfront" ? 1 : 0
   name                              = "${local.name}-api-ecs"
   target_type                       = "ip"
   port                              = 8081
@@ -69,7 +69,7 @@ resource "aws_lb_target_group" "gateway" {
   lifecycle { create_before_destroy = true }
 }
 resource "aws_lb_target_group" "simulator" {
-  count = var.access_mode == "public" ? 1 : 0
+  count = var.access_mode == "public" || var.access_mode == "cloudfront" ? 1 : 0
   name                              = "${local.name}-pay-ecs"
   target_type                       = "ip"
   port                              = 8089
@@ -86,7 +86,7 @@ resource "aws_lb_target_group" "simulator" {
   lifecycle { create_before_destroy = true }
 }
 resource "aws_lb_listener" "http" {
-  count = var.access_mode == "public" ? 1 : 0
+  count = var.access_mode == "public" || var.access_mode == "cloudfront" ? 1 : 0
   load_balancer_arn = aws_lb.edge[0].arn
   port              = 80
   protocol          = "HTTP"
@@ -188,6 +188,67 @@ resource "aws_lb_listener_rule" "pay_post" {
   condition {
     host_header { values = ["pay.${var.domain_name}"] }
   }
+  condition {
+    http_request_method { values = ["POST"] }
+  }
+  condition {
+    path_pattern { regex_values = ["^/pay/[^/]+/confirm$"] }
+  }
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.simulator[0].arn
+  }
+}
+resource "aws_lb_listener_rule" "cloudfront_maintenance" {
+  count        = var.access_mode == "cloudfront" ? 1 : 0
+  listener_arn = aws_lb_listener.http[0].arn
+  priority     = 1
+  condition {
+    path_pattern { values = ["/*"] }
+  }
+  action {
+    type = "fixed-response"
+    fixed_response {
+      content_type = "text/plain"
+      status_code  = "503"
+      message_body = "Service temporarily unavailable"
+    }
+  }
+}
+resource "aws_lb_listener_rule" "cloudfront_api" {
+  count        = var.access_mode == "cloudfront" ? 1 : 0
+  listener_arn = aws_lb_listener.http[0].arn
+  priority     = 100
+  depends_on   = [aws_lb_listener_rule.cloudfront_maintenance]
+  condition {
+    path_pattern { values = ["/api/v1/*"] }
+  }
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.gateway[0].arn
+  }
+}
+resource "aws_lb_listener_rule" "cloudfront_pay_get" {
+  count        = var.access_mode == "cloudfront" ? 1 : 0
+  listener_arn = aws_lb_listener.http[0].arn
+  priority     = 110
+  depends_on   = [aws_lb_listener_rule.cloudfront_maintenance]
+  condition {
+    http_request_method { values = ["GET"] }
+  }
+  condition {
+    path_pattern { regex_values = ["^/pay/[^/]+$"] }
+  }
+  action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.simulator[0].arn
+  }
+}
+resource "aws_lb_listener_rule" "cloudfront_pay_post" {
+  count        = var.access_mode == "cloudfront" ? 1 : 0
+  listener_arn = aws_lb_listener.http[0].arn
+  priority     = 120
+  depends_on   = [aws_lb_listener_rule.cloudfront_maintenance]
   condition {
     http_request_method { values = ["POST"] }
   }
