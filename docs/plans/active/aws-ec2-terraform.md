@@ -455,6 +455,29 @@ for December 22–27. Public opening is not part of this trial.
   remain deferred behind authentication. Preserve the existing SSM outputs and
   the deferred live checklist above; do not mark CloudFront deployment complete.
 
+### Authenticated CloudFront trial — 2026-12-08
+
+- Correct ecommerce SSO identity verified at04:39Z: target account682872380618,
+  assumed AdministratorAccess role, not the unrelated default account.
+  Live inventory confirmed nine desired0 services, zero active tasks, Kafka EC2
+  stopped and RDS stopped before cutover.
+- Cost Explorer usage excluding Credit/Refund reports0.9938488417USD through the
+  current estimated billing interval. Retain the accepted120USD baseline,
+  conservatively add that spend again,21-day ALB retention12.7008USD,
+  124LCU-hours0.992USD,2USD CloudFront traffic allowance and10% incremental
+  contingency: calculated138.2559288417USD, rounded forecast140USD, below the
+  accepted150USD ceiling. Traffic allowance is a low-volume demo assumption,
+  not an AWS hard spending limit; billing data can lag.
+- Live CloudFront price quote: US HTTPS requests0.010USD/10,000 and outbound
+  data0.085USD/GB for the first10TB. No free-tier credits are assumed.
+- Initial real plan preserved EC2/RDS/EBS/ECS service identities but would
+  replace the unused ALB SG only because its description changed. Restore its
+  existing immutable description before apply; use standalone rule changes to
+  enforce the new private-origin boundary without needless SG replacement.
+- Four-hour trial deadline will be fixed before first live cutover apply,
+  with no renewal on retries. Public/provider acceptance and final stop proof
+  remain pending until actual execution.
+
 ## Lịch sử baseline EC2 (đã bị thay thế bởi kế hoạch ECS phía trên)
 
 ## Tiến độ triển khai — 2026-11-30

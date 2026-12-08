@@ -50,7 +50,7 @@ resource "aws_vpc_endpoint" "s3" {
 }
 resource "aws_security_group" "alb" {
   name        = "${local.name}-alb"
-  description = "Private origin ALB; ingress restricted to CloudFront prefix list in cloudfront mode"
+  description = "The only Internet-facing entry point"
   vpc_id      = aws_vpc.main.id
 }
 resource "aws_vpc_security_group_ingress_rule" "public_edge" {
