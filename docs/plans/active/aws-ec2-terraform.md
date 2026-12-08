@@ -560,6 +560,13 @@ for December 22–27. Public opening is not part of this trial.
   the overwritten source-IP mode was packaged successfully.
 - API mode deliberately requires null frontend_origin and derives its allowed
   browser origin from the execute-api endpoint; no external SPA is configured.
+- Before live gate opening, operator rollback coverage was tightened so both
+  delete-rule and its immediate verification are inside the existing restoration
+  try. A read failure or lost delete response must recreate verified503
+  maintenance, not leave the edge open. Regression exercised both failures in
+  public and API Gateway modes;34 affected operator tests passed.
+  This is an operator-only fix; published application images remain release
+  71cbfb3efda67b7358ac150d2fb3b8f2fb884d31.
 
 ## Lịch sử baseline EC2 (đã bị thay thế bởi kế hoạch ECS phía trên)
 

@@ -181,9 +181,9 @@ def prove_acceptance(aws,o,path):
         require(bool(rows) and all(x.get("TargetHealth",{}).get("State")=="healthy" for x in rows),f"target group health check failed: {name}")
     rule=maintenance_rule(aws,o)
     verify_maintenance_rule(rule,o)
-    aws.call(["elbv2","delete-rule","--rule-arn",rule["RuleArn"]])
-    verify_maintenance(aws,o,False)
     try:
+        aws.call(["elbv2","delete-rule","--rule-arn",rule["RuleArn"]])
+        verify_maintenance(aws,o,False)
         import urllib.request
         api_url=o["edge"]["api_origin"]+api_path
         with urllib.request.urlopen(api_url,timeout=10) as response:

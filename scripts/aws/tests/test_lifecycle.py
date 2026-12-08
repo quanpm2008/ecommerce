@@ -193,6 +193,47 @@ class LifecycleTests(unittest.TestCase):
             lifecycle.prove_acceptance(aws, o, None)
         self.assertEqual(aws.calls, [])
 
+    def test_failed_gate_open_control_plane_steps_restore_maintenance(self):
+        class FailingGateAws(GateAws):
+            def __init__(self, initial, failure):
+                super().__init__(initial)
+                self.failure = failure
+                self.fail_read = False
+            def json(self, args, **kwargs):
+                if args[:2] == ["elbv2", "describe-target-health"]:
+                    return {"TargetHealthDescriptions": [{"TargetHealth": {"State": "healthy"}}]}
+                if args[:2] == ["elbv2", "describe-rules"] and self.fail_read:
+                    self.fail_read = False
+                    raise operations.OperationError("read after deletion failed")
+                return super().json(args, **kwargs)
+            def call(self, args, **kwargs):
+                if args[:2] == ["elbv2", "delete-rule"]:
+                    self.calls.append(args)
+                    self.rule = None
+                    if self.failure == "delete_response":
+                        raise operations.OperationError("delete response lost")
+                    self.fail_read = True
+                    return "{}"
+                return super().call(args, **kwargs)
+        for mode in ("public", "api_gateway"):
+            for failure in ("delete_response", "read_after_delete"):
+                with self.subTest(mode=mode, failure=failure), tempfile.TemporaryDirectory() as directory:
+                    o = outputs()
+                    o["access_mode"] = mode
+                    initial = rule(o)
+                    if mode == "api_gateway":
+                        initial["Conditions"] = [{"Field": "path-pattern", "PathPatternConfig": {"Values": ["/*"]}}]
+                    aws = FailingGateAws(initial, failure)
+                    receipt = Path(directory, "acceptance.json")
+                    receipt.write_text(json.dumps({"provider_test_status": "passed", "payment_id": "fixture-id",
+                        "provider_transaction_id": "provider-fixture", "payment_token": "fixture-token",
+                        "api_path": "/api/v1/products"}))
+                    with self.assertRaises(operations.OperationError):
+                        lifecycle.prove_acceptance(aws, o, str(receipt))
+                    self.assertIsNotNone(aws.rule)
+                    lifecycle.verify_maintenance_rule(aws.rule, o)
+                    self.assertEqual(aws.rule["Actions"][0]["FixedResponseConfig"]["StatusCode"], "503")
+
     def test_ssm_maintenance_verifies_isolation_and_rejects_public_ingress(self):
         o=outputs()
         o["access_mode"]="ssm"
