@@ -98,8 +98,10 @@ class JwtTests {
 			"GET, /api/v1/identity/sellers/s1, identity-service",
 			"GET, /api/v1/categories, product-service",
 			"GET, /api/v1/products?categoryId=c1, product-service",
+			"POST, /api/v1/products/ai-search, product-service",
 			"GET, /api/v1/products/p1, product-service",
 			"GET, /api/v1/products/p1/related, product-service",
+			"GET, /api/v1/products/p1/alternatives, product-service",
 			"GET, /api/v1/products/p1/reviews, product-service" })
 	void publicEndpointsNeedNoToken(String method, String target, String service) {
 		HttpResponse<String> response = anonymous.send(method, target, method.equals("POST") ? "{}" : null,

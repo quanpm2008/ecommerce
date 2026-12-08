@@ -32,3 +32,4 @@ decision into `docs/decisions/`; keep task-local choices in the plan.
 
 - [Đồng bộ identity-service theo đặc tả v1.1 và hoàn thiện Gateway trên WebFlux](active/identity-gateway-alignment.md): bước 0 xong; tiếp theo G1 chuyển Gateway sang WebFlux.
 - [Đồng bộ Thẻ 15 — tiến độ và bản vá remote](active/the-15-docs-remote-patches.md): repository và 12 thẻ Google Docs đã sửa/đối chiếu sau lưu; chỉ Figma/drawio còn Blocked. Bằng chứng từng thẻ và bản vá thiết kế nằm trong cùng file.
+- [Triển khai AI Đợt 1 — Nâng cao Trải nghiệm Mua hàng (`product-service`)](active/ai-shopping-phase1.md): đã hoàn thành & kiểm chứng toàn bộ Backend cho Search + Gợi ý sản phẩm (`ai-search` với `query <= 100`, `/related`, `/alternatives`, mở whitelist `PublicEndpoints` ở `gateway-service`).

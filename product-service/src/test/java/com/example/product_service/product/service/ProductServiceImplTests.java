@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -54,16 +55,26 @@ class ProductServiceImplTests {
     @Mock ProductSaleEvidence saleEvidence;
     @Mock AdminAuditTrail auditTrail;
     @Mock S3MediaStorage s3MediaStorage;
+    @Mock ApplicationEventPublisher eventPublisher;
 
     private ProductServiceImpl service;
 
     @BeforeEach
     void setUp() {
         lenient().when(s3MediaStorage.resolveReadUrl(anyString())).thenAnswer(inv -> inv.getArgument(0));
+        ProductValidator validator = new ProductValidator();
+        PublicProductSupport publicProductSupport = new PublicProductSupport(
+                productRepository,
+                reviewService,
+                identityClientAdapter,
+                orderInventoryClientAdapter,
+                validator,
+                s3MediaStorage
+        );
         service = new ProductServiceImpl(
                 productRepository,
                 categoryRepository,
-                new ProductValidator(),
+                validator,
                 reviewService,
                 identityClientAdapter,
                 orderInventoryClientAdapter,
@@ -72,7 +83,9 @@ class ProductServiceImplTests {
                 saleEvidence,
                 auditTrail,
                 s3MediaStorage,
-                new ObjectMapper()
+                new ObjectMapper(),
+                publicProductSupport,
+                eventPublisher
         );
     }
 
