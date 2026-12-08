@@ -69,7 +69,25 @@ case "$access_mode" in
         all(.[]; . as $key | $e[$key] | type == "string" and length > 0))
     ' "$outputs" >/dev/null || fail 'CloudFront access requires exact default-domain HTTPS origins and a private gated VPC origin'
     ;;
-  *) fail 'access_mode must be public, ssm or cloudfront' ;;
+  api_gateway)
+    jq -e '
+      .edge.value as $e |
+      (.domain_name.value? == null) and
+      ($e.api_gateway_endpoint | type == "string" and test("^https://[a-z0-9]+[.]execute-api[.]ap-southeast-1[.]amazonaws[.]com$")) and
+      ($e.api_gateway_endpoint == ("https://" + $e.api_gateway_id + ".execute-api.ap-southeast-1.amazonaws.com")) and
+      ($e.certificate_arn == null) and
+      ($e.api_origin == $e.api_gateway_endpoint) and ($e.pay_origin == $e.api_gateway_endpoint) and
+      ($e.alb_scheme == "internal") and ($e.listener_port == 80) and ($e.maintenance_priority == 1) and
+      ($e.ssm_target_instance_id == .hosts.value.d.instance_id) and
+      ($e.ssm_remote_hosts == {"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"}) and
+      (($e.trusted_cidrs|type) == "array" and ($e.trusted_cidrs|length) > 0) and
+      (["api_gateway_id", "api_gateway_vpc_link_id", "api_gateway_integration_id", "api_gateway_vpc_link_security_group_id",
+        "alb_arn", "alb_security_group_id", "listener_arn", "maintenance_rule_arn",
+        "gateway_target_group_arn", "simulator_target_group_arn", "vpc_id"] |
+        all(.[]; . as $key | $e[$key] | type == "string" and length > 0))
+    ' "$outputs" >/dev/null || fail 'API Gateway access requires exact execute-api HTTPS origins and a private gated VPC origin'
+    ;;
+  *) fail 'access_mode must be public, ssm, cloudfront or api_gateway' ;;
 esac
 ca_contract=$(jq -er '.rds_ca_bundle_base64.value|type=="string" and length>0' "$outputs") || fail 'public RDS CA bundle missing'
 [[ "$ca_contract" == true ]] || fail 'public RDS CA bundle missing'

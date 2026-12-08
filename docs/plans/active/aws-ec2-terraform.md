@@ -518,6 +518,49 @@ for December 22–27. Public opening is not part of this trial.
 - The removed ALB no longer accrues retention hours; prior partial-hour usage
   and retained storage/IP/image/log costs can still appear on the bill.
 
+### API Gateway HTTP API deployment — explicitly requested 2026-12-08
+
+- Operator selected API Gateway as a different public HTTPS architecture, not
+  a workaround to create restricted CloudFront resources. Correct ecommerce
+  account682872380618 remains mandatory; CloudFront stays unused/blocked.
+- AWS accepted creation of a route-free HTTP API ybgsjo6u0k at
+  https://ybgsjo6u0k.execute-api.ap-southeast-1.amazonaws.com. This verifies
+  service creation permission only: no stage/routes/backend or public acceptance
+  exists yet. Import this exact owned API into aws_apigatewayv2_api.edge[0]
+  before the main Terraform apply; do not create duplicate unmanaged APIs.
+- New api_gateway mode uses HTTP_PROXY payload1.0 via VPC Link to an internal
+  ALB HTTP80 in existing private subnets. Keep task public-IP egress and all
+  compute/data identities; ALB ingress is VPC-link-SG only, then exact Gateway
+  and simulator task ports. No domain, certificate purchase, CloudFront or
+  frontend is required/created.
+- Public routes are ANY /api/v1/{proxy+}, GET /pay/{token} and
+  POST /pay/{token}/confirm only. Private ALB maintenance503 and method/path
+  allowlists remain. Gateway owns auth/CORS; no edge cache, CORS duplication,
+  response-cookie rewriting or logging of payment capability URLs.
+- Integration overwrites path with $request.path and X-Ecommerce-Client-Ip with
+  $context.identity.sourceIp. Gateway trusts this single literal only from
+  private ALB subnet peers, never client XFF, and strips the transport header
+  before forwarding. API Gateway and CloudFront trust modes are exclusive.
+  This preserves existing per-client limits without inventing new quotas.
+- Default API/pay/allowed-browser origins use the same real execute-api HTTPS
+  endpoint. No frontend pages or full checkout acceptance are implied.
+  Preserve the prior three access modes and immutable acceptance/deployment
+  guards; a fresh terminal synthetic provider record and query are required
+  before the public API/payment-page gate can open.
+- The existing trial end08:48:23Z remains fixed, with shutdown budget reserved
+  from08:33:23Z. Do not renew it on retries or silently begin a five-day run.
+  Recheck remaining time, pricing and real plan before billable private-origin
+  provisioning; route-free API creation has no hourly API resource fee.
+- API Gateway pricing quote for Singapore is1.25USD/million HTTP API requests
+  for the first300million. Keep the conservative140USD total forecast and
+  low-volume traffic allowance; do not interpret it as a hard spend cap.
+- Local proof completed: Terraform validate,16 native security plans,
+  21 infrastructure regressions,63 operator/release/Kafka tests and138 focused
+  Gateway proxy/header/routing/rate-limit tests passed. The Gateway image with
+  the overwritten source-IP mode was packaged successfully.
+- API mode deliberately requires null frontend_origin and derives its allowed
+  browser origin from the execute-api endpoint; no external SPA is configured.
+
 ## Lịch sử baseline EC2 (đã bị thay thế bởi kế hoạch ECS phía trên)
 
 ## Tiến độ triển khai — 2026-11-30

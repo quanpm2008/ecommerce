@@ -2,11 +2,11 @@
 variable "access_mode" {
   type        = string
   default     = "public"
-  description = "Public ALB access or private SSM-tunnel access."
+  description = "Public ALB, CloudFront via private ALB, API Gateway, or private SSM tunnel."
   validation {
-    condition     = contains(["public", "ssm", "cloudfront"], var.access_mode)
-    error_message = "access_mode must be public, ssm, or cloudfront."
-  }
+    condition     = contains(["public", "ssm", "cloudfront", "api_gateway"], var.access_mode)
+    error_message = "access_mode must be public, ssm, cloudfront, or api_gateway."
+}
 }
 variable "aws_account_id" {
   type = string
@@ -32,18 +32,18 @@ variable "domain_name" {
   default  = null
   nullable = true
   validation {
-    condition     = var.access_mode == "ssm" || var.access_mode == "cloudfront" ? var.domain_name == null : (var.domain_name != null && can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.domain_name)) && !endswith(var.domain_name, ".localhost") && var.domain_name != "localhost")
-    error_message = "Public mode requires an owned lowercase DNS domain; SSM and CloudFront modes require null."
-  }
+    condition     = contains(["ssm", "cloudfront", "api_gateway"], var.access_mode) ? var.domain_name == null : (var.domain_name != null && can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.domain_name)) && !endswith(var.domain_name, ".localhost") && var.domain_name != "localhost")
+    error_message = "Public ALB mode requires an owned lowercase DNS domain; SSM, CloudFront and API Gateway modes require null."
+}
 }
 variable "frontend_origin" {
   type     = string
   default  = null
   nullable = true
   validation {
-    condition     = var.access_mode == "ssm" ? var.frontend_origin == null : (var.access_mode == "cloudfront" ? var.frontend_origin == null || can(regex("^https://[a-z0-9.-]+$", var.frontend_origin)) : (var.frontend_origin != null && can(regex("^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:443)?$", var.frontend_origin)) && !strcontains(var.frontend_origin, "localhost")))
-    error_message = "Public mode requires a real HTTPS frontend origin; SSM mode requires null; CloudFront accepts null or an HTTPS origin."
-  }
+    condition     = contains(["ssm", "api_gateway"], var.access_mode) ? var.frontend_origin == null : (var.access_mode == "cloudfront" ? var.frontend_origin == null || can(regex("^https://[a-z0-9.-]+$", var.frontend_origin)) : (var.frontend_origin != null && can(regex("^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:443)?$", var.frontend_origin)) && !strcontains(var.frontend_origin, "localhost")))
+    error_message = "Public ALB mode requires an HTTPS frontend origin; SSM and API Gateway require null; CloudFront accepts null or an HTTPS origin."
+}
 }
 variable "contact_email" {
   type = string

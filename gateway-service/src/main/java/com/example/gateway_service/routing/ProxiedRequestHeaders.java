@@ -19,9 +19,9 @@ import org.springframework.web.server.ServerWebExchange;
  * {@code X-Permissions}); services take the user from the verified token's {@code sub}. Also the service credential
  * {@code X-Service-Token}, so the gateway can never carry one.</li>
  * <li>Replaced: {@code Forwarded} and {@code X-Forwarded-*}. Direct/local traffic uses the connection itself.
- * Explicit ALB mode first normalizes the request from a trusted peer and the final appended IP, never the client
- * prefix. These values then describe the same client/URI used by rate limits and security, including downstream
- * Identity's per-IP limits.</li>
+ * Explicit edge modes first normalize from a trusted ALB peer using its appended IP, CloudFront's viewer hop, or
+ * API Gateway's overwritten source-IP header. These values then describe the same client/URI used by rate limits
+ * and security, including downstream Identity's per-IP limits.</li>
  * </ul>
  * Everything else ({@code Authorization}, {@code Content-Type}, {@code Idempotency-Key}, {@code Accept-Language},
  * {@code If-Match}, {@code X-Request-Id}, cookies) passes through; hop-by-hop headers are removed by the gateway's own
@@ -32,7 +32,7 @@ import org.springframework.web.server.ServerWebExchange;
 class ProxiedRequestHeaders implements HttpHeadersFilter, Ordered {
 
 	private static final Set<String> REMOVED = Set.of("x-user-id", "x-actor-id", "x-actor-type", "x-permissions",
-			"x-service-token", "forwarded");
+			"x-service-token", "forwarded", "x-ecommerce-client-ip");
 
 	@Override
 	public HttpHeaders filter(HttpHeaders input, ServerWebExchange exchange) {

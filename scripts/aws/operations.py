@@ -14,7 +14,7 @@ from pathlib import Path
 
 def access_mode(outputs: dict[str, Any]) -> str:
     mode = outputs.get("access_mode", "public")
-    require(mode in ("public", "ssm", "cloudfront"), "access_mode must be public, ssm, or cloudfront")
+    require(mode in ("public", "ssm", "cloudfront", "api_gateway"), "access_mode must be public, ssm, cloudfront, or api_gateway")
     return mode
 REGION = "ap-southeast-1"
 KEYS = ("discovery-service", "gateway-service", "identity-service", "product-service", "cart-service", "order-service", "payment-service", "finance-service", "notification-service")

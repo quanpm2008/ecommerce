@@ -23,12 +23,12 @@ resource "aws_acm_certificate_validation" "edge" {
   validation_record_fqdns = [for record in aws_route53_record.validation : record.fqdn]
 }
 resource "aws_lb" "edge" {
-  count = var.access_mode == "public" || var.access_mode == "cloudfront" ? 1 : 0
+  count = contains(["public", "cloudfront", "api_gateway"], var.access_mode) ? 1 : 0
   name                       = local.name
   load_balancer_type         = "application"
-  internal                   = var.access_mode == "cloudfront"
+  internal                   = var.access_mode != "public"
   ip_address_type            = "ipv4"
-  subnets                    = var.access_mode == "cloudfront" ? [for subnet in aws_subnet.database : subnet.id] : [for subnet in aws_subnet.public : subnet.id]
+  subnets                    = var.access_mode == "public" ? [for subnet in aws_subnet.public : subnet.id] : [for subnet in aws_subnet.database : subnet.id]
   security_groups            = [aws_security_group.alb.id]
   preserve_host_header       = true
   xff_header_processing_mode = "append"
@@ -52,7 +52,7 @@ resource "aws_route53_record" "public" {
   }
 }
 resource "aws_lb_target_group" "gateway" {
-  count = var.access_mode == "public" || var.access_mode == "cloudfront" ? 1 : 0
+  count = contains(["public", "cloudfront", "api_gateway"], var.access_mode) ? 1 : 0
   name                              = "${local.name}-api-ecs"
   target_type                       = "ip"
   port                              = 8081
@@ -69,7 +69,7 @@ resource "aws_lb_target_group" "gateway" {
   lifecycle { create_before_destroy = true }
 }
 resource "aws_lb_target_group" "simulator" {
-  count = var.access_mode == "public" || var.access_mode == "cloudfront" ? 1 : 0
+  count = contains(["public", "cloudfront", "api_gateway"], var.access_mode) ? 1 : 0
   name                              = "${local.name}-pay-ecs"
   target_type                       = "ip"
   port                              = 8089
@@ -86,7 +86,7 @@ resource "aws_lb_target_group" "simulator" {
   lifecycle { create_before_destroy = true }
 }
 resource "aws_lb_listener" "http" {
-  count = var.access_mode == "public" || var.access_mode == "cloudfront" ? 1 : 0
+  count = contains(["public", "cloudfront", "api_gateway"], var.access_mode) ? 1 : 0
   load_balancer_arn = aws_lb.edge[0].arn
   port              = 80
   protocol          = "HTTP"
@@ -200,7 +200,7 @@ resource "aws_lb_listener_rule" "pay_post" {
   }
 }
 resource "aws_lb_listener_rule" "cloudfront_maintenance" {
-  count        = var.access_mode == "cloudfront" ? 1 : 0
+  count        = contains(["cloudfront", "api_gateway"], var.access_mode) ? 1 : 0
   listener_arn = aws_lb_listener.http[0].arn
   priority     = 1
   condition {
@@ -216,7 +216,7 @@ resource "aws_lb_listener_rule" "cloudfront_maintenance" {
   }
 }
 resource "aws_lb_listener_rule" "cloudfront_api" {
-  count        = var.access_mode == "cloudfront" ? 1 : 0
+  count        = contains(["cloudfront", "api_gateway"], var.access_mode) ? 1 : 0
   listener_arn = aws_lb_listener.http[0].arn
   priority     = 100
   depends_on   = [aws_lb_listener_rule.cloudfront_maintenance]
@@ -229,7 +229,7 @@ resource "aws_lb_listener_rule" "cloudfront_api" {
   }
 }
 resource "aws_lb_listener_rule" "cloudfront_pay_get" {
-  count        = var.access_mode == "cloudfront" ? 1 : 0
+  count        = contains(["cloudfront", "api_gateway"], var.access_mode) ? 1 : 0
   listener_arn = aws_lb_listener.http[0].arn
   priority     = 110
   depends_on   = [aws_lb_listener_rule.cloudfront_maintenance]
@@ -245,7 +245,7 @@ resource "aws_lb_listener_rule" "cloudfront_pay_get" {
   }
 }
 resource "aws_lb_listener_rule" "cloudfront_pay_post" {
-  count        = var.access_mode == "cloudfront" ? 1 : 0
+  count        = contains(["cloudfront", "api_gateway"], var.access_mode) ? 1 : 0
   listener_arn = aws_lb_listener.http[0].arn
   priority     = 120
   depends_on   = [aws_lb_listener_rule.cloudfront_maintenance]

@@ -27,6 +27,7 @@ import reactor.core.publisher.Mono;
 /**
  * ALB appends its socket client's IP to XFF. Direct ALB mode trusts that final literal; CloudFront VPC-origin
  * mode trusts the preceding viewer literal appended by CloudFront. Both require an ALB subnet peer and sole ALB SG ingress.
+ * HTTP API mode instead uses API Gateway's overwritten source-IP header, never a viewer-supplied XFF hop.
  * Normalize before CORS, rate limits and security; share the validated IP with access logging at response commit.
  */
 @Component
@@ -34,10 +35,12 @@ import reactor.core.publisher.Mono;
 class AlbProxyFilter implements WebFilter {
 
 	private static final String XFF = "X-Forwarded-For";
+	private static final String API_CLIENT_IP = "X-Ecommerce-Client-Ip";
 	static final String CLIENT_ADDRESS_ATTRIBUTE = AlbProxyFilter.class.getName() + ".clientAddress";
 
 	private final boolean enabled;
 	private final boolean cloudfrontEnabled;
+	private final boolean apiGatewayEnabled;
 	private final List<Subnet> trusted;
 	private final URI origin;
 	private final ErrorWriter errors;
@@ -46,6 +49,10 @@ class AlbProxyFilter implements WebFilter {
 			@Value("${server.forward-headers-strategy:}") String forwardHeadersStrategy) {
 		this.enabled = properties.enabled();
 		this.cloudfrontEnabled = properties.cloudfrontEnabled();
+		this.apiGatewayEnabled = properties.apiGatewayEnabled();
+		if (apiGatewayEnabled && (!enabled || cloudfrontEnabled)) {
+			throw new IllegalArgumentException("gateway.alb.api-gateway-enabled requires ALB trust and excludes CloudFront mode");
+		}
 		if (cloudfrontEnabled && !enabled) {
 			throw new IllegalArgumentException("gateway.alb.cloudfront-enabled requires gateway.alb.enabled");
 		}
@@ -95,8 +102,10 @@ class AlbProxyFilter implements WebFilter {
 		if (!trustedPeer) {
 			return errors.write(exchange, ErrorCode.FORBIDDEN);
 		}
-		List<String> values = request.getHeaders().get(XFF);
-		byte[] address = forwardedClient(values, cloudfrontEnabled ? 2 : 1);
+		List<String> values = request.getHeaders().get(apiGatewayEnabled ? API_CLIENT_IP : XFF);
+		byte[] address = apiGatewayEnabled
+				? (values != null && values.size() == 1 ? literal(values.getFirst().trim()) : null)
+				: forwardedClient(values, cloudfrontEnabled ? 2 : 1);
 		if (address == null) {
 			return errors.write(exchange, ErrorCode.VALIDATION_ERROR, "The forwarding metadata is not valid.");
 		}
@@ -146,6 +155,7 @@ class AlbProxyFilter implements WebFilter {
 	}
 
 	private static void stripForwarded(HttpHeaders headers) {
+		headers.remove(API_CLIENT_IP);
 		headers.headerNames().removeIf(name -> name.equalsIgnoreCase("Forwarded")
 				|| name.regionMatches(true, 0, "X-Forwarded-", 0, 12));
 	}

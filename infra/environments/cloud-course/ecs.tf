@@ -24,9 +24,9 @@ locals {
   provider_secret_arns_aligned = try(var.runtime_secret_arns["payment-service"]["payment.provider.credential"] == var.runtime_secret_arns["payment-simulator"]["SIMULATOR_CREDENTIAL"] && var.runtime_secret_arns["payment-service"]["payment.provider.webhook-secret"] == var.runtime_secret_arns["payment-simulator"]["SIMULATOR_WEBHOOK_SECRET"] && var.runtime_secret_arns["payment-service"]["spring.datasource.username"] != var.runtime_secret_arns["payment-simulator"]["SIMULATOR_DB_USERNAME"] && var.runtime_secret_arns["payment-service"]["spring.datasource.password"] != var.runtime_secret_arns["payment-simulator"]["SIMULATOR_DB_PASSWORD"], false)
   bootstrap_password_arns_aligned = try(var.bootstrap_runtime_secret_arns["identity_app"] == var.runtime_secret_arns["identity-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["product_app"] == var.runtime_secret_arns["product-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["cart_app"] == var.runtime_secret_arns["cart-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["order_app"] == var.runtime_secret_arns["order-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["payment_app"] == var.runtime_secret_arns["payment-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["finance_app"] == var.runtime_secret_arns["finance-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["notification_app"] == var.runtime_secret_arns["notification-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["simulator_app"] == var.runtime_secret_arns["payment-simulator"]["SIMULATOR_DB_PASSWORD"], false)
   task_execution_secret_arns = { for service in keys(local.application_services) : service => (service == "payment-service" ? concat(try(values(var.runtime_secret_arns[service]), []), try(values(var.runtime_secret_arns["payment-simulator"]), [])) : try(values(var.runtime_secret_arns[service]), [])) }
-  api_origin = var.access_mode == "ssm" ? "https://localhost:8443" : (var.access_mode == "cloudfront" ? "https://${aws_cloudfront_distribution.edge[0].domain_name}" : "https://api.${var.domain_name}")
-  pay_origin = var.access_mode == "ssm" ? "https://localhost:8444" : (var.access_mode == "cloudfront" ? "https://${aws_cloudfront_distribution.edge[0].domain_name}" : "https://pay.${var.domain_name}")
-  frontend_origin = var.access_mode == "ssm" ? (var.frontend_origin == null ? "https://localhost:8445" : var.frontend_origin) : (var.access_mode == "cloudfront" ? (var.frontend_origin == null ? "https://${aws_cloudfront_distribution.edge[0].domain_name}" : var.frontend_origin) : var.frontend_origin)
+  api_origin = var.access_mode == "ssm" ? "https://localhost:8443" : (var.access_mode == "cloudfront" ? "https://${aws_cloudfront_distribution.edge[0].domain_name}" : (var.access_mode == "api_gateway" ? aws_apigatewayv2_api.edge[0].api_endpoint : "https://api.${var.domain_name}"))
+  pay_origin = var.access_mode == "ssm" ? "https://localhost:8444" : (var.access_mode == "cloudfront" ? "https://${aws_cloudfront_distribution.edge[0].domain_name}" : (var.access_mode == "api_gateway" ? aws_apigatewayv2_api.edge[0].api_endpoint : "https://pay.${var.domain_name}"))
+  frontend_origin = var.access_mode == "ssm" ? (var.frontend_origin == null ? "https://localhost:8445" : var.frontend_origin) : (var.access_mode == "cloudfront" ? (var.frontend_origin == null ? "https://${aws_cloudfront_distribution.edge[0].domain_name}" : var.frontend_origin) : (var.access_mode == "api_gateway" ? aws_apigatewayv2_api.edge[0].api_endpoint : var.frontend_origin))
   runtime_environment = jsondecode(templatefile("${path.module}/../../aws/fargate-services.json.tftpl", {
     region = local.region
     rds_host = aws_db_instance.main.address
@@ -34,9 +34,10 @@ locals {
     frontend_origin = local.frontend_origin
     api_origin = local.api_origin
     pay_origin = local.pay_origin
-    alb_trusted_cidrs = join(",", var.access_mode == "cloudfront" ? [for subnet in aws_subnet.database : subnet.cidr_block] : [for subnet in aws_subnet.public : subnet.cidr_block])
-    gateway_alb_enabled = var.access_mode == "public" || var.access_mode == "cloudfront"
+    alb_trusted_cidrs = join(",", contains(["cloudfront", "api_gateway"], var.access_mode) ? [for subnet in aws_subnet.database : subnet.cidr_block] : [for subnet in aws_subnet.public : subnet.cidr_block])
+    gateway_alb_enabled = contains(["public", "cloudfront", "api_gateway"], var.access_mode)
     gateway_cloudfront_enabled = var.access_mode == "cloudfront"
+    gateway_api_gateway_enabled = var.access_mode == "api_gateway"
     rds_ca_bundle_base64 = base64encode(var.rds_ca_bundle_pem)
   }))
   enable_ecs = var.enable_applications
@@ -169,7 +170,7 @@ resource "aws_ecs_service" "application" {
   name                               = each.key
   cluster                            = aws_ecs_cluster.main.id
   task_definition                    = aws_ecs_task_definition.application[each.key].arn
-  health_check_grace_period_seconds  = (var.access_mode == "public" || var.access_mode == "cloudfront") && (each.key == "gateway-service" || each.key == "payment-service") ? 180 : null
+  health_check_grace_period_seconds  = contains(["public", "cloudfront", "api_gateway"], var.access_mode) && (each.key == "gateway-service" || each.key == "payment-service") ? 180 : null
   desired_count                      = 0
   launch_type                        = "FARGATE"
   platform_version                   = "1.4.0"
@@ -185,7 +186,7 @@ resource "aws_ecs_service" "application" {
     assign_public_ip = true
   }
   dynamic "load_balancer" {
-    for_each = (var.access_mode == "public" || var.access_mode == "cloudfront") && (each.key == "gateway-service" || each.key == "payment-service") ? [1] : []
+    for_each = contains(["public", "cloudfront", "api_gateway"], var.access_mode) && (each.key == "gateway-service" || each.key == "payment-service") ? [1] : []
     content {
       target_group_arn = each.key == "gateway-service" ? aws_lb_target_group.gateway[0].arn : aws_lb_target_group.simulator[0].arn
       container_name   = each.key == "gateway-service" ? "gateway-service" : "payment-simulator"
@@ -195,6 +196,6 @@ resource "aws_ecs_service" "application" {
   service_registries {
     registry_arn = aws_service_discovery_service.application[each.key].arn
   }
-  depends_on = [aws_lb_listener_rule.maintenance, aws_lb_listener_rule.api, aws_lb_listener_rule.pay_get, aws_lb_listener_rule.pay_post, aws_lb_listener_rule.cloudfront_maintenance, aws_lb_listener_rule.cloudfront_api, aws_lb_listener_rule.cloudfront_pay_get, aws_lb_listener_rule.cloudfront_pay_post, aws_cloudfront_vpc_origin.edge]
+  depends_on = [aws_lb_listener_rule.maintenance, aws_lb_listener_rule.api, aws_lb_listener_rule.pay_get, aws_lb_listener_rule.pay_post, aws_lb_listener_rule.cloudfront_maintenance, aws_lb_listener_rule.cloudfront_api, aws_lb_listener_rule.cloudfront_pay_get, aws_lb_listener_rule.cloudfront_pay_post, aws_cloudfront_vpc_origin.edge, aws_apigatewayv2_vpc_link.edge, aws_apigatewayv2_stage.edge]
   lifecycle { ignore_changes = [desired_count] }
 }

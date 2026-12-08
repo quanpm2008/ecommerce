@@ -276,5 +276,34 @@ class LifecycleTests(unittest.TestCase):
                 lifecycle.validate_outputs(broken)
 
 
+
+    def test_api_gateway_outputs_and_path_wide_gate_reject_forgery(self):
+        from scripts.aws.tests.test_deploy import outputs as deploy_outputs
+        o=deploy_outputs()
+        o.update({"access_mode":"api_gateway","domain_name":None})
+        o["edge"]={
+            "api_gateway_id":"ybgsjo6u0k","api_gateway_endpoint":"https://ybgsjo6u0k.execute-api.ap-southeast-1.amazonaws.com",
+            "api_gateway_vpc_link_id":"vpclink-1","api_gateway_integration_id":"integration-1",
+            "api_gateway_stage_name":"$default","api_gateway_vpc_link_security_group_id":"sg-vpc-link",
+            "api_origin":"https://ybgsjo6u0k.execute-api.ap-southeast-1.amazonaws.com",
+            "pay_origin":"https://ybgsjo6u0k.execute-api.ap-southeast-1.amazonaws.com",
+            "alb_arn":"arn:alb","alb_scheme":"internal","listener_arn":"arn:http80","listener_port":80,
+            "maintenance_rule_arn":"arn:rule","maintenance_priority":1,"gateway_target_group_arn":"arn:gateway",
+            "simulator_target_group_arn":"arn:simulator","alb_security_group_id":"sg-alb","vpc_id":"vpc-1",
+            "trusted_cidrs":["10.42.0.0/16"],"ssm_target_instance_id":o["hosts"]["d"]["instance_id"],
+            "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"}}
+        lifecycle.validate_outputs(o)
+        for key,value in (("api_gateway_endpoint","https://internal.example"),
+                          ("api_gateway_endpoint","https://other123.execute-api.ap-southeast-1.amazonaws.com"),
+                          ("api_origin","http://ybgsjo6u0k.execute-api.ap-southeast-1.amazonaws.com"),
+                          ("alb_scheme","internet-facing"),("api_gateway_stage_name","stage")):
+            bad={**o,"edge":{**o["edge"],key:value}}
+            with self.subTest(key=key),self.assertRaises(operations.OperationError):
+                lifecycle.validate_outputs(bad)
+        r={"RuleArn":"arn:rule","ListenerArn":"arn:http80","Priority":"1",
+           "Conditions":[{"Field":"path-pattern","Values":["/api/*"]}],
+           "Actions":[{"Type":"fixed-response","FixedResponseConfig":{"StatusCode":"503"}}]}
+        with self.assertRaisesRegex(operations.OperationError,"path condition"):
+            lifecycle.verify_maintenance_rule(r,o)
 if __name__ == "__main__":
     unittest.main()

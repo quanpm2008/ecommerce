@@ -53,6 +53,15 @@ resource "aws_security_group" "alb" {
   description = "The only Internet-facing entry point"
   vpc_id      = aws_vpc.main.id
 }
+resource "aws_vpc_security_group_ingress_rule" "api_gateway_alb" {
+  count                        = var.access_mode == "api_gateway" ? 1 : 0
+  security_group_id            = aws_security_group.alb.id
+  referenced_security_group_id = aws_security_group.api_gateway_vpc_link[0].id
+  ip_protocol                  = "tcp"
+  from_port                    = 80
+  to_port                      = 80
+}
+
 resource "aws_vpc_security_group_ingress_rule" "public_edge" {
   for_each          = var.access_mode == "public" ? toset(["80", "443"]) : toset([])
   security_group_id = aws_security_group.alb.id

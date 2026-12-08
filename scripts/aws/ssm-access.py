@@ -156,7 +156,7 @@ def main():
         require(shutil.which("openssl") is not None, "openssl is required for local HTTPS")
         outputs = load_outputs(args.outputs)
         validate_outputs(outputs)
-        require(outputs.get("access_mode") in ("ssm","cloudfront"), "ssm-access requires access_mode=ssm or cloudfront; public mode is not accepted")
+        require(outputs.get("access_mode") in ("ssm","cloudfront","api_gateway"), "ssm-access requires access_mode=ssm, cloudfront, or api_gateway; public mode is not accepted")
         aws = Aws(args.profile, outputs["aws_account_id"], outputs["region"])
         aws.verify_identity()
         verify_maintenance(aws, outputs, True)
@@ -192,7 +192,10 @@ def main():
                 stack.callback(_stop_server, server, thread)
             if outputs["access_mode"]=="cloudfront":
                 print(f"CloudFront public API {edge['api_origin']} ; public payment {edge['pay_origin']} ; private simulator proof https://localhost:8444 ; CA {cert}",flush=True)
-                print("No Gateway tunnel is opened: CloudFront viewer-IP trust must be tested through the public CloudFront API. Closing access does NOT stop AWS resources.",flush=True)
+                print("No Gateway tunnel is opened: CloudFront viewer-IP trust must be tested through the public API. Closing access does NOT stop AWS resources.",flush=True)
+            elif outputs["access_mode"]=="api_gateway":
+                print(f"API Gateway public API {edge['api_origin']} ; public payment {edge['pay_origin']} ; private simulator proof https://localhost:8444 ; CA {cert}",flush=True)
+                print("No Gateway tunnel is opened: API Gateway client-IP trust must be tested through the public API. Closing access does NOT stop AWS resources.",flush=True)
             else:
                 print(f"Private HTTPS ready: API https://localhost:8443 ; payment https://localhost:8444 ; CA {cert}", flush=True)
                 print("Trust only this local certificate explicitly (curl --cacert); no frontend is deployed. Closing access does NOT stop ECS/EC2/RDS.", flush=True)

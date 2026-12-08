@@ -18,6 +18,10 @@ mock_provider "aws" {
   }
   mock_resource "aws_lb_listener" { defaults = { arn = "arn:aws:elasticloadbalancing:ap-southeast-1:123456789012:listener/app/edge/1234567890123456/1234567890123456" } }
   mock_resource "aws_lb_target_group" { defaults = { arn = "arn:aws:elasticloadbalancing:ap-southeast-1:123456789012:targetgroup/mock/1234567890123456", arn_suffix = "targetgroup/mock/1234567890123456" } }
+  mock_resource "aws_subnet" { defaults = { id = "subnet-0123456789abcdef0" } }
+  mock_resource "aws_apigatewayv2_api" { defaults = { id = "api123abc", api_endpoint = "https://api123abc.execute-api.ap-southeast-1.amazonaws.com" } }
+  mock_resource "aws_apigatewayv2_vpc_link" { defaults = { id = "vpc-link-123abc" } }
+  mock_resource "aws_apigatewayv2_integration" { defaults = { id = "integration-123abc" } }
   mock_resource "aws_acm_certificate" {
     defaults = {
       arn = "arn:aws:acm:ap-southeast-1:123456789012:certificate/12345678-1234-1234-1234-123456789012"
@@ -328,4 +332,61 @@ run "reject_cloudfront_custom_domain_inputs" {
     frontend_origin = "http://localhost:5173"
   }
   expect_failures = [var.domain_name, var.frontend_origin]
+}
+run "api_gateway_private_edge_contract" {
+  command = plan
+  variables {
+    access_mode             = "api_gateway"
+    domain_name             = null
+    frontend_origin         = null
+    enable_applications     = true
+    retain_legacy_app_hosts = false
+    retain_legacy_simulator_volume = false
+  }
+  assert {
+    condition = length(aws_apigatewayv2_api.edge) == 1 && length(aws_apigatewayv2_vpc_link.edge) == 1 && length(aws_apigatewayv2_integration.edge) == 1 && length(aws_apigatewayv2_stage.edge) == 1 && length(aws_apigatewayv2_route.edge) == 3 && length(aws_cloudfront_distribution.edge) == 0 && length(aws_cloudfront_vpc_origin.edge) == 0
+    error_message = "API Gateway mode creates one HTTP API/VPC link/integration/default stage and exactly three routes, never CloudFront."
+  }
+  assert {
+    condition = aws_apigatewayv2_api.edge[0].protocol_type == "HTTP" && aws_apigatewayv2_integration.edge[0].integration_type == "HTTP_PROXY" && aws_apigatewayv2_integration.edge[0].integration_method == "ANY" && aws_apigatewayv2_integration.edge[0].connection_type == "VPC_LINK" && aws_apigatewayv2_integration.edge[0].integration_uri == aws_lb_listener.http[0].arn && aws_apigatewayv2_integration.edge[0].payload_format_version == "1.0" && aws_apigatewayv2_integration.edge[0].timeout_milliseconds == 30000 && aws_apigatewayv2_integration.edge[0].request_parameters["overwrite:header.X-Ecommerce-Client-Ip"] == "$context.identity.sourceIp" && aws_apigatewayv2_integration.edge[0].request_parameters["overwrite:path"] == "$request.path"
+    error_message = "HTTP_PROXY must reach only the listener by VPC Link, strip stage path, and overwrite the dedicated trusted source-IP header."
+  }
+  assert {
+    condition = toset(keys(local.api_gateway_routes)) == toset(["ANY /api/v1/{proxy+}", "GET /pay/{token}", "POST /pay/{token}/confirm"]) && alltrue([for route in aws_apigatewayv2_route.edge : route.target == "integrations/${aws_apigatewayv2_integration.edge[0].id}"]) && aws_apigatewayv2_stage.edge[0].name == "$default" && aws_apigatewayv2_stage.edge[0].auto_deploy && !contains(keys(local.api_gateway_routes), "ANY /{proxy+}") && !contains(keys(local.api_gateway_routes), "GET /actuator/health")
+    error_message = "Only the API proxy and two exact payment page methods are public; health, simulator control and internal paths remain un-routed."
+  }
+  assert {
+    condition = aws_lb.edge[0].internal && toset(aws_apigatewayv2_vpc_link.edge[0].subnet_ids) == toset([for subnet in aws_subnet.database : subnet.id]) && aws_vpc_security_group_egress_rule.api_gateway_alb[0].referenced_security_group_id == aws_security_group.alb.id && aws_vpc_security_group_egress_rule.api_gateway_alb[0].from_port == 80 && aws_vpc_security_group_ingress_rule.api_gateway_alb[0].referenced_security_group_id == aws_security_group.api_gateway_vpc_link[0].id && aws_vpc_security_group_ingress_rule.api_gateway_alb[0].from_port == 80 && length(aws_vpc_security_group_ingress_rule.public_edge) == 0 && length(aws_vpc_security_group_ingress_rule.cloudfront_edge) == 0
+    error_message = "API Gateway VPC Link uses private subnets and the only ALB ingress is its SG on HTTP80; no public or CloudFront ingress exists."
+  }
+  assert {
+    condition = toset([for key, flow in local.task_ingress : key if flow.source == "alb"]) == toset(["alb_gateway", "alb_payment_page"]) && aws_vpc_security_group_ingress_rule.task["alb_gateway"].referenced_security_group_id == aws_security_group.alb.id && aws_vpc_security_group_ingress_rule.task["alb_payment_page"].referenced_security_group_id == aws_security_group.alb.id && aws_vpc_security_group_egress_rule.task["alb_gateway"].from_port == 8081 && aws_vpc_security_group_egress_rule.task["alb_payment_page"].from_port == 8089 && local.task_ingress["remote_simulator"].source == "host_d" && local.task_ingress["remote_simulator"].port == 8089 && aws_vpc_security_group_egress_rule.task["remote_simulator"].referenced_security_group_id == aws_security_group.task["payment-service"].id
+    error_message = "Only ALB may reach Gateway8081 and simulator8089; Kafka operator host retains simulator8089 access."
+  }
+  assert {
+    condition = output.edge.api_gateway_id == aws_apigatewayv2_api.edge[0].id && output.edge.api_gateway_endpoint == aws_apigatewayv2_api.edge[0].api_endpoint && can(regex("^https://[a-z0-9]+\\.execute-api\\.ap-southeast-1\\.amazonaws\\.com$", output.edge.api_gateway_endpoint)) && output.edge.api_gateway_vpc_link_id == aws_apigatewayv2_vpc_link.edge[0].id && output.edge.api_gateway_integration_id == aws_apigatewayv2_integration.edge[0].id && output.edge.api_gateway_stage_name == "$default" && output.edge.api_gateway_vpc_link_security_group_id == aws_security_group.api_gateway_vpc_link[0].id && output.edge.api_origin == output.edge.api_gateway_endpoint && output.edge.pay_origin == output.edge.api_gateway_endpoint && output.edge.alb_scheme == "internal" && output.edge.listener_port == 80 && output.edge.certificate_arn == null && toset(output.edge.trusted_cidrs) == toset([for subnet in aws_subnet.database : subnet.cidr_block])
+    error_message = "API mode outputs must report endpoint, private ALB and VPC Link identities, no certificate, and private trusted CIDRs."
+  }
+  assert {
+    condition = length(aws_route53_zone.main) == 0 && length(aws_acm_certificate.edge) == 0 && aws_ecs_service.application["gateway-service"].task_definition == aws_ecs_task_definition.application["gateway-service"].arn && one(aws_ecs_service.application["gateway-service"].load_balancer).target_group_arn == aws_lb_target_group.gateway[0].arn && one([for link in aws_ecs_service.application["payment-service"].load_balancer : link if link.container_name == "payment-simulator"]).target_group_arn == aws_lb_target_group.simulator[0].arn
+    error_message = "API mode keeps matching ECS target attachments and does not create public DNS or certificates."
+  }
+}
+run "reject_api_gateway_domain_input" {
+  command = plan
+  variables {
+    access_mode = "api_gateway"
+    domain_name = "owned.example"
+    frontend_origin = null
+  }
+  expect_failures = [var.domain_name]
+}
+run "reject_api_gateway_frontend_input" {
+  command = plan
+  variables {
+    access_mode = "api_gateway"
+    domain_name = null
+    frontend_origin = "https://shop.example.test"
+  }
+  expect_failures = [var.frontend_origin]
 }

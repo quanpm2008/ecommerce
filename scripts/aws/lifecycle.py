@@ -53,18 +53,31 @@ def validate_outputs(o):
         groups=edge.get("public_ingress_security_group_ids")
         require(isinstance(groups,list) and len(groups)==3 and all(isinstance(x,str) and x for x in groups),"SSM isolation security-group outputs missing")
         require(bool(edge.get("vpc_id")),"SSM isolation VPC output missing")
-    elif mode=="cloudfront":
-        require(domain is None,"CloudFront access requires domain_name absent or null")
-        name=edge.get("cloudfront_domain_name")
-        require(isinstance(name,str) and re.fullmatch(r"d[a-z0-9]+\.cloudfront\.net",name) is not None,"CloudFront default HTTPS domain output missing or invalid")
-        require(edge.get("api_origin")==f"https://{name}" and edge.get("pay_origin")==edge.get("api_origin"),"CloudFront API/pay origins must be the same exact HTTPS default domain")
-        for key in ("cloudfront_distribution_id","vpc_origin_id","alb_arn","listener_arn","maintenance_rule_arn","gateway_target_group_arn","simulator_target_group_arn","alb_security_group_id"):
-            require(bool(edge.get(key)),f"CloudFront edge output missing: {key}")
-        require(edge.get("maintenance_priority")==1,"CloudFront maintenance rule priority output must be 1")
-        require(edge.get("alb_scheme")=="internal" and edge.get("listener_port")==80,"CloudFront origin must be an internal ALB HTTP:80 listener")
-        require(edge.get("ssm_target_instance_id")==d["instance_id"],"CloudFront operator tunnel target must be Kafka host D")
-        require(edge.get("ssm_remote_hosts")=={"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"},"CloudFront operator tunnel must target only private gateway and payment services")
-    else:
+    elif mode in ("cloudfront", "api_gateway"):
+        require(domain is None,f"{mode} access requires domain_name absent or null")
+        if mode=="cloudfront":
+            name=edge.get("cloudfront_domain_name")
+            require(isinstance(name,str) and re.fullmatch(r"d[a-z0-9]+\.cloudfront\.net",name) is not None,"CloudFront default HTTPS domain output missing or invalid")
+            require(edge.get("api_origin")==f"https://{name}" and edge.get("pay_origin")==edge.get("api_origin"),"CloudFront API/pay origins must be the same exact HTTPS default domain")
+            for key in ("cloudfront_distribution_id","vpc_origin_id"):
+                require(bool(edge.get(key)),f"CloudFront edge output missing: {key}")
+        else:
+            endpoint=edge.get("api_gateway_endpoint")
+            require(isinstance(endpoint,str) and re.fullmatch(r"https://[a-z0-9]+\.execute-api\.ap-southeast-1\.amazonaws\.com",endpoint) is not None,"API Gateway default HTTPS endpoint missing or invalid")
+            require(edge.get("api_origin")==endpoint and edge.get("pay_origin")==endpoint,"API Gateway API/pay origins must equal its exact HTTPS endpoint")
+            for key in ("api_gateway_id","api_gateway_vpc_link_id","api_gateway_integration_id","api_gateway_vpc_link_security_group_id"):
+                require(bool(edge.get(key)),f"API Gateway edge output missing: {key}")
+            require(edge.get("api_gateway_stage_name")=="$default","API Gateway stage must be $default")
+            require(endpoint==f"https://{edge.get('api_gateway_id')}.execute-api.ap-southeast-1.amazonaws.com","API Gateway endpoint must match the API ID")
+            require(edge.get("certificate_arn") is None,"API Gateway default endpoint must not claim a custom certificate")
+            require(bool(edge.get("vpc_id")) and isinstance(edge.get("trusted_cidrs"),list) and bool(edge.get("trusted_cidrs")),"API Gateway private-origin outputs missing VPC/trusted CIDRs")
+        for key in ("alb_arn","listener_arn","maintenance_rule_arn","gateway_target_group_arn","simulator_target_group_arn","alb_security_group_id"):
+            require(bool(edge.get(key)),f"{mode} edge output missing: {key}")
+        require(edge.get("maintenance_priority")==1,f"{mode} maintenance rule priority output must be 1")
+        require(edge.get("alb_scheme")=="internal" and edge.get("listener_port")==80,f"{mode} origin must be an internal ALB HTTP:80 listener")
+        require(edge.get("ssm_target_instance_id")==d["instance_id"],f"{mode} operator tunnel target must be Kafka host D")
+        require(edge.get("ssm_remote_hosts")=={"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"},f"{mode} operator tunnel must target only private gateway and payment services")
+    elif mode=="public":
         require(re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+",domain or "") is not None,"real purchased domain missing")
         require(not any(x in domain for x in ("localhost","example.com","example.net","example.org",".example",".test")),"placeholder domain is forbidden")
         for key in ("maintenance_rule_arn","listener_arn","gateway_target_group_arn","simulator_target_group_arn","api_origin","pay_origin"):
@@ -87,9 +100,9 @@ def verify_maintenance_rule(rule,o):
     require(rule is not None,"maintenance rule missing")
     edge=o["edge"]
     require(rule.get("ListenerArn")==edge["listener_arn"],"maintenance rule listener differs from Terraform")
-    if access_mode(o)=="cloudfront":
+    if access_mode(o) in ("cloudfront","api_gateway"):
         paths={v for c in rule.get("Conditions",[]) if c.get("Field")=="path-pattern" for v in (c.get("Values") or c.get("PathPatternConfig",{}).get("Values",[]))}
-        require(paths=={"/*"} and len(rule.get("Conditions",[]))==1,"CloudFront maintenance rule path condition must match /* without narrowing conditions")
+        require(paths=={"/*"} and len(rule.get("Conditions",[]))==1,"private-origin maintenance rule path condition must match /* without narrowing conditions")
     else:
         hosts={v for c in rule.get("Conditions",[]) if c.get("Field")=="host-header" for v in (c.get("Values") or c.get("HostHeaderConfig",{}).get("Values",[]))}
         require(hosts=={f"api.{o['domain_name']}",f"pay.{o['domain_name']}"},"maintenance rule host conditions do not match exact API/pay domains")
@@ -138,7 +151,7 @@ def put_gate(aws,o):
         verify_maintenance_rule(rule,o)
         return
     edge=o["edge"]
-    if access_mode(o)=="cloudfront":
+    if access_mode(o) in ("cloudfront","api_gateway"):
         conditions=[{"Field":"path-pattern","PathPatternConfig":{"Values":["/*"]}}]
     else:
         conditions=[{"Field":"host-header","HostHeaderConfig":{"Values":[f"api.{o['domain_name']}",f"pay.{o['domain_name']}"]}}]
@@ -309,6 +322,12 @@ def require_deployment_ready(aws, o):
             "access_mode":"cloudfront",
             "public_origins":{"api":o["edge"]["api_origin"],"pay":o["edge"]["pay_origin"]},
             "cloudfront":{key:o["edge"][key] for key in ("cloudfront_distribution_id","cloudfront_domain_name","vpc_origin_id")},
+        })
+    elif access_mode(o)=="api_gateway":
+        expected.update({
+            "access_mode":"api_gateway",
+            "public_origins":{"api":o["edge"]["api_origin"],"pay":o["edge"]["pay_origin"]},
+            "api_gateway":{key:o["edge"][key] for key in ("api_gateway_id","api_gateway_endpoint","api_gateway_vpc_link_id","api_gateway_integration_id","api_gateway_stage_name")},
         })
     require(all(proof.get(key) == value for key, value in expected.items()),
             "successful deployment proof does not match this release; run deploy before start")

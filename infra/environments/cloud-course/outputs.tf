@@ -25,24 +25,30 @@ output "rds" {
 output "edge" {
   value = {
     mode = var.access_mode
-    alb_arn = var.access_mode == "public" || var.access_mode == "cloudfront" ? aws_lb.edge[0].arn : null
-    listener_arn = var.access_mode == "cloudfront" ? aws_lb_listener.http[0].arn : var.access_mode == "public" ? aws_lb_listener.https[0].arn : null
-    maintenance_rule_arn = var.access_mode == "public" ? aws_lb_listener_rule.maintenance[0].arn : var.access_mode == "cloudfront" ? aws_lb_listener_rule.cloudfront_maintenance[0].arn : null
+    alb_arn = contains(["public", "cloudfront", "api_gateway"], var.access_mode) ? aws_lb.edge[0].arn : null
+    listener_arn = var.access_mode == "public" ? aws_lb_listener.https[0].arn : contains(["cloudfront", "api_gateway"], var.access_mode) ? aws_lb_listener.http[0].arn : null
+    maintenance_rule_arn = var.access_mode == "public" ? aws_lb_listener_rule.maintenance[0].arn : contains(["cloudfront", "api_gateway"], var.access_mode) ? aws_lb_listener_rule.cloudfront_maintenance[0].arn : null
     maintenance_priority = 1
-    gateway_target_group_arn = var.access_mode == "public" || var.access_mode == "cloudfront" ? aws_lb_target_group.gateway[0].arn : null
-    simulator_target_group_arn = var.access_mode == "public" || var.access_mode == "cloudfront" ? aws_lb_target_group.simulator[0].arn : null
+    gateway_target_group_arn = contains(["public", "cloudfront", "api_gateway"], var.access_mode) ? aws_lb_target_group.gateway[0].arn : null
+    simulator_target_group_arn = contains(["public", "cloudfront", "api_gateway"], var.access_mode) ? aws_lb_target_group.simulator[0].arn : null
     api_origin = local.api_origin
     pay_origin = local.pay_origin
-    trusted_cidrs = var.access_mode == "public" ? [for subnet in aws_subnet.public : subnet.cidr_block] : var.access_mode == "cloudfront" ? [for subnet in aws_subnet.database : subnet.cidr_block] : []
+    trusted_cidrs = var.access_mode == "public" ? [for subnet in aws_subnet.public : subnet.cidr_block] : contains(["cloudfront", "api_gateway"], var.access_mode) ? [for subnet in aws_subnet.database : subnet.cidr_block] : []
     certificate_arn = var.access_mode == "public" ? aws_acm_certificate.edge[0].arn : null
     cloudfront_distribution_id = var.access_mode == "cloudfront" ? aws_cloudfront_distribution.edge[0].id : null
     cloudfront_domain_name = var.access_mode == "cloudfront" ? aws_cloudfront_distribution.edge[0].domain_name : null
     vpc_origin_id = var.access_mode == "cloudfront" ? aws_cloudfront_vpc_origin.edge[0].id : null
-    alb_security_group_id = var.access_mode == "cloudfront" ? aws_security_group.alb.id : null
-    alb_scheme = var.access_mode == "cloudfront" ? "internal" : var.access_mode == "public" ? "internet-facing" : null
-    listener_port = var.access_mode == "cloudfront" ? 80 : var.access_mode == "public" ? 443 : null
+    api_gateway_id = var.access_mode == "api_gateway" ? aws_apigatewayv2_api.edge[0].id : null
+    api_gateway_endpoint = var.access_mode == "api_gateway" ? aws_apigatewayv2_api.edge[0].api_endpoint : null
+    api_gateway_vpc_link_id = var.access_mode == "api_gateway" ? aws_apigatewayv2_vpc_link.edge[0].id : null
+    api_gateway_integration_id = var.access_mode == "api_gateway" ? aws_apigatewayv2_integration.edge[0].id : null
+    api_gateway_stage_name = var.access_mode == "api_gateway" ? aws_apigatewayv2_stage.edge[0].name : null
+    api_gateway_vpc_link_security_group_id = var.access_mode == "api_gateway" ? aws_security_group.api_gateway_vpc_link[0].id : null
+    alb_security_group_id = contains(["cloudfront", "api_gateway"], var.access_mode) ? aws_security_group.alb.id : null
+    alb_scheme = contains(["cloudfront", "api_gateway"], var.access_mode) ? "internal" : var.access_mode == "public" ? "internet-facing" : null
+    listener_port = contains(["cloudfront", "api_gateway"], var.access_mode) ? 80 : var.access_mode == "public" ? 443 : null
     vpc_id = aws_vpc.main.id
-    public_ingress_security_group_ids = var.access_mode == "cloudfront" ? [] : [aws_security_group.task["gateway-service"].id, aws_security_group.task["payment-service"].id, aws_security_group.host["d"].id]
+    public_ingress_security_group_ids = contains(["cloudfront", "api_gateway"], var.access_mode) ? [] : [aws_security_group.task["gateway-service"].id, aws_security_group.task["payment-service"].id, aws_security_group.host["d"].id]
     ssm_target_instance_id = aws_instance.host["d"].id
     ssm_remote_hosts = { gateway = "gateway-service.ecommerce.internal", simulator = "payment-service.ecommerce.internal" }
   }

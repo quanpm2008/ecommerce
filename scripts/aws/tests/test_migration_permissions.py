@@ -182,6 +182,29 @@ class DeploymentRecoveryTests(unittest.TestCase):
         with self.assertRaisesRegex(operations.OperationError, "does not match"):
             lifecycle.require_deployment_ready(aws, fixture)
 
+    def test_api_gateway_restart_binds_immutable_api_edge_proof(self):
+        fixture=outputs()
+        fixture["access_mode"]="api_gateway"
+        fixture["domain_name"]=None
+        endpoint="https://ybgsjo6u0k.execute-api.ap-southeast-1.amazonaws.com"
+        fixture["edge"].update({
+            "api_gateway_id":"ybgsjo6u0k","api_gateway_endpoint":endpoint,"api_gateway_vpc_link_id":"vpclink-1",
+            "api_gateway_integration_id":"integration-1","api_gateway_stage_name":"$default",
+            "api_origin":endpoint,"pay_origin":endpoint})
+        aws=DeploymentProofAws(fixture)
+        with self.assertRaisesRegex(operations.OperationError,"does not match"):
+            lifecycle.require_deployment_ready(aws,fixture)
+        binding={
+            "access_mode":"api_gateway","public_origins":{"api":endpoint,"pay":endpoint},
+            "api_gateway":{key:fixture["edge"][key] for key in (
+                "api_gateway_id","api_gateway_endpoint","api_gateway_vpc_link_id",
+                "api_gateway_integration_id","api_gateway_stage_name")}}
+        aws.document.update(copy.deepcopy(binding))
+        lifecycle.require_deployment_ready(aws,fixture)
+        aws.document["api_gateway"]["api_gateway_integration_id"]="integration-old"
+        with self.assertRaisesRegex(operations.OperationError,"does not match"):
+            lifecycle.require_deployment_ready(aws,fixture)
+
     def test_status_cli_reports_services_without_mutation(self):
         fixture = outputs()
         fixture["edge"].update({"listener_arn": "arn:listener", "gateway_target_group_arn": "arn:gateway",

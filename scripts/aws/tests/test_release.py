@@ -171,6 +171,40 @@ else: raise SystemExit(4)
                 self.assertIn("CloudFront access requires", result.stderr)
                 self.assertFalse(self.log.exists())
 
+
+    def test_api_gateway_release_preflight_accepts_exact_contract_and_rejects_forged_origin(self):
+        doc=json.loads(self.outputs.read_text())
+        doc["access_mode"]={"value":"api_gateway"}
+        doc["domain_name"]={"value":None}
+        endpoint="https://ybgsjo6u0k.execute-api.ap-southeast-1.amazonaws.com"
+        doc["hosts"]={"value":{"d":{"instance_id":"i-target"}}}
+        edge={
+            "api_gateway_id":"ybgsjo6u0k","api_gateway_endpoint":endpoint,"api_gateway_vpc_link_id":"vpclink-1",
+            "api_gateway_integration_id":"integration-1","api_gateway_stage_name":"$default",
+            "api_gateway_vpc_link_security_group_id":"sg-vpc-link","api_origin":endpoint,"pay_origin":endpoint,
+            "alb_arn":"arn:alb","alb_scheme":"internal","listener_arn":"arn:http80","listener_port":80,
+            "maintenance_rule_arn":"arn:rule","maintenance_priority":1,"gateway_target_group_arn":"arn:gateway",
+            "simulator_target_group_arn":"arn:simulator","alb_security_group_id":"sg-alb","vpc_id":"vpc-1",
+            "ssm_target_instance_id":"i-target",
+            "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"},
+            "trusted_cidrs":["10.42.0.0/16"]}
+        doc["edge"]={"value":edge}
+        path=self.path/"api-gateway.json"
+        path.write_text(json.dumps(doc))
+        result=self.run_release(output=path)
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.log.unlink()
+        for key,value in (("api_gateway_endpoint","https://internal.example"),
+                          ("api_gateway_endpoint","https://other123.execute-api.ap-southeast-1.amazonaws.com"),
+                          ("api_origin","https://other.execute-api.ap-southeast-1.amazonaws.com"),
+                          ("alb_scheme","internet-facing")):
+            with self.subTest(key=key):
+                bad={**doc,"edge":{"value":{**edge,key:value}}}
+                path.write_text(json.dumps(bad))
+                result=self.run_release(output=path)
+                self.assertNotEqual(result.returncode,0)
+                self.assertIn("API Gateway access requires",result.stderr)
+                self.assertFalse(self.log.exists())
     def test_enabled_infra_can_republish_without_changing_ecs(self):
         doc = json.loads(self.outputs.read_text())
         doc["enable_applications"]["value"] = True

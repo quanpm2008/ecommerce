@@ -157,18 +157,18 @@ class AlbProxyFilterTests {
 	@Test
 	void disabledModeLeavesDirectTrafficUnchanged() {
 		var exchange = exchange("127.0.0.1", "/api/v1/identity/sellers", "forged");
-		var disabled = new AlbProxyFilter(new AlbProxyProperties(false, null, null, false), errors, "");
+		var disabled = new AlbProxyFilter(new AlbProxyProperties(false, null, null, false, false), errors, "");
 		assertThat(apply(disabled, exchange)).isSameAs(exchange.getRequest());
 	}
 
 	@Test
 	void enabledModeRequiresExplicitNoneStrategyAndTrustedSubnets() {
-		var properties = new AlbProxyProperties(true, List.of("10.42.1.0/24"), ORIGIN, false);
+		var properties = new AlbProxyProperties(true, List.of("10.42.1.0/24"), ORIGIN, false, false);
 		for (String strategy : List.of("", "framework", "native")) {
 			assertThatThrownBy(() -> new AlbProxyFilter(properties, errors, strategy))
 					.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("forward-headers-strategy=none");
 		}
-		assertThatThrownBy(() -> new AlbProxyFilter(new AlbProxyProperties(true, List.of(), ORIGIN, false), errors, "none"))
+		assertThatThrownBy(() -> new AlbProxyFilter(new AlbProxyProperties(true, List.of(), ORIGIN, false, false), errors, "none"))
 				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("trusted-cidrs");
 	}
 
@@ -177,7 +177,7 @@ class AlbProxyFilterTests {
 			"https://api.example.test?token=x", "https://api.example.test#fragment", "https://api.example.test:8443" })
 	void invalidPublicOriginCannotStartAlbMode(String origin) {
 		assertThatThrownBy(() -> new AlbProxyFilter(
-				new AlbProxyProperties(true, List.of("10.42.1.0/24"), URI.create(origin), false), errors, "none"))
+				new AlbProxyProperties(true, List.of("10.42.1.0/24"), URI.create(origin), false, false), errors, "none"))
 				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("public-origin");
 	}
 
@@ -203,7 +203,7 @@ class AlbProxyFilterTests {
 
 	@Test
 	void cloudfrontViewerHopIgnoresForgedPrefixesAndTheCloudfrontConnectionIp() {
-		var filter = new AlbProxyFilter(new AlbProxyProperties(true, List.of("10.42.11.0/24"), ORIGIN, true), errors, "none");
+		var filter = new AlbProxyFilter(new AlbProxyProperties(true, List.of("10.42.11.0/24"), ORIGIN, true, false), errors, "none");
 		var request = apply(filter, exchange("10.42.11.10", "/api/v1/products", "forged, 198.51.100.7, 10.42.11.200"));
 		assertThat(request.getRemoteAddress().getAddress().getHostAddress()).isEqualTo("198.51.100.7");
 		var untrusted = exchange("192.0.2.1", "/api/v1/products", "198.51.100.7, 10.42.11.200");
@@ -213,7 +213,7 @@ class AlbProxyFilterTests {
 
 	@Test
 	void cloudfrontViewerHopAcceptsIpv6AndRepeatedHeaderLines() {
-		var filter = new AlbProxyFilter(new AlbProxyProperties(true, List.of("10.42.11.0/24"), ORIGIN, true), errors, "none");
+		var filter = new AlbProxyFilter(new AlbProxyProperties(true, List.of("10.42.11.0/24"), ORIGIN, true, false), errors, "none");
 		var exchange = MockServerWebExchange.from(MockServerHttpRequest.get("http://private.example/api/v1/products")
 				.remoteAddress(new InetSocketAddress("10.42.11.10", 1234))
 				.header("X-Forwarded-For", "forged, 2001:db8::42", "10.42.11.200").build());
@@ -224,7 +224,7 @@ class AlbProxyFilterTests {
 	@ParameterizedTest
 	@ValueSource(strings = { "198.51.100.7", "198.51.100.7, forged", "forged, 10.42.11.200", ", 10.42.11.200" })
 	void cloudfrontModeRejectsMissingOrMalformedTrustedHops(String xff) {
-		var filter = new AlbProxyFilter(new AlbProxyProperties(true, List.of("10.42.11.0/24"), ORIGIN, true), errors, "none");
+		var filter = new AlbProxyFilter(new AlbProxyProperties(true, List.of("10.42.11.0/24"), ORIGIN, true, false), errors, "none");
 		var exchange = exchange("10.42.11.10", "/api/v1/products", xff);
 		assertThat(apply(filter, exchange)).isNull();
 		assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
@@ -232,15 +232,62 @@ class AlbProxyFilterTests {
 
 	@Test
 	void cloudfrontModeRequiresAlbTrustAndBindsExplicitly() {
-		assertThatThrownBy(() -> new AlbProxyFilter(new AlbProxyProperties(false, null, null, true), errors, "none"))
+		assertThatThrownBy(() -> new AlbProxyFilter(new AlbProxyProperties(false, null, null, true, false), errors, "none"))
 				.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("requires gateway.alb.enabled");
 		binding(Map.of("GATEWAY_ALB_ENABLED", "true", "GATEWAY_ALB_CLOUDFRONT_ENABLED", "true",
 				"GATEWAY_ALB_TRUSTED_CIDRS", "10.42.11.0/24", "GATEWAY_ALB_PUBLIC_ORIGIN", ORIGIN.toString()))
 				.run(context -> assertThat(context.getBean(AlbProxyProperties.class).cloudfrontEnabled()).isTrue());
 	}
 
+	@ParameterizedTest
+	@ValueSource(strings = { "198.51.100.7", "2001:db8::42" })
+	void apiGatewayUsesOnlyOverwrittenSourceIpAndStripsItsTransportHeader(String client) {
+		var filter = new AlbProxyFilter(new AlbProxyProperties(true, List.of("10.42.11.0/24"), ORIGIN, false, true), errors, "none");
+		var request = MockServerHttpRequest.get("http://private.example/api/v1/products")
+				.remoteAddress(new InetSocketAddress("10.42.11.10", 1234))
+				.header("X-Ecommerce-Client-Ip", client).header("X-Forwarded-For", "forged, 203.0.113.99").build();
+		var forwarded = apply(filter, MockServerWebExchange.from(request));
+		assertThat(forwarded.getRemoteAddress().getAddress()).isEqualTo(new InetSocketAddress(client, 0).getAddress());
+		assertThat(forwarded.getHeaders().getFirst("X-Ecommerce-Client-Ip")).isNull();
+		assertThat(forwarded.getHeaders().getFirst("X-Forwarded-For")).isNull();
+		assertThat(forwarded.getURI().getScheme()).isEqualTo("https");
+		var untrusted = MockServerWebExchange.from(MockServerHttpRequest.get("http://private.example/api/v1/products")
+				.remoteAddress(new InetSocketAddress("192.0.2.1", 1234))
+				.header("X-Ecommerce-Client-Ip", client).build());
+		assertThat(apply(filter, untrusted)).isNull();
+		assertThat(untrusted.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+	}
+
+	@Test
+	void apiGatewayRejectsMissingRepeatedAndMalformedSourceIpWithoutFallingBackToXff() {
+		var filter = new AlbProxyFilter(new AlbProxyProperties(true, List.of("10.42.11.0/24"), ORIGIN, false, true), errors, "none");
+		for (List<String> values : List.of(List.<String>of(), List.of("forged"), List.of("198.51.100.7, 203.0.113.1"),
+				List.of("198.51.100.7", "203.0.113.1"))) {
+			var builder = MockServerHttpRequest.get("http://private.example/api/v1/products")
+					.remoteAddress(new InetSocketAddress("10.42.11.10", 1234)).header("X-Forwarded-For", "198.51.100.7");
+			if (!values.isEmpty()) {
+				builder.header("X-Ecommerce-Client-Ip", values.toArray(String[]::new));
+			}
+			var exchange = MockServerWebExchange.from(builder.build());
+			assertThat(apply(filter, exchange)).isNull();
+			assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+		}
+	}
+
+	@Test
+	void apiGatewayModeRequiresExclusiveAlbTrustAndExplicitBinding() {
+		for (var properties : List.of(new AlbProxyProperties(false, null, null, false, true),
+				new AlbProxyProperties(true, List.of("10.42.11.0/24"), ORIGIN, true, true))) {
+			assertThatThrownBy(() -> new AlbProxyFilter(properties, errors, "none"))
+					.isInstanceOf(IllegalArgumentException.class).hasMessageContaining("api-gateway-enabled");
+		}
+		binding(Map.of("GATEWAY_ALB_ENABLED", "true", "GATEWAY_ALB_API_GATEWAY_ENABLED", "true",
+				"GATEWAY_ALB_TRUSTED_CIDRS", "10.42.11.0/24", "GATEWAY_ALB_PUBLIC_ORIGIN", ORIGIN.toString()))
+				.run(context -> assertThat(context.getBean(AlbProxyProperties.class).apiGatewayEnabled()).isTrue());
+	}
+
 	private AlbProxyFilter filter(String... cidrs) {
-		return new AlbProxyFilter(new AlbProxyProperties(true, List.of(cidrs), ORIGIN, false), errors, "none");
+		return new AlbProxyFilter(new AlbProxyProperties(true, List.of(cidrs), ORIGIN, false, false), errors, "none");
 	}
 
 	private static ServerHttpRequest apply(AlbProxyFilter filter, MockServerWebExchange exchange) {

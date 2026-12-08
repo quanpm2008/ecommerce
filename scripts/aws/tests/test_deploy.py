@@ -117,6 +117,28 @@ class DeployTests(unittest.TestCase):
         with self.assertRaisesRegex(operations.OperationError,"domain_name absent"):
             deploy.validate_outputs(broken)
 
+    def test_api_gateway_mode_requires_exact_public_endpoint_and_private_origin(self):
+        fixture=outputs()
+        fixture["access_mode"]="api_gateway"
+        fixture["domain_name"]=None
+        endpoint="https://ybgsjo6u0k.execute-api.ap-southeast-1.amazonaws.com"
+        fixture["edge"]={
+            "api_gateway_id":"ybgsjo6u0k","api_gateway_endpoint":endpoint,"api_gateway_vpc_link_id":"vpclink-1",
+            "api_gateway_integration_id":"integration-1","api_gateway_stage_name":"$default",
+            "api_gateway_vpc_link_security_group_id":"sg-vpc-link","api_origin":endpoint,"pay_origin":endpoint,
+            "alb_arn":"arn:alb","alb_scheme":"internal","listener_arn":"arn:http80","listener_port":80,
+            "maintenance_rule_arn":"arn:rule","maintenance_priority":1,"gateway_target_group_arn":"arn:gateway",
+            "simulator_target_group_arn":"arn:simulator","alb_security_group_id":"sg-alb","vpc_id":"vpc-1",
+            "trusted_cidrs":["10.42.0.0/16"],"ssm_target_instance_id":fixture["hosts"]["d"]["instance_id"],
+            "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"}}
+        deploy.validate_outputs(fixture)
+        for key,value in (("api_gateway_endpoint","https://internal.example"),
+                          ("api_gateway_endpoint","https://other123.execute-api.ap-southeast-1.amazonaws.com"),
+                          ("api_origin","https://other.execute-api.ap-southeast-1.amazonaws.com"),
+                          ("alb_scheme","internet-facing"),("listener_port",443)):
+            broken={**fixture,"edge":{**fixture["edge"],key:value}}
+            with self.subTest(key=key),self.assertRaises(operations.OperationError):
+                deploy.validate_outputs(broken)
     def test_oneoff_network_uses_bootstrap_or_service_scoped_security_group(self):
         fixture = outputs()
         self.assertEqual(json.loads(deploy.network_config(fixture))["awsvpcConfiguration"]["securityGroups"], ["sg-000000aa"])
