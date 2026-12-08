@@ -44,7 +44,7 @@ resource "aws_cloudfront_distribution" "edge" {
     compress               = false
   }
   dynamic "custom_error_response" {
-    for_each = toset([400, 403, 404, 405, 414, 500, 502, 503, 504, 505])
+    for_each = toset([400, 403, 404, 405, 414, 500, 501, 502, 503, 504])
     content {
       error_code            = custom_error_response.value
       error_caching_min_ttl = 0

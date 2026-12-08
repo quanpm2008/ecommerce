@@ -413,6 +413,23 @@ for December 22–27. Public opening is not part of this trial.
   checks. The runtime-choice form was cancelled: do not assume authorization
   for a new continuously running120-hour public window. Live acceptance,
   updated all-in forecast, fixed runtime and shutdown plan remain pending.
+- Resume live work only after interactive SSO login and a public runtime choice.
+  Preserve the validated SSM outputs; write CloudFront outputs separately after
+  reviewing the real plan for protected-resource replacement and cost. Publish
+  a new immutable Gateway image before starting CloudFront tasks: the previous
+  image does not implement the additional trusted viewer hop.
+- Deferred live checklist: verify account/quota/pricing, apply the reviewed
+  private-origin edge, publish/apply immutable release digests, establish a new
+  fixed trial deadline, start retained compute, obtain fresh provider-backed
+  acceptance through CloudFront, then save public receipts/URLs/operator
+  commands and the agreed shutdown state. Existing private receipts do not
+  authorize opening the new public maintenance gate.
+- Final API compatibility correction: custom error caching uses supported501,
+  not unsupported505; the native plan checks the exact supported cacheable
+  status set rather than only its length. Explicit zero error TTLs remain:
+  [AWS documents default10-second error caching independently of cache policy](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/custom-error-pages-expiration.html).
+  [The supported custom-error list excludes505](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/creating-custom-error-pages.html);
+  416 is not cached and needs no override.
 
 ## Lịch sử baseline EC2 (đã bị thay thế bởi kế hoạch ECS phía trên)
 
