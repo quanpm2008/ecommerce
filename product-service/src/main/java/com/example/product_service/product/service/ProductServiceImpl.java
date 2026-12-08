@@ -1,5 +1,6 @@
 package com.example.product_service.product.service;
 
+import com.example.product_service.ai.service.ProductChangedEvent;
 import com.example.product_service.category.entity.Category;
 import com.example.product_service.category.enums.CategoryStatus;
 import com.example.product_service.category.exception.CategoryNotAvailableException;
@@ -30,6 +31,7 @@ import com.example.product_service.review.dto.ReviewSummaryDto;
 import com.example.product_service.review.service.ReviewService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -62,6 +64,8 @@ public class ProductServiceImpl implements ProductService {
     private final AdminAuditTrail auditTrail;
     private final S3MediaStorage s3MediaStorage;
     private final com.fasterxml.jackson.databind.ObjectMapper objectMapper;
+    private final PublicProductSupport publicProductSupport;
+    private final ApplicationEventPublisher eventPublisher;
 
     @Override
     @Transactional(readOnly = true)
@@ -75,48 +79,17 @@ public class ProductServiceImpl implements ProductService {
             throw new IllegalArgumentException("size tối đa là 100");
         }
 
-        List<UUID> allowedSellers;
-        if (sellerId != null) {
-            if (!identityClientAdapter.isSellerSellable(sellerId)) {
-                return ApiPageResponse.of(
-                        Collections.emptyList(),
-                        PageMetaResponse.builder()
-                                .page(pageable.getPageNumber() + 1)
-                                .size(pageable.getPageSize())
-                                .totalItems(0L)
-                                .totalPages(0)
-                                .build()
-                );
-            }
-            allowedSellers = List.of(sellerId);
-        } else {
-            List<UUID> candidateSellers = productRepository.findDistinctSellerIdsByStatus(ProductStatus.SELLING);
-            if (candidateSellers.isEmpty()) {
-                return ApiPageResponse.of(
-                        Collections.emptyList(),
-                        PageMetaResponse.builder()
-                                .page(pageable.getPageNumber() + 1)
-                                .size(pageable.getPageSize())
-                                .totalItems(0L)
-                                .totalPages(0)
-                                .build()
-                );
-            }
-            Map<UUID, Boolean> sellableMap = identityClientAdapter.getSellableMap(candidateSellers);
-            allowedSellers = candidateSellers.stream()
-                    .filter(id -> Boolean.TRUE.equals(sellableMap.get(id)))
-                    .toList();
-            if (allowedSellers.isEmpty()) {
-                return ApiPageResponse.of(
-                        Collections.emptyList(),
-                        PageMetaResponse.builder()
-                                .page(pageable.getPageNumber() + 1)
-                                .size(pageable.getPageSize())
-                                .totalItems(0L)
-                                .totalPages(0)
-                                .build()
-                );
-            }
+        List<UUID> allowedSellers = publicProductSupport.resolveAllowedSellers(sellerId);
+        if (allowedSellers.isEmpty()) {
+            return ApiPageResponse.of(
+                    Collections.emptyList(),
+                    PageMetaResponse.builder()
+                            .page(pageable.getPageNumber() + 1)
+                            .size(pageable.getPageSize())
+                            .totalItems(0L)
+                            .totalPages(0)
+                            .build()
+            );
         }
 
         Specification<Product> spec = ProductSpecification.filterPublic(q, categoryId, sellerId, minPriceVnd, maxPriceVnd, allowedSellers);
@@ -126,12 +99,7 @@ public class ProductServiceImpl implements ProductService {
                 : pageable;
         Page<Product> page = productRepository.findAll(spec, queryPageable);
 
-        Map<UUID, Integer> availabilityMap = orderInventoryClientAdapter.getAvailabilityMap(
-                page.getContent().stream().map(Product::getProductId).toList());
-
-        List<ProductCardResponse> cards = page.getContent().stream()
-                .map(p -> toProductCardResponse(p, availabilityMap.getOrDefault(p.getProductId(), 0)))
-                .toList();
+        List<ProductCardResponse> cards = publicProductSupport.toProductCardResponses(page.getContent());
         if (ratingSort != null) {
             var comparator = java.util.Comparator.comparing(
                     ProductCardResponse::getRatingAverage,
@@ -149,12 +117,7 @@ public class ProductServiceImpl implements ProductService {
     @Transactional(readOnly = true)
     public ProductDetailResponse getProductDetail(UUID productId) {
 
-        Product p = productRepository.findById(productId)
-                .orElseThrow(() -> new ProductNotFoundException("Không tìm thấy sản phẩm với mã: " + productId));
-
-        if (p.getStatus() != ProductStatus.SELLING || !identityClientAdapter.isSellerSellable(p.getSellerId())) {
-            throw new ProductNotFoundException("Sản phẩm không còn bán hoặc không tồn tại: " + productId);
-        }
+        Product p = publicProductSupport.requireSellablePublicProduct(productId);
 
         Category category = categoryRepository.findById(p.getCategoryId())
                 .orElse(Category.builder().categoryId(p.getCategoryId()).categoryName("Danh mục").build());
@@ -189,8 +152,7 @@ public class ProductServiceImpl implements ProductService {
     @Transactional(readOnly = true)
     public List<ProductCardResponse> getRelatedProducts(UUID productId, Integer limit) {
 
-        Product p = productRepository.findById(productId)
-                .orElseThrow(() -> new ProductNotFoundException("Không tìm thấy sản phẩm với mã: " + productId));
+        Product p = publicProductSupport.requireSellablePublicProduct(productId);
 
         int fetchLimit = (limit != null && limit > 0) ? Math.min(limit, 20) : 8;
 
@@ -206,12 +168,7 @@ public class ProductServiceImpl implements ProductService {
                 .filter(r -> Boolean.TRUE.equals(sellableMap.get(r.getSellerId())))
                 .toList();
 
-        Map<UUID, Integer> availabilityMap = orderInventoryClientAdapter.getAvailabilityMap(
-                sellableRelated.stream().map(Product::getProductId).toList());
-
-        return sellableRelated.stream()
-                .map(r -> toProductCardResponse(r, availabilityMap.getOrDefault(r.getProductId(), 0)))
-                .toList();
+        return publicProductSupport.toProductCardResponses(sellableRelated);
     }
 
     @Override
@@ -305,6 +262,7 @@ public class ProductServiceImpl implements ProductService {
             return created.getProductId();
         });
         inventoryProvision.deliver(productId);
+        eventPublisher.publishEvent(new ProductChangedEvent(productId));
         return getSellerProductDetail(sellerId, productId);
     }
 
@@ -339,6 +297,9 @@ public class ProductServiceImpl implements ProductService {
         p.setMedia(request.getMedia());
 
         Product updated = productRepository.save(p);
+        if (updated.getStatus() == ProductStatus.SELLING) {
+            eventPublisher.publishEvent(new ProductChangedEvent(productId));
+        }
         InventoryDetailDto inv = orderInventoryClientAdapter.getDetailMap(List.of(productId)).get(productId);
 
         return toSellerProductResponse(updated, category.getCategoryName(), inv);
@@ -369,6 +330,9 @@ public class ProductServiceImpl implements ProductService {
         p.setStatus(request.getStatus());
         Product updated = productRepository.saveAndFlush(p);
         saleEvidence.record(updated.getProductId(), updated.getSellerId(), updated.getStatus());
+        if (updated.getStatus() == ProductStatus.SELLING) {
+            eventPublisher.publishEvent(new ProductChangedEvent(productId));
+        }
 
         String catName = categoryRepository.findById(p.getCategoryId()).map(Category::getCategoryName).orElse("N/A");
         InventoryDetailDto inv = orderInventoryClientAdapter.getDetailMap(List.of(productId)).get(productId);
@@ -539,24 +503,6 @@ public class ProductServiceImpl implements ProductService {
                             .build();
                 })
                 .toList();
-    }
-
-    private ProductCardResponse toProductCardResponse(Product p, int availableQty) {
-
-        ReviewSummaryDto summary = reviewService.getProductReviewSummary(p.getProductId());
-        SellerPublicDto seller = identityClientAdapter.getSellerPublic(p.getSellerId());
-
-        return ProductCardResponse.builder()
-                .productId(p.getProductId())
-                .productName(p.getProductName())
-                .priceVnd(p.getPriceVnd())
-                .coverImageUrl(s3MediaStorage.resolveReadUrl(productValidator.resolveCoverImageUrl(p.getMedia())))
-                .ratingAverage(summary.getRatingAverage())
-                .ratingCount(summary.getRatingCount())
-                .stockStatus(availableQty > 0 ? "IN_STOCK" : "OUT_OF_STOCK")
-                .sellerId(p.getSellerId())
-                .sellerName(seller != null ? seller.getSellerName() : "Gian hàng")
-                .build();
     }
 
     private SellerProductResponse toSellerProductResponse(Product p, String catName, InventoryDetailDto inv) {

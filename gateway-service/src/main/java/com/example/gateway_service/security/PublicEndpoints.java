@@ -35,8 +35,10 @@ final class PublicEndpoints {
 			// Product: browsing
 			get("/api/v1/categories"),
 			get("/api/v1/products"),
+			post("/api/v1/products/ai-search"),
 			get("/api/v1/products/*"),
 			get("/api/v1/products/*/related"),
+			get("/api/v1/products/*/alternatives"),
 			get("/api/v1/products/*/reviews"));
 
 	private PublicEndpoints() {
