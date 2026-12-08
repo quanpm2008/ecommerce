@@ -431,6 +431,30 @@ for December 22–27. Public opening is not part of this trial.
   [The supported custom-error list excludes505](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/creating-custom-error-pages.html);
   416 is not cached and needs no override.
 
+### CloudFront trial retry — authentication account mismatch, 2026-12-08
+
+- Operator asked to run a trial after logging in; use the existing conservative
+  maximum4-hour trial scope, not a new120-hour public run. No billable trial
+  deadline has started because live infrastructure work is still blocked.
+- At04:15Z the ecommerce profile still failed with expired SSO. Its configured
+  account is682872380618 and role AdministratorAccess. A fresh profile-specific
+  device authorization was offered but timed out awaiting interactive approval.
+  That confirmation link/code must not be reused.
+- Read-only identity inspection found the active default profile belongs to
+  account153483431434, not the deployed environment account. Do not switch to it
+  or apply into that account. Operator must complete SSO for ecommerce; verify
+  target account682872380618 before all live operations. No new AWS resources
+  were created and no deployment/image publishing was attempted.
+- Public Singapore ELB price-list snapshot20261125185832 quotes
+  0.0252USD/ALB-hour plus0.008USD/used LCU-hour. Retaining an internal ALB for
+  504hours would add12.7008USD before LCU usage/tax even with compute stopped.
+  [Source](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AWSELB/current/ap-southeast-1/index.json).
+  This is only an incremental price check, not a completed all-in forecast;
+  CloudFront usage and actual retained-account costs still need reconciliation.
+- Live implementation, public acceptance receipts/URLs and agreed shutdown
+  remain deferred behind authentication. Preserve the existing SSM outputs and
+  the deferred live checklist above; do not mark CloudFront deployment complete.
+
 ## Lịch sử baseline EC2 (đã bị thay thế bởi kế hoạch ECS phía trên)
 
 ## Tiến độ triển khai — 2026-11-30
