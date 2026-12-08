@@ -575,6 +575,49 @@ for December 22–27. Public opening is not part of this trial.
   tests passed, including propagation success, backend mismatch and timeout
   in both public and API Gateway modes. The original shutdown deadline is
   unchanged.
+- Live API Gateway acceptance passed through
+  https://ybgsjo6u0k.execute-api.ap-southeast-1.amazonaws.com:
+  products/categories200, unauthenticated cart401, hostile Origin403 without
+  CORS permission, provider-backed terminal payment page200, seven private or
+  wrong-method paths404. A uniquely correlated Gateway log confirmed that
+  forged X-Ecommerce-Client-Ip/X-Forwarded-For were not trusted and the observed
+  client address was global; the address itself was not copied into the receipt.
+- All nine tasks/ten containers were observed healthy at the deployment-ready
+  checkpoint. The fresh private simulator probe created and queried a synthetic
+  1000VND payment, completed it FAILED, then matched its transaction ID on the
+  public page. No real checkout/webhook/refund acceptance or real money is
+  claimed. Redacted public evidence is stored at
+  operations/api-gateway-trial/20261208T044823Z/public-acceptance-summary.json
+  in the project artifacts bucket; credential and capability token remain private.
+- CORS probe scope: the only configured browser origin is the execute-api
+  origin itself (no external SPA). Same-origin GET200 and OPTIONS401 were
+  observed. CorsFilter explicitly bypasses same-origin requests before its
+  preflight branch, so that manual OPTIONS is ordinary authenticated traffic,
+  not a browser cross-origin preflight. Unknown origins are denied403.
+  An external frontend's allowed credentialed preflight is not claimed.
+- After acceptance, simulator-only SSM access was closed. Stopped state was
+  verified at2026-12-08T08:15:24Z and again at08:20:20Z: all9 services
+  desired/running/pending0, cluster0 active tasks, RDS stopped, Kafka EC2 stopped.
+  The exact RDS resource identity and both Kafka EBS volume IDs were retained.
+  Public HTTPS returned the actual ALB503 maintenance response. The original
+  08:48:23Z trial end was not extended; compute stopped before the08:33:23Z
+  shutdown guard, which was then disarmed. A five-day run was not started.
+- Native gate recreation produces a new ALB rule ARN. The verified existing
+  rule was adopted into aws_lb_listener_rule.cloudfront_maintenance[0], then a
+  reviewed refresh-only plan updated state/outputs with no managed AWS writes.
+  The immutable application deployment proof remains valid. Actual API Gateway
+  outputs are in infra/environments/cloud-course/.terraform/operator-apigateway.U369gS/outputs.json;
+  the old operator-ssm.uVTSFO/applications-outputs.json canonical file was backed
+  up and refreshed to API Gateway mode so earlier commands do not use stale
+  SSM-only metadata.
+- Final redacted proof and stopped-state receipt are saved under
+  operations/api-gateway-trial/20261208T044823Z/{trial-final,stopped-state}.json
+  in the project artifacts bucket. Application release remains
+  71cbfb3efda67b7358ac150d2fb3b8f2fb884d31; operator safety fixes are commits
+  88a966dc5b and70d0d6e112, with35 affected operator tests passing after the
+  final code edit. Forecast140USD is not an actual bill or a hard spending cap.
+  ALB/public IPv4/storage/retained images and logs remain billable while compute
+  is stopped; RDS automatically starts after seven stopped days.
 
 ## Lịch sử baseline EC2 (đã bị thay thế bởi kế hoạch ECS phía trên)
 
