@@ -1,9 +1,11 @@
+import io
 import json
 import shlex
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,13 +20,18 @@ class GateAws:
         self.calls.append(args)
         if args[0:2] == ["elbv2", "describe-rules"]:
             return {"Rules": [self.rule] if self.rule else []}
+        if args[0:2] == ["elbv2", "describe-target-health"]:
+            return {"TargetHealthDescriptions": [{"TargetHealth": {"State": "healthy"}}]}
         if args[0:2] == ["elbv2", "create-rule"]:
             conditions = json.loads(args[args.index("--conditions") + 1])
             actions = json.loads(args[args.index("--actions") + 1])
             self.rule = {"RuleArn": "arn:new", "ListenerArn": args[args.index("--listener-arn") + 1], "Priority": args[args.index("--priority") + 1], "Conditions": conditions, "Actions": actions}
             return {"Rules": [self.rule]}
         raise AssertionError(args)
-    def call(self, args, **kwargs): self.calls.append(args); return "{}"
+    def call(self, args, **kwargs):
+        self.calls.append(args)
+        if args[:2] == ["elbv2", "delete-rule"]: self.rule = None
+        return "{}"
 
 
 def outputs():
@@ -233,6 +240,42 @@ class LifecycleTests(unittest.TestCase):
                     self.assertIsNotNone(aws.rule)
                     lifecycle.verify_maintenance_rule(aws.rule, o)
                     self.assertEqual(aws.rule["Actions"][0]["FixedResponseConfig"]["StatusCode"], "503")
+
+    def test_gate_open_waits_only_for_its_exact_alb_maintenance_response(self):
+        for mode in ("public", "api_gateway"):
+            for scenario in ("propagating", "backend_body", "backend_server", "expired"):
+                with self.subTest(mode=mode, scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                    o = outputs()
+                    o["access_mode"] = mode
+                    initial = rule(o)
+                    if mode == "api_gateway":
+                        initial["Conditions"] = [{"Field": "path-pattern", "PathPatternConfig": {"Values": ["/*"]}}]
+                    initial["Actions"][0]["FixedResponseConfig"]["MessageBody"] = "maintenance"
+                    aws = GateAws(initial)
+                    receipt = Path(directory, "acceptance.json")
+                    receipt.write_text(json.dumps({"provider_test_status": "passed", "payment_id": "fixture-id",
+                        "provider_transaction_id": "provider-fixture", "payment_token": "fixture-token",
+                        "api_path": "/api/v1/products"}))
+                    error = urllib.error.HTTPError(o["edge"]["api_origin"], 503, "Service Unavailable",
+                        {"Server": "backend" if scenario == "backend_server" else "awselb/2.0"},
+                        io.BytesIO(b"backend unavailable" if scenario == "backend_body" else b"maintenance"))
+                    api = io.BytesIO(b"{}")
+                    api.status = 200
+                    page = io.BytesIO(b"provider-fixture")
+                    page.status = 200
+                    ticks = [100, 161 if scenario == "expired" else 101]
+                    with patch("urllib.request.urlopen", side_effect=[error, api, page]), \
+                         patch.object(lifecycle.time, "monotonic", side_effect=ticks), \
+                         patch.object(lifecycle.time, "sleep") as sleep:
+                        if scenario == "propagating":
+                            lifecycle.prove_acceptance(aws, o, str(receipt))
+                            self.assertIsNone(aws.rule)
+                        else:
+                            with self.assertRaises(operations.OperationError):
+                                lifecycle.prove_acceptance(aws, o, str(receipt))
+                            lifecycle.verify_maintenance_rule(aws.rule, o)
+                            self.assertEqual(aws.rule["Actions"][0]["FixedResponseConfig"]["StatusCode"], "503")
+                            sleep.assert_not_called()
 
     def test_ssm_maintenance_verifies_isolation_and_rejects_public_ingress(self):
         o=outputs()

@@ -185,9 +185,22 @@ def prove_acceptance(aws,o,path):
         aws.call(["elbv2","delete-rule","--rule-arn",rule["RuleArn"]])
         verify_maintenance(aws,o,False)
         import urllib.request
+        import urllib.error
         api_url=o["edge"]["api_origin"]+api_path
-        with urllib.request.urlopen(api_url,timeout=10) as response:
-            require(200<=response.status<300,"real public API request was not successful")
+        deadline=time.monotonic()+60
+        while True:
+            try:
+                with urllib.request.urlopen(api_url,timeout=10) as response:
+                    require(200<=response.status<300,"real public API request was not successful")
+                break
+            except urllib.error.HTTPError as exc:
+                maintenance_body=rule["Actions"][0]["FixedResponseConfig"].get("MessageBody")
+                if (exc.code!=503 or exc.headers.get("Server")!="awselb/2.0"
+                    or maintenance_body is None or exc.read()!=maintenance_body.encode("utf-8")
+                    or time.monotonic()>=deadline):
+                    raise
+                exc.close()
+                time.sleep(2)
         page_url=o["edge"]["pay_origin"]+"/pay/"+token
         with urllib.request.urlopen(page_url,timeout=10) as response:
             body=response.read().decode("utf-8","replace")

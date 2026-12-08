@@ -567,6 +567,14 @@ for December 22–27. Public opening is not part of this trial.
   public and API Gateway modes;34 affected operator tests passed.
   This is an operator-only fix; published application images remain release
   71cbfb3efda67b7358ac150d2fb3b8f2fb884d31.
+- Live acceptance then observed the ALB data plane still serving its exact
+  maintenance503 after delete-rule and the control-plane read had succeeded
+  (Server awselb/2.0, body maintenance). The operator now waits at most60 seconds
+  only for that rule's exact fixed-response body/server pair. Other backend
+  errors still fail immediately and restore maintenance.35 affected operator
+  tests passed, including propagation success, backend mismatch and timeout
+  in both public and API Gateway modes. The original shutdown deadline is
+  unchanged.
 
 ## Lịch sử baseline EC2 (đã bị thay thế bởi kế hoạch ECS phía trên)
 
