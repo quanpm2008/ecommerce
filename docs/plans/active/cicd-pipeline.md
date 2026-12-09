@@ -90,6 +90,11 @@ giữ role, bật khi có từ 2 người.
       bootstrap tạo trên bản sao, nên chỉ cần một secret.
 - [ ] Thêm secret `SMOKE_DB_URL` (`postgresql://<user>:<password>@<host>:5432/postgres?sslmode=require`) vào repo
       `ecommerce`; không có thì smoke test chạy trên database trống.
+- [x] CI dựng PostgreSQL 16/Kafka/ElasticMQ cho test finance, order, payment, product (`.github/scripts/test-deps.sh`):
+      PR #14 lần 1 lỗi hàng loạt vì các test này cần hạ tầng chạy sẵn; tin Discord không cắt mất service nữa.
+- [ ] Lỗi test thật còn lại, chuyển người phụ trách: payment `PaymentCollectionPostgresTests` không xoá
+      `payment_paid_checkout` khi dọn dữ liệu (lỗi khoá ngoại nếu chạy sau `OrderRefundPostgresTests`);
+      payment-simulator `SimulatorServerTests.paymentConfirmDispatches...` (gửi lại request cũ nhận 409 thay vì 200).
 - [ ] Chạy thử trên GitHub: Draft PR `ci/deploy-prep` → `ci-sandbox`, rồi merge vào `ci-sandbox`.
 - [ ] Bỏ `ci-sandbox` khỏi trigger, merge vào `main`.
 - [ ] Product-service: baseline migration cho bảng gốc (Risks).
@@ -117,6 +122,9 @@ giữ role, bật khi có từ 2 người.
   database pgvector + bảng gốc product → 10 service healthy sau 49 s; `smoke-test.sh` đạt 5/5 (health, categories,
   provinces, đăng nhập admin, `/users/me`).
 - `notify_discord.py`/`job_result.py` với dữ liệu giả: tin PR và tin build đúng giới hạn Discord, mention bị tắt.
+- Test với `test-deps.sh` trong container Java 21 dùng chung network của `ci-deps` (2026-12-10): finance 21/21,
+  order 106 (1 skip), product 40 (1 skip) đạt; payment 44/50, 6 lỗi do test dọn dữ liệu thiếu bảng (chạy riêng class
+  đó thì đạt).
 - Workflow: kiểm tra cấu trúc bằng script (YAML, `needs`/`steps` tham chiếu đúng, file được gọi tồn tại);
   chưa chạy actionlint, chưa chạy trên GitHub.
 - `docker build` target `prod` cho cả 9 service và payment-simulator (2026-12-09): đều đạt, image ~0,5–0,7 GB (image

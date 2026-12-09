@@ -98,7 +98,22 @@ def overall_status(needs, results):
     return "success"
 
 
-def result_line(r):
+def results_value(results, limit=1024):
+    """One line per service, every service always listed: failed test names are added only while they fit (fewest
+    names first), so a long list never pushes a service out of the field or cuts it mid-line."""
+    for per_service in (3, 2, 1, 0):
+        value = "\n".join(result_line(r, per_service) for r in results)
+        if len(value) <= limit:
+            return value
+    kept = []
+    for line in value.split("\n"):
+        if len("\n".join(kept + [line, "… (xem log)"])) > limit:
+            break
+        kept.append(line)
+    return "\n".join(kept + ["… (xem log)"])
+
+
+def result_line(r, max_tests=3):
     icon = ICONS.get(r.get("status"), "❔")
     name = r.get("name", "?")
     if r.get("status") == "skipped":
@@ -113,10 +128,10 @@ def result_line(r):
     if r.get("image") == "failure":
         parts.append("build image lỗi")
     line = f"{icon} **{name}**" + (f": {', '.join(parts)}" if parts else "")
-    if r.get("failed_tests"):
-        shown = r["failed_tests"][:3]
+    if r.get("failed_tests") and max_tests > 0:
+        shown = r["failed_tests"][:max_tests]
         more = len(r["failed_tests"]) - len(shown)
-        line += "\n   └ " + ", ".join(f"`{clip(t, 80)}`" for t in shown) + (f" +{more}" if more > 0 else "")
+        line += "\n   └ " + ", ".join(f"`{clip(t, 70)}`" for t in shown) + (f" +{more}" if more > 0 else "")
     return line
 
 
@@ -170,7 +185,7 @@ def pr_embed(pr, files, commits, results, needs, prefix=""):
     }
     add_field(embed, "Phần bị sửa", changed_areas(files, prefix))
     if results:
-        add_field(embed, "Kết quả", "\n".join(result_line(r) for r in results))
+        add_field(embed, "Kết quả", results_value(results))
     else:
         add_field(embed, "Kết quả", "Không có phần nào cần test (chỉ sửa tài liệu hoặc file ngoài các service).")
     migrations = new_migrations(files)

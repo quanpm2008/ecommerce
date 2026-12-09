@@ -117,6 +117,17 @@ mvn test
 
 identity-service tests start their own throwaway PostgreSQL container (Testcontainers), so Docker must be running, but the compose stack doesn't need to be.
 
+finance-service, order-service, payment-service and product-service tests instead expect PostgreSQL 16 (with pgvector), Kafka and, for order, ElasticMQ to be running already, and read where from environment variables. CI starts them with `.github/scripts/test-deps.sh`, which you can run the same way from the repository root (Git Bash on Windows: prefix `MSYS_NO_PATHCONV=1`):
+
+```bash
+.github/scripts/test-deps.sh order-service > test.env   # starts the containers, prints the variables the tests read
+set -a; . ./test.env; set +a
+cd order-service && ./mvnw verify
+cd .. && .github/scripts/test-deps.sh down
+```
+
+It publishes ports 5432, 9092 and 9324, so stop a local `database` container first.
+
 You can also skip Docker for Eureka entirely by running it with `sh mvnw spring-boot:run` inside `discovery-service/`.
 
 Don't mix modes for services that call each other. A service started on the host registers in Eureka with the host's address, which containers such as the gateway may not be able to reach. Either run all the interacting services on the host, or run them all in Docker.

@@ -12,3 +12,6 @@ CLAUDE.md
 .env.*
 !.env.example
 !.env.prod.example
+
+# Python bytecode (CI helper scripts)
+__pycache__/

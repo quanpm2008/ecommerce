@@ -76,6 +76,12 @@ jobs:
           cache: maven
           cache-dependency-path: ${{ matrix.service }}/pom.xml
 
+      # finance, order, payment and product tests expect PostgreSQL/Kafka/ElasticMQ already running (the others start
+      # their own through Testcontainers); a no-op for the rest.
+      - name: Start test dependencies
+        id: deps
+        run: bash .github/scripts/test-deps.sh "${{ matrix.service }}"
+
       # Testcontainers uses the runner's Docker. Plain mvn (on the runner image): identity-service has no mvnw.
       - name: Test
         id: test
@@ -98,7 +104,8 @@ jobs:
       - name: Summarise
         if: always()
         run: >-
-          python3 .github/scripts/job_result.py "${{ matrix.service }}" "${{ steps.test.outcome }}"
+          python3 .github/scripts/job_result.py "${{ matrix.service }}"
+          "${{ steps.deps.outcome == 'failure' && 'failure' || steps.test.outcome }}"
           "${{ matrix.service }}" "${{ steps.image.outcome }}"
 
       - uses: actions/upload-artifact@v4
