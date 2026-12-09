@@ -1,0 +1,143 @@
+# Execution Plan: Luồng CI/CD tự động với bot Discord
+
+Date: 2026-12-09
+
+## Status
+
+Active. Giai đoạn 0 xong; giai đoạn 1–2 đã viết, chờ chạy thử trên GitHub (nhánh `ci/deploy-prep` → `ci-sandbox`, cả 2 repo).
+Giai đoạn 3 chờ quyết định HTTPS và baseline migration của product-service (mục Decisions, Risks).
+
+## Outcome
+
+- Mỗi PR: CI tự chạy test/build cho service bị sửa; bot Discord báo pass/fail, service nào bị sửa, test nào lỗi,
+  có migration mới không.
+- Merge vào `main`: image được build một lần, đẩy lên GHCR, tự deploy lên staging.
+- Production chỉ đổi khi có lệnh trên Discord: `/release` → `/promote` → `/confirm`; có `/rollback` và `/status`.
+
+## Context
+
+- NFR-PERF-07 (`docs/NFR.md`): image production là jar qua multi-stage build, không chạy `mvn spring-boot:run`.
+- NFR-SCAL-05, REQ-ENG-010: chạy trên ít VM bằng Docker Compose, không Kubernetes.
+- NFR-OPS-01: `/actuator/health` cho healthcheck và chờ deploy.
+- Decision 0001 (cookie refresh `Secure`, `SameSite=Strict`), decision 0002 (rate limit theo địa chỉ socket).
+- API spec §3.1: dev/staging `https://api-dev.<domain>`, production `https://api.<domain>`.
+- Hạ tầng: AWS (EC2). 1 hay 2 VM chưa chốt; không đổi pipeline, chỉ đổi host và file env.
+
+## Scope
+
+In scope: GitHub Actions cho `ecommerce` và `ecommerce-frontend`, image trên GHCR, deploy bằng Docker Compose qua
+SSH lên EC2, bot Discord (webhook báo tin + slash command qua Cloudflare Worker).
+
+Out of scope: Kubernetes, nhiều instance gateway, thay database đang dùng.
+
+## Approach
+
+| Giai đoạn | Làm gì | Xong khi |
+|---|---|---|
+| 0. Chuẩn bị repo | Dockerfile 2 target (`dev`/`prod`), `compose.prod.yaml`, `.env.prod.example`, frontend đọc URL API lúc chạy | Image prod build và chạy được (đã xong, xem Validation) |
+| 1. CI + bot báo PR | `ci.yml` (test theo service bị sửa, frontend lint/build), `notify-pr.yml` gửi Discord webhook | Mở PR thử trên fork → bot báo đúng pass/fail |
+| 2. Build image | `build.yml` khi push `main`: build target `prod`, đẩy `ghcr.io/quanpm2008/<repo>/<service>:sha-<short>` | Image xuất hiện trên GHCR |
+| 3. Staging | Dựng EC2, `deploy.yml` (SSH → `docker compose pull/up` → chờ health → smoke test → rollback nếu lỗi), tự chạy sau build | Merge → staging tự lên, bot báo kết quả |
+| 4. Bot lệnh + production | Worker nhận `/status /release /promote /confirm /cancel /rollback`, gọi `workflow_dispatch` | `/promote` + `/confirm` đưa đúng bản staging lên production |
+
+Thử nghiệm: làm trên fork cá nhân của 2 repo với kênh Discord thử. Các trigger `push` vào `main`,
+`workflow_run`, `workflow_dispatch` chỉ chạy theo file workflow trên nhánh mặc định, nên một nhánh trong repo nhóm
+chỉ thử được phần CI của PR. Chạy ổn trên fork thì mở PR `ci/deploy-prep` vào repo nhóm.
+
+Phân quyền bot: role Discord `Release Manager`; Worker kiểm tra role ID, không kiểm tra tên người, nên thêm/bớt người
+chỉ cần gán role. Cờ `REQUIRE_SECOND_APPROVER` (người `/confirm` phải khác người `/promote`) tắt khi mới có 1 người
+giữ role, bật khi có từ 2 người.
+
+## Risks And Recovery
+
+- Flyway chỉ chạy tiến: rollback image không hoàn tác schema. Migration phải tương thích ngược (expand/contract);
+  bot cảnh báo khi bản promote có migration mới; `deploy.sh` sao lưu DB trước khi deploy production.
+- Mỗi môi trường phải có `IDENTITY_TOKEN_SIGNING_KEY` cố định, nếu không mỗi lần deploy đăng xuất mọi người
+  (`compose.prod.yaml` từ chối chạy khi thiếu).
+- Staging và production phải dùng database riêng.
+- RAM: mỗi môi trường khoảng 9 JVM (heap mặc định 384 MB) + Kafka; ước lượng 6–8 GB/môi trường, cần đo thực tế.
+- Rollback: deploy lại tag trước (`IMAGE_TAG` cũ) bằng cùng `deploy.yml`.
+- **Product-service không khởi động trên database trống** (2026-12-09, thấy khi chạy smoke test): migration V1–V7 không
+  tạo bảng gốc `categories`, `products`, `reviews` (trước đây do `ddl-auto=update` tạo), V7 lỗi `relation "products"
+  does not exist`. Database dev dùng chung đã có các bảng này nên không lộ ra. Smoke test tạm tạo chúng bằng
+  `product-service/src/test/resources/test-base-schema.sql` như test của product. Trước khi tạo database mới cho
+  staging/production cần một baseline migration do người phụ trách product-service viết (không được sửa migration
+  đã chạy; database dev đã ở V7). Khi có secret `SMOKE_DB_URL`, smoke test dùng bản sao database dev nên không cần
+  bước tạm này; nó chỉ còn cho trường hợp database trống.
+- **Supabase session pooler chỉ cho 15 kết nối cho cả nhóm** (`EMAXCONNSESSION ... pool_size: 15`, đo 2026-12-09):
+  8 service có database, mỗi service Hikari mặc định giữ 10 kết nối, nên một stack đầy đủ chiếm hết pool trong vòng
+  một phút và chặn mọi người khác. Vì vậy smoke test không nối thẳng Supabase mà chép dữ liệu sang database tạm
+  (`deploy/copy-shared-db.sh`, một kết nối `pg_dump`). `compose.prod.yaml` giới hạn pool mỗi service
+  (`DB_POOL_SIZE`, mặc định 5, `DB_MIN_IDLE` 1; NFR-PERF-09). Staging/production cần database riêng có đủ kết nối.
+
+## Progress
+
+- [x] Dockerfile 9 service: target `dev` (giữ cách chạy cũ) và `prod` (jar trên `eclipse-temurin:21-jre`, user
+      không root, có `curl` cho healthcheck); payment-simulator multi-stage.
+- [x] `compose.yaml` và `up.sh` build target `dev`; `DEVELOPMENT.md`, `identity-service/RUN.md` cập nhật.
+- [x] `compose.prod.yaml`: chạy image theo `IMAGE_REGISTRY`/`IMAGE_TAG`, không mount source, chỉ mở 4 cổng public
+      (app, API, media, trang thanh toán), mọi cổng là biến, bỏ `container_name` cố định, healthcheck mọi service,
+      bắt buộc signing key và origin public, thêm service `frontend`.
+- [x] `.env.prod.example` (đã mở trong `.gitignore`).
+- [x] Frontend: `API_BASE_URL`/`MEDIA_PUBLIC_BASE_URL` đọc lúc container khởi động (`src/services/runtimeConfig.ts`,
+      `docker/40-runtime-config.sh`), cache header nginx.
+- [x] Giai đoạn 1–2 (viết): `ci.yml` (paths-filter → test Maven + kiểm tra image theo service bị sửa; frontend lint/build/image),
+      `build.yml` (build + đẩy GHCR mọi service, smoke test cả stack trên runner bằng `compose.prod.yaml`,
+      `deploy/ci-env.sh`, `deploy/smoke-test.sh`), job cuối gửi Discord (`.github/scripts/notify_discord.py`, bản sao ở
+      repo frontend). Trigger gồm `ci-sandbox` để thử không đụng `main`.
+- [x] Smoke test dùng dữ liệu đã seed: `deploy/copy-shared-db.sh` chép 8 schema của app từ Supabase vào database tạm
+      (PostgreSQL 17 + pgvector như Supabase, `POSTGRES_IMAGE`); smoke test đăng nhập bằng admin ngẫu nhiên do
+      bootstrap tạo trên bản sao, nên chỉ cần một secret.
+- [ ] Thêm secret `SMOKE_DB_URL` (`postgresql://<user>:<password>@<host>:5432/postgres?sslmode=require`) vào repo
+      `ecommerce`; không có thì smoke test chạy trên database trống.
+- [x] CI dựng PostgreSQL 16/Kafka/ElasticMQ cho test finance, order, payment, product (`.github/scripts/test-deps.sh`):
+      PR #14 lần 1 lỗi hàng loạt vì các test này cần hạ tầng chạy sẵn; tin Discord không cắt mất service nữa.
+- [ ] Lỗi test thật còn lại, chuyển người phụ trách: payment `PaymentCollectionPostgresTests` không xoá
+      `payment_paid_checkout` khi dọn dữ liệu (lỗi khoá ngoại nếu chạy sau `OrderRefundPostgresTests`);
+      payment-simulator `SimulatorServerTests.paymentConfirmDispatches...` (gửi lại request cũ nhận 409 thay vì 200).
+- [ ] Chạy thử trên GitHub: Draft PR `ci/deploy-prep` → `ci-sandbox`, rồi merge vào `ci-sandbox`.
+- [ ] Bỏ `ci-sandbox` khỏi trigger, merge vào `main`.
+- [ ] Product-service: baseline migration cho bảng gốc (Risks).
+- [ ] Chốt cách bật HTTPS (Decisions).
+- [ ] Giai đoạn 3–4.
+
+## Decisions
+
+- 2026-12-09: Build một lần, deploy nhiều nơi: CI build target `prod` một lần lúc merge, promote/release chỉ gắn tag.
+- 2026-12-09: Một số phiên bản chung cho cả hệ thống (backend và frontend cùng `vX.Y.Z`).
+- 2026-12-09: File deploy nằm trong repo `ecommerce` (`compose.prod.yaml`), không tạo repo deploy riêng.
+- 2026-12-09: Smoke test chạy trên bản sao dữ liệu dev, không nối thẳng database dev: tránh hết pool của Supabase,
+  và migration của commit mới được thử trên dữ liệu thật trước khi chạy lên database dùng chung.
+- Chờ quyết định — HTTPS: cookie refresh `Secure` nên ngoài localhost phải chạy HTTPS (cần domain). Decision 0002
+  đếm rate limit theo địa chỉ socket, nên đặt reverse proxy (Caddy/ALB) trước gateway sẽ gộp mọi người dùng vào một
+  IP. Hai hướng: (A) gateway tự giữ TLS (Spring Boot SSL bundle), không đổi decision; (B) Caddy tự cấp chứng chỉ cho
+  cả 4 địa chỉ public + sửa decision 0002 và gateway để tin `X-Forwarded-For` chỉ từ proxy.
+
+## Validation
+
+- `docker compose -f compose.yaml -f compose.prod.yaml config` với env thử: hợp lệ; không service nào còn `build`,
+  volume source hay `container_name`; cổng public chỉ 80/8081/8333/8089; signing key PEM nhiều dòng đọc đúng.
+- `docker compose -f compose.yaml config`: mọi service Java vẫn build target `dev`.
+- Smoke test chạy trên máy dev với image `prod` build tại chỗ (2026-12-09): `ci-env.sh` → `compose.prod.yaml` +
+  database pgvector + bảng gốc product → 10 service healthy sau 49 s; `smoke-test.sh` đạt 5/5 (health, categories,
+  provinces, đăng nhập admin, `/users/me`).
+- `notify_discord.py`/`job_result.py` với dữ liệu giả: tin PR và tin build đúng giới hạn Discord, mention bị tắt.
+- Test với `test-deps.sh` trong container Java 21 dùng chung network của `ci-deps` (2026-12-10): finance 21/21,
+  order 106 (1 skip), product 40 (1 skip) đạt; payment 44/50, 6 lỗi do test dọn dữ liệu thiếu bảng (chạy riêng class
+  đó thì đạt).
+- Workflow: kiểm tra cấu trúc bằng script (YAML, `needs`/`steps` tham chiếu đúng, file được gọi tồn tại);
+  chưa chạy actionlint, chưa chạy trên GitHub.
+- `docker build` target `prod` cho cả 9 service và payment-simulator (2026-12-09): đều đạt, image ~0,5–0,7 GB (image
+  dev 1,09 GB); chạy bằng user `app`. discovery-service chạy thử: `/actuator/health` = UP.
+- Nối thẳng Supabase (2026-12-09): 12/13 container healthy, identity-service lỗi `EMAXCONNSESSION` (pool 15 đã đầy);
+  đã dừng ngay. Lần chạy này product-service đã áp migration V7 của `main` lên database dev (extension `vector`, bảng
+  `product_embeddings` trống).
+- Bản sao Supabase (2026-12-09): `copy-shared-db.sh` chép 76 bảng (4,4 MB, 1.600 sản phẩm, 228 user) trong 40 s;
+  cả stack healthy sau 46 s; `smoke-test.sh` đạt 5/5 (admin do bootstrap tạo trên bản sao). Đường dự phòng (database trống + bảng gốc
+  product) vẫn chạy được trên PostgreSQL 17.
+- Frontend: `npm run lint`, `npm run build` đạt; image chạy với `API_BASE_URL` ghi đúng `/runtime-config.js`
+  (`Cache-Control: no-store`), fallback SPA và cache `/assets/` đúng; script escape được `"` và `\`.
+
+## Result
+
+Điền khi xong giai đoạn 4.

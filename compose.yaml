@@ -12,10 +12,13 @@ x-eureka-client: &eureka-client
     SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
 
 services:
-  # Optional local PostgreSQL; the default stack uses the datasource from .env.
+  # Optional local PostgreSQL; the default stack uses the datasource from .env. PostgreSQL with pgvector: product-service
+  # V7 creates the "vector" extension. The CI smoke test (build.yml) uses it too, with POSTGRES_IMAGE set to Supabase's
+  # major version (17) so a dump of the shared database restores into it. An existing postgres-data volume only starts
+  # with the major version that created it.
   database:
     profiles: ["local-db"]
-    image: postgres:16
+    image: ${POSTGRES_IMAGE:-pgvector/pgvector:pg16}
     environment:
       POSTGRES_DB: ecommerce
       POSTGRES_USER: ecommerce
@@ -46,7 +49,9 @@ services:
       retries: 12
 
   discovery-service:
-    build: ./discovery-service
+    build:
+      context: ./discovery-service
+      target: dev
     volumes:
       - ./discovery-service/src:/app/src:ro
     ports:
@@ -62,7 +67,9 @@ services:
 
   cart-service:
     <<: *eureka-client
-    build: ./cart-service
+    build:
+      context: ./cart-service
+      target: dev
     volumes:
       - ./cart-service/src:/app/src:ro
     environment:
@@ -80,7 +87,9 @@ services:
 
   gateway-service:
     <<: *eureka-client
-    build: ./gateway-service
+    build:
+      context: ./gateway-service
+      target: dev
     volumes:
       - ./gateway-service/src:/app/src:ro
     # No database: only wait for Eureka and only pass its URL (no SPRING_DATASOURCE_*).
@@ -107,7 +116,9 @@ services:
 
   finance-service:
     <<: *eureka-client
-    build: ./finance-service
+    build:
+      context: ./finance-service
+      target: dev
     volumes:
       - ./finance-service/src:/app/src:ro
     environment:
@@ -126,7 +137,9 @@ services:
 
   identity-service:
     <<: *eureka-client
-    build: ./identity-service
+    build:
+      context: ./identity-service
+      target: dev
     volumes:
       - ./identity-service/src:/app/src:ro
     environment:
@@ -152,7 +165,9 @@ services:
 
   notification-service:
     <<: *eureka-client
-    build: ./notification-service
+    build:
+      context: ./notification-service
+      target: dev
     volumes:
       - ./notification-service/src:/app/src:ro
     environment:
@@ -168,7 +183,9 @@ services:
 
   order-service:
     <<: *eureka-client
-    build: ./order-service
+    build:
+      context: ./order-service
+      target: dev
     volumes:
       - ./order-service/src:/app/src:ro
     environment:
@@ -201,7 +218,9 @@ services:
 
   payment-service:
     <<: *eureka-client
-    build: ./payment-service
+    build:
+      context: ./payment-service
+      target: dev
     volumes:
       - ./payment-service/src:/app/src:ro
     environment:
@@ -245,7 +264,9 @@ services:
 
   product-service:
     <<: *eureka-client
-    build: ./product-service
+    build:
+      context: ./product-service
+      target: dev
     volumes:
       - ./product-service/src:/app/src:ro
     environment:
