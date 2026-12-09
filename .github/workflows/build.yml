@@ -1,0 +1,183 @@
+# After a merge: build every service's production image once, push it to GHCR as
+#   ghcr.io/<owner>/<repo>/<service>:sha-<7-char commit>   (the tag a deploy uses)
+#   ghcr.io/<owner>/<repo>/<service>:<branch>              (latest build of that branch)
+# then start the whole stack from those images on the runner (compose.prod.yaml, a throwaway database holding a copy of
+# the team's shared one) and smoke-test it through the gateway. One Discord message at the end.
+# Secrets: DISCORD_WEBHOOK_URL; SMOKE_DB_URL (optional: the shared database, read once to copy it, see
+# deploy/copy-shared-db.sh; without it the smoke test runs on an empty database).
+# Every service is built each time so that one tag names a complete set; unchanged services come from the layer cache.
+# ci-sandbox: see ci.yml.
+name: Build images
+
+on:
+  push:
+    branches: [main, ci-sandbox]
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: image (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [cart-service, discovery-service, finance-service, gateway-service, identity-service,
+                  notification-service, order-service, payment-service, payment-simulator, product-service]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Image name and tags
+        id: meta
+        run: |
+          registry="ghcr.io/${GITHUB_REPOSITORY,,}"
+          branch="${GITHUB_REF_NAME//\//-}"
+          echo "tags=$registry/${{ matrix.service }}:sha-${GITHUB_SHA::7},$registry/${{ matrix.service }}:$branch" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.service }}
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,scope=${{ matrix.service }},mode=max
+
+      - name: Summarise
+        if: always()
+        run: python3 .github/scripts/job_result.py "${{ matrix.service }}" "${{ steps.push.outcome }}"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.service }}
+          path: results/
+          retention-days: 7
+
+  smoke:
+    name: smoke test
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SERVICES: >-
+        discovery-service cart-service gateway-service finance-service identity-service notification-service
+        order-service payment-service payment-simulator product-service object-storage kafka sqs database
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Throwaway environment
+        run: bash deploy/ci-env.sh "ghcr.io/${GITHUB_REPOSITORY,,}" "sha-${GITHUB_SHA::7}" > ci.env
+
+      # The services never connect to the shared database: with the SMOKE_DB_URL secret set, a copy of it is loaded into
+      # the throwaway one (deploy/copy-shared-db.sh says why), so this commit's migrations are tried on the team's real
+      # data before anyone runs them on the shared database.
+      - name: Start the stack from the new images
+        id: start
+        env:
+          SMOKE_DB_URL: ${{ secrets.SMOKE_DB_URL }}
+        run: |
+          args=(-p smoke --env-file ci.env -f compose.yaml -f compose.prod.yaml --profile local-db)
+          dc() { docker compose "${args[@]}" "$@"; }
+          dc pull --quiet $SERVICES
+          dc up -d --wait database
+          if [ -n "$SMOKE_DB_URL" ]; then
+            bash deploy/copy-shared-db.sh "${args[@]}"
+          else
+            echo "::warning::SMOKE_DB_URL secret not set: smoke test on an empty database"
+            # WORKAROUND: product-service's migrations do not create its base tables (categories, products, reviews;
+            # they came from the old ddl-auto=update), so it cannot start on an empty database. Create them as its tests
+            # do, until product-service gets a baseline migration (docs/plans/active/cicd-pipeline.md).
+            dc exec -T database psql -v ON_ERROR_STOP=1 -q -U ecommerce -d ecommerce < product-service/src/test/resources/test-base-schema.sql
+          fi
+          dc up -d --wait --wait-timeout 900 $SERVICES
+          dc ps
+
+      - name: Smoke test through the gateway
+        id: smoke
+        run: bash deploy/smoke-test.sh http://localhost:8081 ci.env
+
+      - name: Collect logs
+        if: failure()
+        run: |
+          mkdir -p smoke-logs
+          docker compose -p smoke --env-file ci.env -f compose.yaml -f compose.prod.yaml --profile local-db ps -a > smoke-logs/ps.txt
+          for s in $SERVICES; do
+            docker compose -p smoke --env-file ci.env -f compose.yaml -f compose.prod.yaml --profile local-db logs --no-color --tail 300 "$s" > "smoke-logs/$s.log" 2>&1 || true
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: smoke-logs
+          path: smoke-logs/
+          retention-days: 7
+
+      - name: Summarise
+        if: always()
+        run: |
+          outcome="${{ steps.smoke.outcome }}"
+          if [ "${{ steps.start.outcome }}" = "failure" ]; then outcome=failure; fi
+          python3 .github/scripts/job_result.py smoke "$outcome"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-smoke
+          path: results/
+          retention-days: 7
+
+      - name: Stop
+        if: always()
+        run: docker compose -p smoke --env-file ci.env -f compose.yaml -f compose.prod.yaml --profile local-db down -v
+
+  notify:
+    name: discord
+    needs: [build, smoke]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: result-*
+          path: results
+          merge-multiple: true
+
+      - name: Send the result to Discord
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: python3 .github/scripts/notify_discord.py build

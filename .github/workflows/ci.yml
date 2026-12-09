@@ -1,0 +1,134 @@
+# CI for pull requests: tests and image check for each service the PR touches, then one Discord message with the result.
+# ci-sandbox: a branch for trying the pipeline without touching main (docs/plans/active/cicd-pipeline.md); drop it from
+# the list once the pipeline is accepted.
+name: CI
+
+on:
+  pull_request:
+    branches: [main, ci-sandbox]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    name: what changed
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.pick.outputs.services }}
+    steps:
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            cart-service: 'cart-service/**'
+            discovery-service: 'discovery-service/**'
+            finance-service: 'finance-service/**'
+            gateway-service: 'gateway-service/**'
+            identity-service: 'identity-service/**'
+            notification-service: 'notification-service/**'
+            order-service: 'order-service/**'
+            payment-service: 'payment-service/**'
+            payment-simulator: 'payment-simulator/**'
+            product-service: 'product-service/**'
+            pipeline:
+              - '.github/**'
+              - 'deploy/**'
+      - name: Pick the services to test
+        id: pick
+        env:
+          CHANGED: ${{ steps.filter.outputs.changes }}
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          all_services = ["cart-service", "discovery-service", "finance-service", "gateway-service", "identity-service",
+                          "notification-service", "order-service", "payment-service", "payment-simulator", "product-service"]
+          changed = json.loads(os.environ.get("CHANGED") or "[]")
+          # A change to the pipeline itself is checked against every service.
+          picked = all_services if "pipeline" in changed else [s for s in all_services if s in changed]
+          print("services:", picked)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"services={json.dumps(picked)}\n")
+          EOF
+
+  test:
+    name: test (${{ matrix.service }})
+    needs: changes
+    if: needs.changes.outputs.services != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.services) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+          cache-dependency-path: ${{ matrix.service }}/pom.xml
+
+      # Testcontainers uses the runner's Docker. Plain mvn (on the runner image): identity-service has no mvnw.
+      - name: Test
+        id: test
+        working-directory: ${{ matrix.service }}
+        run: mvn -B -ntp verify
+
+      - uses: docker/setup-buildx-action@v3
+        if: steps.test.outcome == 'success'
+
+      - name: Check the production image builds
+        id: image
+        if: steps.test.outcome == 'success'
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.service }}
+          push: false
+          provenance: false
+          cache-from: type=gha,scope=${{ matrix.service }}
+
+      - name: Summarise
+        if: always()
+        run: >-
+          python3 .github/scripts/job_result.py "${{ matrix.service }}" "${{ steps.test.outcome }}"
+          "${{ matrix.service }}" "${{ steps.image.outcome }}"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-${{ matrix.service }}
+          path: results/
+          retention-days: 7
+
+  notify:
+    name: discord
+    needs: [changes, test]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: result-*
+          path: results
+          merge-multiple: true
+
+      - name: Send the result to Discord
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: python3 .github/scripts/notify_discord.py pr
