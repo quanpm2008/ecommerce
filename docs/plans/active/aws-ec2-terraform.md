@@ -619,6 +619,30 @@ for December 22–27. Public opening is not part of this trial.
   ALB/public IPv4/storage/retained images and logs remain billable while compute
   is stopped; RDS automatically starts after seven stopped days.
 
+### CloudFront cutover retry — approved 2026-12-11
+
+- Operator approved replacing the API Gateway endpoint with CloudFront's default
+  HTTPS hostname, including deletion of the old API/VPC Link resources. Keep
+  the internal ALB and all retained compute/data identities. No domain purchase,
+  frontend deployment or full checkout acceptance is included.
+- Trial is at most four hours from the first live mutation; record fixed UTC
+  start/end and begin shutdown at least fifteen minutes before the deadline.
+  Stop compute immediately after acceptance; retain CloudFront/ALB. Retry must
+  not renew the deadline. Relative operator leases do not install automatic stop.
+- Fresh preflight confirmed account 682872380618 through ecommerce SSO,
+  nine services at desired/running/pending0, no running/pending tasks, Kafka EC2
+  stopped, RDS stopped and retained Kafka volume attached. Fargate quota is8vCPU.
+- Gross spend excluding credits/refunds is4.2345902816USD. Conservative accepted
+  baseline120USD plus that spend again, remaining ALB retention,124LCU-hours,
+  2USD traffic allowance and10% incremental contingency calculates139.16USD,
+  rounded forecast140USD, below150USD. This is not a hard spending cap or bill.
+- CloudFront uses pay-as-you-go: the Free $0 plan does not support private VPC
+  origins. Viewer HTTPS does not encrypt the configured HTTP80 VPC-origin hop.
+  The previous account-verification403 may still block creation; SSO success
+  alone does not resolve that service gate.
+- Runbook: [CloudFront backend demo](../../aws-cloudfront-runbook.md).
+  No CloudFront deployment/acceptance is claimed at this preparation checkpoint.
+
 ## Lịch sử baseline EC2 (đã bị thay thế bởi kế hoạch ECS phía trên)
 
 ## Tiến độ triển khai — 2026-11-30
