@@ -642,6 +642,38 @@ for December 22–27. Public opening is not part of this trial.
   alone does not resolve that service gate.
 - Runbook: [CloudFront backend demo](../../aws-cloudfront-runbook.md).
   No CloudFront deployment/acceptance is claimed at this preparation checkpoint.
+- Actual fixed trial window:03:46:52Z–07:46:52Z, with shutdown budget from07:31:52Z.
+  Backend compute was never started; no public provider probe or CloudFront
+  acceptance occurred. No image/release manifest was published for preparation
+  commit81c042803ece356c0d8cae26da0b0a8dab5d49d4.
+- VPC origin creation completed, but CreateDistributionWithTags again returned
+  account-verification403, Request ID598c0fe2-9c34-42ff-9b5d-ae6548fb0757.
+  No distribution/default-domain URL exists. Account owner must contact AWS
+  Support; successful SSO/Admin access does not bypass this restriction.
+- Reviewed rollback restored API Gateway mode and removed the new VPC origin
+  and CloudFront ingress. The old API was deleted during cutover, so the restored
+  endpoint is https://pvygfvypy9.execute-api.ap-southeast-1.amazonaws.com,
+  not the previous ybgsjo6u0k hostname. Actual GET products returns503 maintenance.
+- Independent observation at04:05:30Z confirmed nine services at0/0/0, zero
+  RUNNING/PENDING tasks, Kafka EC2 stopped and RDS stopped. RDS resource ID,
+  Kafka EBS identity/attachment, ALB/listener/target groups/SG were retained;
+  zero CloudFront VPC origins remain.
+- Fresh task definitions/edge identities do not match the old immutable
+  deployment.json. Read-only require_deployment_ready was executed and correctly
+  rejected restart with `successful deployment proof does not match this release;
+  run deploy before start`. Keep this guard and old receipts intact.
+- Current private outputs and rollback input are in
+  `.terraform/operator-cloudfront.UNI5Sj/{outputs.json,before.tfvars.json}`.
+  Canonical operator-ssm.uVTSFO/applications-outputs.json was archived then
+  atomically refreshed to the actual restored API Gateway outputs.
+- Redacted account-verification-block.json, rollback-proof.json,
+  restart-guard-proof.json and trial-final.json are stored in the artifacts bucket
+  under operations/cloudfront-trial/20261211T034652Z/. No credential/capability
+  token or provider URL is published. No automatic restart schedule was installed.
+- Local proof: Terraform validate and16native security cases passed,
+  47operator tests and1edge-ordering test passed. Existing Service Discovery
+  failure_threshold deprecation remains a warning. Live CloudFront remains
+  blocked by account verification; retained ALB/storage/IP/image/log costs remain.
 
 ## Lịch sử baseline EC2 (đã bị thay thế bởi kế hoạch ECS phía trên)
 

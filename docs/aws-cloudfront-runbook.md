@@ -3,9 +3,11 @@
 ## Trạng thái và phạm vi
 
 Kế hoạch được duyệt: thay API Gateway bằng CloudFront, chạy thử tối đa bốn giờ,
-kiểm thử xong dừng compute và giữ edge. **Chưa xác nhận CloudFront đã triển khai**;
-không dùng URL hoặc bằng chứng API Gateway cũ để kết luận CloudFront hoạt động.
-Kết quả live, release và vị trí outputs được ghi ở phần Kết quả sau khi thực thi.
+kiểm thử xong dừng compute và giữ edge. **Lần triển khai 11/12/2026 bị AWS chặn403**
+ở `CreateDistributionWithTags`: tài khoản cần được AWS Support xác minh.
+Không có distribution hoặc URL CloudFront được tạo; backend chưa được khởi động.
+Phần dưới là quy trình cho lần thử sau khi account verification được giải quyết,
+không phải xác nhận CloudFront đang phục vụ. Xem kết quả rollback ở cuối tài liệu.
 
 Nguồn: [kế hoạch AWS đang thực hiện](plans/active/aws-ec2-terraform.md),
 [CloudFront](../infra/environments/cloud-course/cloudfront.tf),
@@ -174,8 +176,45 @@ hệ thống miễn phí; không tự xóa dữ liệu để tránh phí.
 
 ## Kết quả
 
-Chưa có kết quả live của lần chuyển CloudFront này. Bằng chứng public phải được
-redact và lưu dưới `operations/cloudfront-trial/<T0>/` trong artifacts bucket;
-không publish raw provider receipt, token hoặc payment URL. Kế hoạch active ghi
-trạng thái applied/blocked/rolled-back và shutdown thực tế, không dùng local tests
-để thay live acceptance.
+### Lần thử 11/12/2026: blocked, đã rollback
+
+- Trial window cố định: `2026-12-11T03:46:52Z`–`2026-12-11T07:46:52Z`;
+  shutdown guard dự kiến `07:31:52Z`. Backend chưa từng được khởi động;
+  không có watchdog compute cần disarm và không có public CloudFront acceptance.
+- AWS tạo VPC origin nhưng từ chối `CreateDistributionWithTags` bằng403:
+  `Your account must be verified before you can add new CloudFront resources.`
+  Request ID `598c0fe2-9c34-42ff-9b5d-ae6548fb0757`. Account owner cần mở case
+  tại [AWS Support](https://console.aws.amazon.com/support/home#/), kèm lỗi và
+  Request ID; không gửi password, token hoặc credential.
+- Rollback đã xóa VPC origin/CloudFront ingress vừa tạo, khôi phục API Gateway
+  qua ALB internal. **Không có distribution/URL CloudFront.**
+- API Gateway được tạo lại nên URL cũ `ybgsjo6u0k` không còn dùng. Endpoint hiện tại:
+  `https://pvygfvypy9.execute-api.ap-southeast-1.amazonaws.com`; GET
+  `/api/v1/products` trả503 maintenance, không phải API đang phục vụ nghiệp vụ.
+- Quan sát `2026-12-11T04:05:30Z`: cả9 ECS services desired/running/pending0,
+  không có RUNNING/PENDING tasks, Kafka EC2 stopped, RDS stopped. RDS resource ID,
+  Kafka EBS/attachment, ALB/listener/target groups/SG giữ nguyên; không còn VPC origin.
+- Rollback thay task definitions và edge identity. Read-only restart guard đã
+  từ chối đúng: `successful deployment proof does not match this release; run
+  deploy before start`. **Không restart-ready**; không sửa deployment.json cũ để né.
+- Commit chuẩn bị runbook: `81c042803ece356c0d8cae26da0b0a8dab5d49d4`;
+  không publish image/release manifest hoặc deploy ứng dụng từ commit này.
+- Input/outputs/proof private ở
+  `infra/environments/cloud-course/.terraform/operator-cloudfront.UNI5Sj/`.
+  Canonical `operator-ssm.uVTSFO/applications-outputs.json` đã được archive rồi
+  cập nhật bằng outputs API Gateway thật sau rollback. Input hiện hành cho plan
+  tiếp theo là `operator-cloudfront.UNI5Sj/before.tfvars.json`, không phải
+  `edge.tfvars.json` của lần apply lỗi.
+- Receipt redacted trong artifacts bucket tại
+  `operations/cloudfront-trial/20261211T034652Z/`:
+  `account-verification-block.json`, `rollback-proof.json`,
+  `restart-guard-proof.json`, `trial-final.json`. Không có provider probe/token.
+
+Kiểm chứng local trước apply: Terraform validate đạt (cảnh báo Service Discovery
+`failure_threshold` đã deprecated),16 native Terraform cases,47 operator tests và
+1 edge-ordering test đạt. Đây không thay thế live acceptance CloudFront vốn bị
+chặn. ALB/storage/IP/images/log vẫn có thể tính phí trong trạng thái compute off.
+
+Chỉ thử lại sau khi AWS gỡ restriction, refresh SSO/state/inventory/pricing và
+chốt window mới; dùng release mới, fresh deploy proof và actual provider/public
+acceptance theo quy trình trên. Không dùng lệnh lifecycle start để bỏ qua deploy.
