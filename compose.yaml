@@ -282,6 +282,8 @@ services:
   sqs:
     image: softwaremill/elasticmq-native:1.7.1
     container_name: ecom-sqs
+    volumes:
+      - ./order-service/infra/elasticmq.conf:/opt/elasticmq.conf:ro
     ports:
       - "9324:9324"
 volumes:
