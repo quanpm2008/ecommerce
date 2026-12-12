@@ -7,6 +7,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
@@ -32,6 +34,7 @@ import feign.FeignException;
 
 @Service
 public class PaymentCollectionService {
+    private static final Logger logger = LoggerFactory.getLogger(PaymentCollectionService.class);
     private static final int[] RETRY_SECONDS = {5, 15, 30, 60};
 
     private final PaymentRepository payments;
@@ -134,9 +137,14 @@ public class PaymentCollectionService {
             if (dispatch.query() && upstream.statusCode() == 404 && dispatch.providerRef() == null
                     && canResumeInitialSend(dispatch)) {
                 created = resumeInitialSend(provider, dispatch.request());
+            } else {
+                logger.warn("Payment provider HTTP error for checkout {} (query={}): status={}",
+                        checkoutId, dispatch.query(), upstream.statusCode());
             }
         } catch (UncertainResultException upstream) {
             // The durable intent stays pending until a matching provider result is observed.
+            logger.warn("Payment provider call uncertain for checkout {} (query={}): {}",
+                    checkoutId, dispatch.query(), upstream.getMessage());
         }
         var createResult = created;
         var queryResult = queried;
