@@ -12,6 +12,7 @@ import com.example.product_service.category.repository.CategoryRepository;
 import com.example.product_service.common.AdminAuditTrail;
 import com.example.product_service.common.response.ApiResponse;
 import com.example.product_service.product.repository.ProductRepository;
+import com.example.product_service.search.service.ProductSearchOutbox;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -32,6 +33,8 @@ public class CategoryServiceImpl implements CategoryService{
     private final ProductRepository productRepository;
 
     private final AdminAuditTrail auditTrail;
+
+    private final ProductSearchOutbox productSearchOutbox;
 
     public ApiResponse<List<CategoryResponse>> getVisibleCategories() {
 
@@ -123,6 +126,7 @@ public class CategoryServiceImpl implements CategoryService{
         Category updated = categoryRepository.save(category);
         auditTrail.record(actorUserId, AdminAuditTrail.Action.UPDATE, AdminAuditTrail.Target.CATEGORY,
                 updated.getCategoryId(), null, before, auditState(updated));
+        productSearchOutbox.enqueueCategoryProducts(updated.getCategoryId(), "CATEGORY_UPDATED");
 
         CategoryAdminResponse categoryAdminResponse = CategoryAdminResponse.builder()
                 .categoryName(updated.getCategoryName())

@@ -255,6 +255,13 @@ services:
     build: ./product-service
     volumes:
       - ./product-service/src:/app/src:ro
+    depends_on:
+      discovery-service:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+      kafka:
+        condition: service_started
     environment:
       <<: *eureka-client-env
       PRODUCT_IDENTITY_BASE_URL: http://identity-service:8083
@@ -264,10 +271,35 @@ services:
       PRODUCT_NOTIFICATION_SERVICE_TOKEN: ${PRODUCT_TO_NOTIFICATION_TOKEN:-}
       PRODUCT_INTERNAL_TOKENS_ORDER: ${E1_ORDER_TO_PRODUCT_TOKEN:-}
       PRODUCT_INTERNAL_TOKENS_CART: ${E1_CART_TO_PRODUCT_TOKEN:-}
+      PRODUCT_INTERNAL_TOKENS_SEARCH_ADMIN: ${PRODUCT_SEARCH_ADMIN_TOKEN:-}
+      PRODUCT_SEARCH_ADMIN_TOKEN: ${PRODUCT_SEARCH_ADMIN_TOKEN:-}
       PRODUCT_MEDIA_ENDPOINT: http://object-storage:8333
       PRODUCT_MEDIA_PUBLIC_ENDPOINT: http://localhost:${S3_HOST_PORT:-8333}
+      PRODUCT_SEARCH_ENGINE: ${PRODUCT_SEARCH_ENGINE:-opensearch}
+      PRODUCT_SEARCH_OPENSEARCH_AUTO_REINDEX_ON_EMPTY: ${PRODUCT_SEARCH_AUTO_REINDEX_ON_EMPTY:-true}
+      OPENSEARCH_URIS: ${OPENSEARCH_URIS:-http://opensearch:9200}
+      PRODUCT_KAFKA_ENABLED: ${PRODUCT_KAFKA_ENABLED:-true}
+      PRODUCT_KAFKA_BOOTSTRAP_SERVERS: ${PRODUCT_KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
     ports:
       - "8087:8087"
+
+  opensearch:
+    image: opensearchproject/opensearch:2.19.1
+    container_name: ecom-opensearch
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: ${OPENSEARCH_DISABLE_SECURITY:-true}
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ports:
+      - "127.0.0.1:${OPENSEARCH_HOST_PORT:-9200}:9200"
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 30s
 
   kafka:
     image: apache/kafka:4.4.0
@@ -297,3 +329,4 @@ services:
 volumes:
   postgres-data:
   object-storage-data:
+  opensearch-data:

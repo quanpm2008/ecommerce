@@ -4,6 +4,7 @@ import com.example.product_service.client.identity.IdentityClientAdapter;
 import com.example.product_service.client.order.OrderInventoryClientAdapter;
 import com.example.product_service.product.enums.ProductStatus;
 import com.example.product_service.product.repository.ProductRepository;
+import com.example.product_service.search.service.ProductSearchOutbox;
 import feign.FeignException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -26,15 +27,18 @@ class ProductInventoryProvision {
     private final OrderInventoryClientAdapter order;
     private final IdentityClientAdapter identity;
     private final ProductSaleEvidence saleEvidence;
+    private final ProductSearchOutbox searchOutbox;
 
     ProductInventoryProvision(JdbcTemplate jdbc, PlatformTransactionManager manager, ProductRepository products,
-                              OrderInventoryClientAdapter order, IdentityClientAdapter identity, ProductSaleEvidence saleEvidence) {
+                              OrderInventoryClientAdapter order, IdentityClientAdapter identity,
+                              ProductSaleEvidence saleEvidence, ProductSearchOutbox searchOutbox) {
         this.jdbc = jdbc;
         this.transactions = new TransactionTemplate(manager);
         this.products = products;
         this.order = order;
         this.identity = identity;
         this.saleEvidence = saleEvidence;
+        this.searchOutbox = searchOutbox;
     }
 
     UUID register(UUID seller, String key, String hash, int quantity, ProductStatus target, Supplier<UUID> create) {
@@ -94,6 +98,7 @@ class ProductInventoryProvision {
                         """, productId, lease);
                 if (claimed == 1 && eligible && products.publishProvisioned(productId, task.sellerId()) == 1) {
                     saleEvidence.record(productId, task.sellerId(), ProductStatus.SELLING);
+                    searchOutbox.enqueue(productId, "PRODUCT_PUBLISHED");
                 }
             });
         } catch (FeignException | ResponseStatusException failure) {

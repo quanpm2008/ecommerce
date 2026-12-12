@@ -13,6 +13,7 @@ import com.example.product_service.review.dto.CreateReviewRequest;
 import com.example.product_service.review.dto.ReviewSummaryDto;
 import com.example.product_service.review.exception.ReviewNotAllowedException;
 import com.example.product_service.review.repository.ReviewRepository;
+import com.example.product_service.search.service.ProductSearchOutbox;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -41,6 +42,7 @@ class IdentityClientAdapterAndReviewTests {
     @Mock ReviewRepository reviewRepository;
     @Mock ProductRepository productRepository;
     @Mock OrderInventoryClientAdapter orderInventoryClientAdapter;
+    @Mock ProductSearchOutbox productSearchOutbox;
 
     @Test
     void identityAdapterEnforcesPermissionsAndActiveStatus() {
@@ -63,7 +65,7 @@ class IdentityClientAdapterAndReviewTests {
     @Test
     void reviewServiceRejectsMoreThanOneVideo() {
         ReviewServiceImpl reviewService = new ReviewServiceImpl(
-                reviewRepository, productRepository, orderInventoryClientAdapter);
+                reviewRepository, productRepository, orderInventoryClientAdapter, productSearchOutbox);
         UUID customerId = UUID.randomUUID();
         UUID productId = UUID.randomUUID();
         UUID orderItemId = UUID.randomUUID();
@@ -88,7 +90,7 @@ class IdentityClientAdapterAndReviewTests {
     @Test
     void reviewServiceRejectsOrderItemOfAnotherProduct() {
         ReviewServiceImpl reviewService = new ReviewServiceImpl(
-                reviewRepository, productRepository, orderInventoryClientAdapter);
+                reviewRepository, productRepository, orderInventoryClientAdapter, productSearchOutbox);
         UUID customerId = UUID.randomUUID();
         UUID productId = UUID.randomUUID();
         UUID orderItemId = UUID.randomUUID();
@@ -126,7 +128,7 @@ class IdentityClientAdapterAndReviewTests {
     @Test
     void reviewServiceBatchesRatingAggregatesAndDefaultsMissing() {
         ReviewServiceImpl reviewService = new ReviewServiceImpl(
-                reviewRepository, productRepository, orderInventoryClientAdapter);
+                reviewRepository, productRepository, orderInventoryClientAdapter, productSearchOutbox);
         UUID ratedId = UUID.randomUUID();
         UUID unratedId = UUID.randomUUID();
 

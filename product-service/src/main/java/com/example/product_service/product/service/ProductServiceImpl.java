@@ -1,6 +1,5 @@
 package com.example.product_service.product.service;
 
-import com.example.product_service.ai.service.ProductChangedEvent;
 import com.example.product_service.category.entity.Category;
 import com.example.product_service.category.enums.CategoryStatus;
 import com.example.product_service.category.exception.CategoryNotAvailableException;
@@ -30,11 +29,12 @@ import com.example.product_service.product.repository.specification.ProductSpeci
 import com.example.product_service.product.validator.ProductValidator;
 import com.example.product_service.review.dto.ReviewSummaryDto;
 import com.example.product_service.review.service.ReviewService;
+import com.example.product_service.search.dto.ProductSearchCriteria;
+import com.example.product_service.search.service.ProductSearchGateway;
+import com.example.product_service.search.service.ProductSearchOutbox;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
@@ -66,7 +66,8 @@ public class ProductServiceImpl implements ProductService {
     private final S3MediaStorage s3MediaStorage;
     private final com.fasterxml.jackson.databind.ObjectMapper objectMapper;
     private final PublicProductSupport publicProductSupport;
-    private final ApplicationEventPublisher eventPublisher;
+    private final ProductSearchGateway productSearchGateway;
+    private final ProductSearchOutbox productSearchOutbox;
 
     @Override
     public ApiPageResponse<ProductCardResponse> searchPublicProducts(
@@ -79,38 +80,10 @@ public class ProductServiceImpl implements ProductService {
             throw new IllegalArgumentException("size tối đa là 100");
         }
 
-        List<UUID> allowedSellers = publicProductSupport.resolveAllowedSellers(sellerId);
-        if (allowedSellers.isEmpty()) {
-            return ApiPageResponse.of(
-                    Collections.emptyList(),
-                    PageMetaResponse.builder()
-                            .page(pageable.getPageNumber() + 1)
-                            .size(pageable.getPageSize())
-                            .totalItems(0L)
-                            .totalPages(0)
-                            .build()
-            );
-        }
-
-        Specification<Product> spec = ProductSpecification.filterPublic(q, categoryId, sellerId, minPriceVnd, maxPriceVnd, allowedSellers);
-        var ratingSort = pageable.getSort().getOrderFor("ratingAverage");
-        Pageable queryPageable = ratingSort != null
-                ? PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(), org.springframework.data.domain.Sort.by(org.springframework.data.domain.Sort.Direction.DESC, "createdAt"))
-                : pageable;
-        Page<Product> page = productRepository.findAll(spec, queryPageable);
-
-        List<ProductCardResponse> cards = publicProductSupport.toProductCardResponses(page.getContent());
-        if (ratingSort != null) {
-            var comparator = java.util.Comparator.comparing(
-                    ProductCardResponse::getRatingAverage,
-                    java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()));
-            if (ratingSort.isDescending()) {
-                comparator = comparator.reversed();
-            }
-            cards = cards.stream().sorted(comparator).toList();
-        }
-
-        return ApiPageResponse.of(cards, PageMetaResponse.fromPage(page));
+        Page<ProductCardResponse> page = productSearchGateway.searchPublicProducts(
+                new ProductSearchCriteria(q, categoryId, sellerId, minPriceVnd, maxPriceVnd),
+                pageable);
+        return ApiPageResponse.of(page.getContent(), PageMetaResponse.fromPage(page));
     }
 
     @Override
@@ -150,24 +123,12 @@ public class ProductServiceImpl implements ProductService {
 
     @Override
     public List<ProductCardResponse> getRelatedProducts(UUID productId, Integer limit) {
+        return productSearchGateway.getRelatedProducts(productId, limit);
+    }
 
-        Product p = publicProductSupport.requireSellablePublicProduct(productId);
-
-        int fetchLimit = (limit != null && limit > 0) ? Math.min(limit, 20) : 8;
-
-        List<Product> related = productRepository.findByCategoryIdAndStatusAndProductIdNot(
-                p.getCategoryId(), ProductStatus.SELLING, productId, PageRequest.of(0, fetchLimit));
-        if (related.isEmpty()) {
-            return Collections.emptyList();
-        }
-
-        Map<UUID, Boolean> sellableMap = identityClientAdapter.getSellableMap(
-                related.stream().map(Product::getSellerId).distinct().toList());
-        List<Product> sellableRelated = related.stream()
-                .filter(r -> Boolean.TRUE.equals(sellableMap.get(r.getSellerId())))
-                .toList();
-
-        return publicProductSupport.toProductCardResponses(sellableRelated);
+    @Override
+    public List<ProductCardResponse> getAlternativeProducts(UUID productId, Integer limit) {
+        return productSearchGateway.getAlternativeProducts(productId, limit);
     }
 
     @Override
@@ -258,10 +219,10 @@ public class ProductServiceImpl implements ProductService {
                     .media(request.getMedia())
                     .build());
             saleEvidence.record(created.getProductId(), sellerId, ProductStatus.HIDDEN);
+            productSearchOutbox.enqueue(created.getProductId(), "PRODUCT_CREATED");
             return created.getProductId();
         });
         inventoryProvision.deliver(productId);
-        eventPublisher.publishEvent(new ProductChangedEvent(productId));
         return getSellerProductDetail(sellerId, productId);
     }
 
@@ -296,9 +257,7 @@ public class ProductServiceImpl implements ProductService {
         p.setMedia(request.getMedia());
 
         Product updated = productRepository.save(p);
-        if (updated.getStatus() == ProductStatus.SELLING) {
-            eventPublisher.publishEvent(new ProductChangedEvent(productId));
-        }
+        productSearchOutbox.enqueue(updated.getProductId(), "PRODUCT_UPDATED");
         InventoryDetailDto inv = orderInventoryClientAdapter.getDetailMap(List.of(productId)).get(productId);
 
         return toSellerProductResponse(updated, category.getCategoryName(), inv);
@@ -329,9 +288,7 @@ public class ProductServiceImpl implements ProductService {
         p.setStatus(request.getStatus());
         Product updated = productRepository.saveAndFlush(p);
         saleEvidence.record(updated.getProductId(), updated.getSellerId(), updated.getStatus());
-        if (updated.getStatus() == ProductStatus.SELLING) {
-            eventPublisher.publishEvent(new ProductChangedEvent(productId));
-        }
+        productSearchOutbox.enqueue(updated.getProductId(), "PRODUCT_STATUS_CHANGED");
 
         String catName = categoryRepository.findById(p.getCategoryId()).map(Category::getCategoryName).orElse("N/A");
         InventoryDetailDto inv = orderInventoryClientAdapter.getDetailMap(List.of(productId)).get(productId);
@@ -415,6 +372,7 @@ public class ProductServiceImpl implements ProductService {
         saleEvidence.record(saved.getProductId(), saved.getSellerId(), saved.getStatus());
         auditTrail.record(actorUserId, AdminAuditTrail.Action.REMOVE, AdminAuditTrail.Target.PRODUCT,
                 saved.getProductId(), reason, before, auditState(saved));
+        productSearchOutbox.enqueue(saved.getProductId(), "PRODUCT_REMOVED");
 
         try {
             notificationClient.sendNotification(CreateNotificationInternalRequest.builder()
@@ -482,6 +440,7 @@ public class ProductServiceImpl implements ProductService {
         saleEvidence.record(saved.getProductId(), saved.getSellerId(), saved.getStatus());
         auditTrail.record(actorUserId, AdminAuditTrail.Action.RESTORE, AdminAuditTrail.Target.PRODUCT,
                 saved.getProductId(), null, before, auditState(saved));
+        productSearchOutbox.enqueue(saved.getProductId(), "PRODUCT_RESTORED");
 
         String catName = categoryRepository.findById(p.getCategoryId()).map(Category::getCategoryName).orElse("N/A");
         int availableQty = orderInventoryClientAdapter.getAvailabilityMap(List.of(productId)).getOrDefault(productId, 0);
