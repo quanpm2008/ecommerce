@@ -11,6 +11,7 @@ import com.example.product_service.ai.dto.ParsedSearchIntent;
 import com.example.product_service.ai.repository.ProductVectorJdbcRepository;
 import com.example.product_service.category.enums.CategoryStatus;
 import com.example.product_service.category.repository.CategoryRepository;
+import com.example.product_service.common.RequestContextAsync;
 import com.example.product_service.common.response.ApiPageResponse;
 import com.example.product_service.common.response.PageMetaResponse;
 import com.example.product_service.product.dto.response.ProductCardResponse;
@@ -27,13 +28,14 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.regex.Pattern;
 
 /**
@@ -59,7 +61,6 @@ public class ProductAiSearchService {
     private final AiProviderClient aiProviderClient;
     private final AiProperties aiProperties;
 
-    @Transactional(readOnly = true)
     public AiSearchResponse aiSearch(AiSearchRequest request) {
         String rawQuery = request.getQuery() != null ? request.getQuery().trim() : "";
         int page = request.getPage() != null ? request.getPage() : 1;
@@ -81,13 +82,13 @@ public class ProductAiSearchService {
             return fallbackResponse(request, null, defaultPageable, false);
         }
 
+        if (!aiProviderClient.isAvailable()) {
+            return fallbackResponse(request, rawQuery, defaultPageable, true);
+        }
+
         List<UUID> allowedSellers = publicProductSupport.resolveAllowedSellers(request.getSellerId());
         if (allowedSellers.isEmpty()) {
             return emptyResponse(rawQuery, request, page, size, false);
-        }
-
-        if (!aiProviderClient.isAvailable()) {
-            return fallbackResponse(request, rawQuery, defaultPageable, true);
         }
 
         try {
@@ -132,9 +133,12 @@ public class ProductAiSearchService {
 
         int candidateLimit = Math.min(100, Math.max(50, page * size * 2));
 
-        List<UUID> keywordIds = findKeywordCandidates(
-                semanticQuery, rawQuery, effectiveCategoryId, request.getSellerId(),
-                effectiveMinPrice, effectiveMaxPrice, allowedSellers, candidateLimit);
+        final UUID finalCat = effectiveCategoryId;
+        final Long finalMinPrice = effectiveMinPrice;
+        final Long finalMaxPrice = effectiveMaxPrice;
+        CompletableFuture<List<UUID>> keywordFuture = RequestContextAsync.supplyAsync(() -> findKeywordCandidates(
+                semanticQuery, rawQuery, finalCat, request.getSellerId(),
+                finalMinPrice, finalMaxPrice, allowedSellers, candidateLimit));
 
         float[] queryVector = aiProviderClient.embedText(semanticQuery, EmbeddingTaskType.RETRIEVAL_QUERY);
         List<UUID> vectorIds = vectorJdbcRepository.findNearestSellableProductIds(
@@ -145,6 +149,16 @@ public class ProductAiSearchService {
                 effectiveMaxPrice,
                 aiProperties.getMaxVectorDistance(),
                 candidateLimit);
+
+        List<UUID> keywordIds;
+        try {
+            keywordIds = keywordFuture.join();
+        } catch (CompletionException ce) {
+            if (ce.getCause() instanceof RuntimeException re) {
+                throw re;
+            }
+            throw ce;
+        }
 
         List<UUID> fusedIds = fuseByRrf(keywordIds, vectorIds);
         int totalItems = fusedIds.size();

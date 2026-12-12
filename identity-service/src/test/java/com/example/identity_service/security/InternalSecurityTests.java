@@ -46,6 +46,12 @@ class InternalSecurityTests extends EndpointTestSupport {
 		internal(HttpMethod.GET, eligibility, null, NOTIFICATION_TOKEN, null).andExpect(status().isForbidden());
 		internal(HttpMethod.GET, "/sellers/status?ids=" + UUID.randomUUID(), null, GATEWAY_TOKEN, null)
 				.andExpect(status().isForbidden());
+		internal(HttpMethod.GET, "/sellers/public?ids=" + UUID.randomUUID(), null, PRODUCT_TOKEN, null)
+				.andExpect(status().isOk());
+		internal(HttpMethod.GET, "/sellers/public?ids=" + UUID.randomUUID(), null, ORDER_TOKEN, null)
+				.andExpect(status().isForbidden());
+		internal(HttpMethod.GET, "/sellers/public?ids=" + UUID.randomUUID(), null, null, null)
+				.andExpect(status().isUnauthorized());
 	}
 
 	@Test

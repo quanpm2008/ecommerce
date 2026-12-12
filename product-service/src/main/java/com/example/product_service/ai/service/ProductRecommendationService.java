@@ -14,13 +14,14 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -47,7 +48,6 @@ public class ProductRecommendationService {
      * Returns related SELLING products ordered by semantic vector similarity (with IN_STOCK prioritized),
      * falling back to same-category products if no READY embedding is available.
      */
-    @Transactional(readOnly = true)
     public List<ProductCardResponse> getRelatedProducts(UUID productId, Integer limit) {
         publicProductSupport.requireSellablePublicProduct(productId);
         int fetchLimit = clampLimit(limit, DEFAULT_RELATED_LIMIT);
@@ -80,7 +80,6 @@ public class ProductRecommendationService {
      * Returns strictly IN_STOCK alternative SELLING products (UC-B01.ALT-02), prioritizing +/-30% price band
      * and semantic similarity, falling back to same-category IN_STOCK products when embeddings are unavailable.
      */
-    @Transactional(readOnly = true)
     public List<ProductCardResponse> getAlternativeProducts(UUID productId, Integer limit) {
         Product source = publicProductSupport.requireSellablePublicProduct(productId);
         int fetchLimit = clampLimit(limit, DEFAULT_ALTERNATIVE_LIMIT);
@@ -99,13 +98,15 @@ public class ProductRecommendationService {
                 int bandCandidates = Math.max(fetchLimit * 5, 30);
                 List<UUID> nearIds = vectorJdbcRepository.findNearestNeighborsForProduct(
                         productId, allowedSellers, null, minBand, maxBand, null, bandCandidates);
-                appendInStockCards(collected, publicProductSupport.loadOrderedProductCards(nearIds), productId, fetchLimit);
+                appendCards(collected, publicProductSupport.loadOrderedInStockProductCards(
+                        nearIds, excludedIds(productId, collected), fetchLimit));
 
                 if (collected.size() < fetchLimit) {
                     int wideCandidates = Math.max(fetchLimit * 6, 40);
                     List<UUID> wideIds = vectorJdbcRepository.findNearestNeighborsForProduct(
                             productId, allowedSellers, null, null, null, null, wideCandidates);
-                    appendInStockCards(collected, publicProductSupport.loadOrderedProductCards(wideIds), productId, fetchLimit);
+                    appendCards(collected, publicProductSupport.loadOrderedInStockProductCards(
+                            wideIds, excludedIds(productId, collected), fetchLimit - collected.size()));
                 }
             } catch (RuntimeException ex) {
                 log.warn("Vector alternatives lookup failed for product {}, falling back to category: {}", productId, ex.getMessage());
@@ -133,28 +134,27 @@ public class ProductRecommendationService {
         Specification<Product> bandSpec = ProductSpecification.filterPublic(
                 null, source.getCategoryId(), null, minBand, maxBand, allowedSellers);
         List<Product> bandProducts = productRepository.findAll(bandSpec, pageable).getContent();
-        appendInStockCards(collected, publicProductSupport.toProductCardResponses(bandProducts), source.getProductId(), fetchLimit);
+        appendCards(collected, publicProductSupport.toInStockProductCardResponses(
+                bandProducts, excludedIds(source.getProductId(), collected), fetchLimit - collected.size()));
 
         if (collected.size() < fetchLimit) {
             Specification<Product> wideSpec = ProductSpecification.filterPublic(
                     null, source.getCategoryId(), null, null, null, allowedSellers);
             List<Product> wideProducts = productRepository.findAll(wideSpec, pageable).getContent();
-            appendInStockCards(collected, publicProductSupport.toProductCardResponses(wideProducts), source.getProductId(), fetchLimit);
+            appendCards(collected, publicProductSupport.toInStockProductCardResponses(
+                    wideProducts, excludedIds(source.getProductId(), collected), fetchLimit - collected.size()));
         }
     }
 
-    private void appendInStockCards(
-            Map<UUID, ProductCardResponse> collected,
-            List<ProductCardResponse> candidates,
-            UUID excludedProductId,
-            int fetchLimit) {
-        for (ProductCardResponse card : candidates) {
-            if (collected.size() >= fetchLimit) {
-                break;
-            }
-            if (!card.getProductId().equals(excludedProductId) && IN_STOCK.equals(card.getStockStatus())) {
-                collected.putIfAbsent(card.getProductId(), card);
-            }
+    private static Set<UUID> excludedIds(UUID sourceProductId, Map<UUID, ProductCardResponse> collected) {
+        Set<UUID> excluded = new HashSet<>(collected.keySet());
+        excluded.add(sourceProductId);
+        return excluded;
+    }
+
+    private void appendCards(Map<UUID, ProductCardResponse> collected, List<ProductCardResponse> cards) {
+        for (ProductCardResponse card : cards) {
+            collected.putIfAbsent(card.getProductId(), card);
         }
     }
 

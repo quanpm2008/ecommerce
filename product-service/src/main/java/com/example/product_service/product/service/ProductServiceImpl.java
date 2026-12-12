@@ -11,6 +11,7 @@ import com.example.product_service.client.notification.dto.CreateNotificationInt
 import com.example.product_service.client.order.OrderInventoryClientAdapter;
 import com.example.product_service.client.order.dto.InventoryDetailDto;
 import com.example.product_service.common.AdminAuditTrail;
+import com.example.product_service.common.RequestContextAsync;
 import com.example.product_service.common.response.ApiPageResponse;
 import com.example.product_service.common.response.PageMetaResponse;
 import com.example.product_service.media.service.S3MediaStorage;
@@ -68,7 +69,6 @@ public class ProductServiceImpl implements ProductService {
     private final ApplicationEventPublisher eventPublisher;
 
     @Override
-    @Transactional(readOnly = true)
     public ApiPageResponse<ProductCardResponse> searchPublicProducts(
             String q, UUID categoryId, UUID sellerId, Long minPriceVnd, Long maxPriceVnd, Pageable pageable) {
 
@@ -149,7 +149,6 @@ public class ProductServiceImpl implements ProductService {
     }
 
     @Override
-    @Transactional(readOnly = true)
     public List<ProductCardResponse> getRelatedProducts(UUID productId, Integer limit) {
 
         Product p = publicProductSupport.requireSellablePublicProduct(productId);
@@ -341,23 +340,39 @@ public class ProductServiceImpl implements ProductService {
     }
 
     @Override
-    @Transactional(readOnly = true)
     public ApiPageResponse<AdminProductResponse> searchAdminProducts(
             String q, UUID sellerId, UUID categoryId, ProductStatus status, Pageable pageable) {
 
         Specification<Product> spec = ProductSpecification.filterAdmin(q, sellerId, categoryId, status);
 
         Page<Product> page = productRepository.findAll(spec, pageable);
+        List<Product> content = page.getContent();
+        if (content.isEmpty()) {
+            return ApiPageResponse.of(Collections.emptyList(), PageMetaResponse.fromPage(page));
+        }
 
-        Map<UUID, Integer> availabilityMap = orderInventoryClientAdapter.getAvailabilityMap(
-                page.getContent().stream().map(Product::getProductId).toList());
+        List<UUID> productIds = content.stream().map(Product::getProductId).toList();
+        List<UUID> sellerIds = content.stream().map(Product::getSellerId).distinct().toList();
+        List<UUID> categoryIds = content.stream().map(Product::getCategoryId).distinct().toList();
 
-        Map<UUID, String> catNames = categoryRepository.findAllById(
-                        page.getContent().stream().map(Product::getCategoryId).distinct().toList())
+        var availabilityFuture = RequestContextAsync.supplyAsync(
+                () -> orderInventoryClientAdapter.getAvailabilityMap(productIds));
+        var sellerNamesFuture = RequestContextAsync.supplyAsync(
+                () -> identityClientAdapter.getSellerNames(sellerIds));
+        Map<UUID, ReviewSummaryDto> reviewSummaries = reviewService.getProductReviewSummaries(productIds);
+        Map<UUID, String> catNames = categoryRepository.findAllById(categoryIds)
                 .stream().collect(Collectors.toMap(Category::getCategoryId, Category::getCategoryName));
+        Map<UUID, Integer> availabilityMap = availabilityFuture.join();
+        Map<UUID, String> sellerNames = sellerNamesFuture.join();
 
-        List<AdminProductResponse> responses = page.getContent().stream()
-                .map(p -> toAdminProductResponse(p, catNames.get(p.getCategoryId()), availabilityMap.getOrDefault(p.getProductId(), 0), false))
+        List<AdminProductResponse> responses = content.stream()
+                .map(p -> toAdminProductResponse(
+                        p,
+                        catNames.get(p.getCategoryId()),
+                        availabilityMap.getOrDefault(p.getProductId(), 0),
+                        reviewSummaries.get(p.getProductId()),
+                        sellerNames.getOrDefault(p.getSellerId(), "Gian hàng"),
+                        false))
                 .toList();
 
         return ApiPageResponse.of(responses, PageMetaResponse.fromPage(page));
@@ -537,6 +552,17 @@ public class ProductServiceImpl implements ProductService {
 
         ReviewSummaryDto summary = reviewService.getProductReviewSummary(p.getProductId());
         SellerPublicDto seller = identityClientAdapter.getSellerPublic(p.getSellerId());
+        String sellerName = seller != null ? seller.getSellerName() : "Gian hàng";
+        return toAdminProductResponse(p, catName, availableQty, summary, sellerName, includeDetail);
+    }
+
+    private AdminProductResponse toAdminProductResponse(
+            Product p,
+            String catName,
+            int availableQty,
+            ReviewSummaryDto summary,
+            String sellerName,
+            boolean includeDetail) {
 
         OffsetDateTime restoreDeadline = null;
         Integer daysLeft = null;
@@ -551,11 +577,11 @@ public class ProductServiceImpl implements ProductService {
                 .productName(p.getProductName())
                 .priceVnd(p.getPriceVnd())
                 .coverImageUrl(s3MediaStorage.resolveReadUrl(productValidator.resolveCoverImageUrl(p.getMedia())))
-                .ratingAverage(summary.getRatingAverage())
-                .ratingCount(summary.getRatingCount())
+                .ratingAverage(summary != null ? summary.getRatingAverage() : 0.0)
+                .ratingCount(summary != null ? summary.getRatingCount() : 0L)
                 .stockStatus(availableQty > 0 ? "IN_STOCK" : "OUT_OF_STOCK")
                 .sellerId(p.getSellerId())
-                .sellerName(seller != null ? seller.getSellerName() : "Gian hàng")
+                .sellerName(sellerName)
                 .status(p.getStatus())
                 .categoryName(catName)
                 .removalReason(p.getRemovalReason())

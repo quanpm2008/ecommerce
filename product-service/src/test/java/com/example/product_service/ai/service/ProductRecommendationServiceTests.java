@@ -120,21 +120,14 @@ class ProductRecommendationServiceTests {
         when(vectorJdbcRepository.findNearestNeighborsForProduct(
                 eq(sourceId), eq(List.of(sellerId)), isNull(), eq(700_000L), eq(1_300_000L), isNull(), anyInt()))
                 .thenReturn(List.of(outInBandId, inBandId));
-        when(publicProductSupport.loadOrderedProductCards(List.of(outInBandId, inBandId)))
-                .thenReturn(List.of(
-                        ProductCardResponse.builder().productId(outInBandId).stockStatus("OUT_OF_STOCK").build(),
-                        ProductCardResponse.builder().productId(inBandId).stockStatus("IN_STOCK").build()
-                ));
+        when(publicProductSupport.loadOrderedInStockProductCards(eq(List.of(outInBandId, inBandId)), anySet(), eq(2)))
+                .thenReturn(List.of(ProductCardResponse.builder().productId(inBandId).stockStatus("IN_STOCK").build()));
 
         when(vectorJdbcRepository.findNearestNeighborsForProduct(
                 eq(sourceId), eq(List.of(sellerId)), isNull(), isNull(), isNull(), isNull(), anyInt()))
                 .thenReturn(List.of(outInBandId, inBandId, wideInStockId));
-        when(publicProductSupport.loadOrderedProductCards(List.of(outInBandId, inBandId, wideInStockId)))
-                .thenReturn(List.of(
-                        ProductCardResponse.builder().productId(outInBandId).stockStatus("OUT_OF_STOCK").build(),
-                        ProductCardResponse.builder().productId(inBandId).stockStatus("IN_STOCK").build(),
-                        ProductCardResponse.builder().productId(wideInStockId).stockStatus("IN_STOCK").build()
-                ));
+        when(publicProductSupport.loadOrderedInStockProductCards(eq(List.of(outInBandId, inBandId, wideInStockId)), anySet(), eq(1)))
+                .thenReturn(List.of(ProductCardResponse.builder().productId(wideInStockId).stockStatus("IN_STOCK").build()));
 
         List<ProductCardResponse> result = service.getAlternativeProducts(sourceId, 2);
         assertEquals(List.of(inBandId, wideInStockId),
@@ -159,10 +152,8 @@ class ProductRecommendationServiceTests {
         Product pOut = Product.builder().productId(outCatId).categoryId(categoryId).priceVnd(480_000L).status(ProductStatus.SELLING).build();
         when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(pOut, pIn)));
-        when(publicProductSupport.toProductCardResponses(anyList())).thenReturn(List.of(
-                ProductCardResponse.builder().productId(outCatId).stockStatus("OUT_OF_STOCK").build(),
-                ProductCardResponse.builder().productId(inCatId).stockStatus("IN_STOCK").build()
-        ));
+        when(publicProductSupport.toInStockProductCardResponses(anyList(), anySet(), eq(1)))
+                .thenReturn(List.of(ProductCardResponse.builder().productId(inCatId).stockStatus("IN_STOCK").build()));
 
         List<ProductCardResponse> result = service.getAlternativeProducts(sourceId, 1);
         assertEquals(List.of(inCatId), result.stream().map(ProductCardResponse::getProductId).toList());
@@ -186,17 +177,15 @@ class ProductRecommendationServiceTests {
         when(vectorJdbcRepository.findNearestNeighborsForProduct(
                 eq(sourceId), eq(List.of(sellerId)), isNull(), isNull(), isNull(), isNull(), anyInt()))
                 .thenReturn(List.of(vecInId));
-        when(publicProductSupport.loadOrderedProductCards(List.of(vecInId)))
+        when(publicProductSupport.loadOrderedInStockProductCards(eq(List.of(vecInId)), anySet(), eq(2)))
                 .thenReturn(List.of(ProductCardResponse.builder().productId(vecInId).stockStatus("IN_STOCK").build()));
 
         Product pVec = Product.builder().productId(vecInId).categoryId(categoryId).priceVnd(520_000L).status(ProductStatus.SELLING).build();
         Product pCat = Product.builder().productId(catInId).categoryId(categoryId).priceVnd(550_000L).status(ProductStatus.SELLING).build();
         when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(pVec, pCat)));
-        when(publicProductSupport.toProductCardResponses(anyList())).thenReturn(List.of(
-                ProductCardResponse.builder().productId(vecInId).stockStatus("IN_STOCK").build(),
-                ProductCardResponse.builder().productId(catInId).stockStatus("IN_STOCK").build()
-        ));
+        when(publicProductSupport.toInStockProductCardResponses(anyList(), anySet(), eq(1)))
+                .thenReturn(List.of(ProductCardResponse.builder().productId(catInId).stockStatus("IN_STOCK").build()));
 
         List<ProductCardResponse> result = service.getAlternativeProducts(sourceId, 2);
         assertEquals(List.of(vecInId, catInId), result.stream().map(ProductCardResponse::getProductId).toList());

@@ -110,6 +110,17 @@ class ProductAiSearchServiceTests {
     }
 
     @Test
+    void skipsDuplicateAllowedSellersLookupWhenAiDisabled() {
+        when(aiProviderClient.isAvailable()).thenReturn(false);
+        when(productService.searchPublicProducts(eq("ao thun"), isNull(), isNull(), isNull(), isNull(), any(Pageable.class)))
+                .thenReturn(ApiPageResponse.of(List.of(), PageMetaResponse.of(1, 20, 0L, 0)));
+
+        AiSearchResponse response = service.aiSearch(AiSearchRequest.builder().query("ao thun").build());
+        assertTrue(response.isFallbackUsed());
+        verify(publicProductSupport, never()).resolveAllowedSellers(any());
+    }
+
+    @Test
     void explicitFiltersOverrideAiParsedFiltersAndFuseByRrf() {
         UUID sellerId = UUID.randomUUID();
         UUID aiCategory = UUID.randomUUID();

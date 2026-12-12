@@ -2554,6 +2554,71 @@
         "tags" : [ "Internal" ]
       }
     },
+    "/internal/v1/identity/sellers/public" : {
+      "get" : {
+        "description" : "1–100 ids, comma-separated. One entry per known id in request order with shop name only; unknown ids are left out.\n\n**Callers:** `product-service`",
+        "operationId" : "sellerPublicSummaries",
+        "parameters" : [ {
+          "in" : "query",
+          "name" : "ids",
+          "required" : true,
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string",
+              "format" : "uuid"
+            }
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiResponseListSellerPublicSummary"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "- `VALIDATION_ERROR`: Invalid request data"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "- `UNAUTHENTICATED`: Not logged in or token is invalid\n- `TOKEN_EXPIRED`: Access token has expired\n- `TOKEN_STALE`: Access token permissions are out of date; refresh the token"
+          },
+          "403" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "- `FORBIDDEN`: You do not have permission to perform this action"
+          }
+        },
+        "security" : [ {
+          "serviceToken" : [ ]
+        } ],
+        "summary" : "Public seller names",
+        "tags" : [ "Internal" ]
+      }
+    },
     "/internal/v1/identity/sellers/sale-evidence" : {
       "post" : {
         "description" : "**Permission:** `service:order-service`",
@@ -3186,6 +3251,20 @@
             "type" : "array",
             "items" : {
               "$ref" : "#/components/schemas/SellerPublic"
+            }
+          },
+          "meta" : {
+            "description" : "Lists: { page, size, totalItems, totalPages }; some endpoints add their own, e.g. { maxAddresses } or { sourceVersion, fetchedAt }. Absent otherwise."
+          }
+        }
+      },
+      "ApiResponseListSellerPublicSummary" : {
+        "type" : "object",
+        "properties" : {
+          "data" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/SellerPublicSummary"
             }
           },
           "meta" : {
@@ -4007,6 +4086,18 @@
           "logoUrl" : {
             "type" : "string"
           },
+          "sellerId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "sellerName" : {
+            "type" : "string"
+          }
+        }
+      },
+      "SellerPublicSummary" : {
+        "type" : "object",
+        "properties" : {
           "sellerId" : {
             "type" : "string",
             "format" : "uuid"

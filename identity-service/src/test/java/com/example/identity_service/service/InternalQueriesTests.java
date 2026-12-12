@@ -189,6 +189,29 @@ class InternalQueriesTests extends EndpointTestSupport {
 				.andExpect(status().isForbidden());
 	}
 
+	@Test
+	void sellerPublicSummariesReturnNamesInOrderWithoutPii() throws Exception {
+		Session first = approvedSeller();
+		Session second = pendingSeller();
+		UUID unknown = UUID.randomUUID();
+
+		internal(HttpMethod.GET, "/sellers/public?ids=" + second.userId() + "," + unknown + "," + first.userId()
+				+ "," + second.userId(), null, PRODUCT_TOKEN, null)
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[*].sellerId", contains(second.userId().toString(), first.userId().toString())))
+				.andExpect(jsonPath("$.data[0].sellerName").isString())
+				.andExpect(jsonPath("$.data[1].sellerName").isString())
+				.andExpect(content().string(not(containsString("@example.test"))));
+
+		String tooMany = Stream.generate(UUID::randomUUID).limit(101).map(UUID::toString)
+				.collect(Collectors.joining(","));
+		internal(HttpMethod.GET, "/sellers/public?ids=" + tooMany, null, PRODUCT_TOKEN, null)
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.details[0].field").value("ids"));
+		internal(HttpMethod.GET, "/sellers/public?ids=", null, PRODUCT_TOKEN, null)
+				.andExpect(status().isBadRequest());
+	}
+
 	private String createAddress(Session customer) throws Exception {
 		return read(body(call(HttpMethod.POST, "/customers/me/addresses", json("recipientName", "Le Van D",
 				"recipientPhone", uniquePhone(), "provinceCode", HANOI, "wardCode", BA_DINH, "addressDetail",

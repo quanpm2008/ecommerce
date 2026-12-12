@@ -43,6 +43,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 		"identity.internal.clients.order-service=" + EndpointTestSupport.ORDER_TOKEN,
 		"identity.internal.clients.notification-service=" + EndpointTestSupport.NOTIFICATION_TOKEN,
 		"identity.internal.clients.gateway-service=" + EndpointTestSupport.GATEWAY_TOKEN,
+		"identity.internal.clients.product-service=" + EndpointTestSupport.PRODUCT_TOKEN,
 		"identity.internal.clients.payment-service=too-short" })
 @AutoConfigureMockMvc
 @Import({ TestcontainersConfiguration.class, TestClockConfiguration.class, SeaweedfsTestConfiguration.class,
@@ -59,6 +60,8 @@ public abstract class EndpointTestSupport {
 	protected static final String NOTIFICATION_TOKEN = "notification-service-test-token-0123456789";
 
 	protected static final String GATEWAY_TOKEN = "gateway-service-test-token-0123456789abcdef";
+
+	protected static final String PRODUCT_TOKEN = "product-service-test-token-0123456789abcdef";
 
 	@Autowired
 	protected MockMvc mvc;

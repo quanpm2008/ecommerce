@@ -55,6 +55,18 @@ public class InternalQueries {
 	private final Clock clock;
 
 	/**
+	 * Shop names for known seller IDs (1–100), in request order; unknown ids are left out.
+	 */
+	@Transactional(readOnly = true)
+	public List<SellerPublicSummary> sellerPublicSummaries(List<UUID> sellerIds) {
+		Map<UUID, Seller> found = sellers.findWithUserByIdIn(sellerIds).stream()
+				.collect(Collectors.toMap(Seller::getSellerId, Function.identity()));
+		return sellerIds.stream().distinct().filter(found::containsKey)
+				.map(id -> new SellerPublicSummary(id, found.get(id).getUser().getFullName()))
+				.toList();
+	}
+
+	/**
 	 * One entry per known id, in request order; unknown ids are left out. {@code sellable} is G-06: User ACTIVE,
 	 * Seller APPROVED + ACTIVE and the SELLER role held. No PII.
 	 */
@@ -142,6 +154,9 @@ public class InternalQueries {
 
 	public record SellerStatusView(UUID sellerId, UUID userId, UserStatus userStatus,
 			SellerApprovalStatus approvalStatus, SellerStatus status, boolean sellerRoleActive, boolean sellable) {
+	}
+
+	public record SellerPublicSummary(UUID sellerId, String sellerName) {
 	}
 
 	public record CheckoutEligibility(UUID userId, UserStatus userStatus, CustomerStatus customerStatus,

@@ -2,8 +2,8 @@ package com.example.product_service.product.service;
 
 import com.example.product_service.client.identity.IdentityClientAdapter;
 import com.example.product_service.client.order.OrderInventoryClientAdapter;
+import com.example.product_service.common.RequestContextAsync;
 import com.example.product_service.media.service.S3MediaStorage;
-import com.example.product_service.product.dto.SellerPublicDto;
 import com.example.product_service.product.dto.response.ProductCardResponse;
 import com.example.product_service.product.entity.Product;
 import com.example.product_service.product.enums.ProductStatus;
@@ -20,7 +20,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Shared helper for enforcing G-06 sellable-seller filtering and building public {@link ProductCardResponse} items.
@@ -28,6 +30,8 @@ import java.util.UUID;
 @Component
 @RequiredArgsConstructor
 public class PublicProductSupport {
+
+    private static final String DEFAULT_SELLER_NAME = "Gian hàng";
 
     private final ProductRepository productRepository;
     private final ReviewService reviewService;
@@ -71,6 +75,69 @@ public class PublicProductSupport {
      * Fetches products by ID while preserving caller ranking order and enriches them into {@link ProductCardResponse}.
      */
     public List<ProductCardResponse> loadOrderedProductCards(List<UUID> orderedIds) {
+        return toProductCardResponses(loadOrderedProducts(orderedIds));
+    }
+
+    /**
+     * Fetches candidate products in ranking order, keeps only up to {@code limit} IN_STOCK items (excluding
+     * {@code excludedProductIds}), and enriches only those selected items.
+     */
+    public List<ProductCardResponse> loadOrderedInStockProductCards(
+            List<UUID> orderedIds, Set<UUID> excludedProductIds, int limit) {
+        return toInStockProductCardResponses(loadOrderedProducts(orderedIds), excludedProductIds, limit);
+    }
+
+    /**
+     * Filters {@code candidates} to IN_STOCK items first using a single availability batch, then enriches at most
+     * {@code limit} selected products with batch review summaries and seller names.
+     */
+    public List<ProductCardResponse> toInStockProductCardResponses(
+            List<Product> candidates, Set<UUID> excludedProductIds, int limit) {
+        if (candidates == null || candidates.isEmpty() || limit <= 0) {
+            return Collections.emptyList();
+        }
+        Set<UUID> excluded = excludedProductIds != null ? excludedProductIds : Collections.emptySet();
+        List<Product> eligible = candidates.stream()
+                .filter(p -> p.getProductId() != null && !excluded.contains(p.getProductId()))
+                .toList();
+        if (eligible.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        List<UUID> eligibleIds = eligible.stream().map(Product::getProductId).toList();
+        Map<UUID, Integer> availabilityMap = orderInventoryClientAdapter.getAvailabilityMap(eligibleIds);
+        List<Product> selected = eligible.stream()
+                .filter(p -> availabilityMap.getOrDefault(p.getProductId(), 0) > 0)
+                .limit(limit)
+                .toList();
+        if (selected.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return enrichWithKnownAvailability(selected, availabilityMap);
+    }
+
+    /**
+     * Enriches public products with live availability, review summary, and seller display name in parallel batches.
+     */
+    public List<ProductCardResponse> toProductCardResponses(List<Product> products) {
+        if (products == null || products.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<UUID> productIds = products.stream().map(Product::getProductId).toList();
+        List<UUID> sellerIds = products.stream().map(Product::getSellerId).filter(Objects::nonNull).distinct().toList();
+
+        CompletableFuture<Map<UUID, Integer>> availabilityFuture = RequestContextAsync.supplyAsync(
+                () -> orderInventoryClientAdapter.getAvailabilityMap(productIds));
+        CompletableFuture<Map<UUID, String>> sellerNamesFuture = RequestContextAsync.supplyAsync(
+                () -> identityClientAdapter.getSellerNames(sellerIds));
+        Map<UUID, ReviewSummaryDto> reviewSummaries = reviewService.getProductReviewSummaries(productIds);
+
+        Map<UUID, Integer> availabilityMap = availabilityFuture.join();
+        Map<UUID, String> sellerNames = sellerNamesFuture.join();
+        return mapProductCards(products, availabilityMap, reviewSummaries, sellerNames);
+    }
+
+    private List<Product> loadOrderedProducts(List<UUID> orderedIds) {
         if (orderedIds == null || orderedIds.isEmpty()) {
             return Collections.emptyList();
         }
@@ -78,41 +145,53 @@ public class PublicProductSupport {
         for (Product product : productRepository.findByProductIdIn(orderedIds)) {
             byId.put(product.getProductId(), product);
         }
-        List<Product> orderedProducts = orderedIds.stream()
+        return orderedIds.stream()
                 .map(byId::get)
                 .filter(Objects::nonNull)
                 .toList();
-        return toProductCardResponses(orderedProducts);
     }
 
-    /**
-     * Enriches public products with live availability, review summary, and seller display name.
-     */
-    public List<ProductCardResponse> toProductCardResponses(List<Product> products) {
-        if (products == null || products.isEmpty()) {
-            return Collections.emptyList();
-        }
-        Map<UUID, Integer> availabilityMap = orderInventoryClientAdapter.getAvailabilityMap(
-                products.stream().map(Product::getProductId).toList());
+    private List<ProductCardResponse> enrichWithKnownAvailability(
+            List<Product> selected, Map<UUID, Integer> availabilityMap) {
+        List<UUID> selectedIds = selected.stream().map(Product::getProductId).toList();
+        List<UUID> sellerIds = selected.stream().map(Product::getSellerId).filter(Objects::nonNull).distinct().toList();
+
+        CompletableFuture<Map<UUID, String>> sellerNamesFuture = RequestContextAsync.supplyAsync(
+                () -> identityClientAdapter.getSellerNames(sellerIds));
+        Map<UUID, ReviewSummaryDto> reviewSummaries = reviewService.getProductReviewSummaries(selectedIds);
+        Map<UUID, String> sellerNames = sellerNamesFuture.join();
+        return mapProductCards(selected, availabilityMap, reviewSummaries, sellerNames);
+    }
+
+    private List<ProductCardResponse> mapProductCards(
+            List<Product> products,
+            Map<UUID, Integer> availabilityMap,
+            Map<UUID, ReviewSummaryDto> reviewSummaries,
+            Map<UUID, String> sellerNames) {
         return products.stream()
-                .map(p -> toProductCardResponse(p, availabilityMap.getOrDefault(p.getProductId(), 0)))
+                .map(p -> {
+                    int availableQty = availabilityMap.getOrDefault(p.getProductId(), 0);
+                    ReviewSummaryDto summary = reviewSummaries.get(p.getProductId());
+                    double ratingAverage = summary != null && summary.getRatingAverage() != null
+                            ? summary.getRatingAverage() : 0.0;
+                    long ratingCount = summary != null && summary.getRatingCount() != null
+                            ? summary.getRatingCount() : 0L;
+                    String sellerName = p.getSellerId() != null
+                            ? sellerNames.getOrDefault(p.getSellerId(), DEFAULT_SELLER_NAME)
+                            : DEFAULT_SELLER_NAME;
+                    return ProductCardResponse.builder()
+                            .productId(p.getProductId())
+                            .productName(p.getProductName())
+                            .priceVnd(p.getPriceVnd())
+                            .coverImageUrl(s3MediaStorage.resolveReadUrl(
+                                    productValidator.resolveCoverImageUrl(p.getMedia())))
+                            .ratingAverage(ratingAverage)
+                            .ratingCount(ratingCount)
+                            .stockStatus(availableQty > 0 ? "IN_STOCK" : "OUT_OF_STOCK")
+                            .sellerId(p.getSellerId())
+                            .sellerName(sellerName)
+                            .build();
+                })
                 .toList();
-    }
-
-    public ProductCardResponse toProductCardResponse(Product p, int availableQty) {
-        ReviewSummaryDto summary = reviewService.getProductReviewSummary(p.getProductId());
-        SellerPublicDto seller = identityClientAdapter.getSellerPublic(p.getSellerId());
-
-        return ProductCardResponse.builder()
-                .productId(p.getProductId())
-                .productName(p.getProductName())
-                .priceVnd(p.getPriceVnd())
-                .coverImageUrl(s3MediaStorage.resolveReadUrl(productValidator.resolveCoverImageUrl(p.getMedia())))
-                .ratingAverage(summary.getRatingAverage())
-                .ratingCount(summary.getRatingCount())
-                .stockStatus(availableQty > 0 ? "IN_STOCK" : "OUT_OF_STOCK")
-                .sellerId(p.getSellerId())
-                .sellerName(seller != null ? seller.getSellerName() : "Gian hàng")
-                .build();
     }
 }

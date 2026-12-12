@@ -8,11 +8,28 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 
 @Repository
 public interface ReviewRepository extends JpaRepository<Review, UUID> {
+
+    interface ProductRatingAggregate {
+        UUID getProductId();
+
+        Double getAverageRating();
+
+        Long getRatingCount();
+    }
+
+    @Query("""
+            SELECT r.productId AS productId, AVG(r.rating) AS averageRating, COUNT(r) AS ratingCount
+            FROM Review r
+            WHERE r.productId IN :productIds
+            GROUP BY r.productId
+            """)
+    List<ProductRatingAggregate> aggregateRatingsByProductIds(@Param("productIds") Collection<UUID> productIds);
 
     boolean existsByOrderItemId(UUID orderItemId);
 

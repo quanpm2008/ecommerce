@@ -112,6 +112,51 @@ class ProductServiceImplTests {
     }
 
     @Test
+    void searchPublicProductsBatchesReviewsAndSellerNamesWithoutPerItemCalls() {
+        UUID sellerId = UUID.randomUUID();
+        UUID catId = UUID.randomUUID();
+        UUID p1Id = UUID.randomUUID();
+        UUID p2Id = UUID.randomUUID();
+
+        Product p1 = Product.builder()
+                .productId(p1Id).sellerId(sellerId).categoryId(catId)
+                .productName("Áo thun 1").priceVnd(150_000L).status(ProductStatus.SELLING)
+                .media(List.of(MediaItem.builder().objectKey("1.jpg").mediaType(MediaType.IMAGE).sortOrder(1).isCover(true).build()))
+                .build();
+        Product p2 = Product.builder()
+                .productId(p2Id).sellerId(sellerId).categoryId(catId)
+                .productName("Áo thun 2").priceVnd(200_000L).status(ProductStatus.SELLING)
+                .media(List.of(MediaItem.builder().objectKey("2.jpg").mediaType(MediaType.IMAGE).sortOrder(1).isCover(true).build()))
+                .build();
+
+        when(productRepository.findDistinctSellerIdsByStatus(ProductStatus.SELLING)).thenReturn(List.of(sellerId));
+        when(identityClientAdapter.getSellableMap(List.of(sellerId))).thenReturn(Map.of(sellerId, true));
+        when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(p1, p2), PageRequest.of(0, 20), 2));
+        when(orderInventoryClientAdapter.getAvailabilityMap(List.of(p1Id, p2Id)))
+                .thenReturn(Map.of(p1Id, 5, p2Id, 0));
+        when(identityClientAdapter.getSellerNames(List.of(sellerId)))
+                .thenReturn(Map.of(sellerId, "Shop Batch"));
+        when(reviewService.getProductReviewSummaries(List.of(p1Id, p2Id)))
+                .thenReturn(Map.of(
+                        p1Id, ReviewSummaryDto.builder().ratingAverage(4.6).ratingCount(10L).build(),
+                        p2Id, ReviewSummaryDto.builder().ratingAverage(0.0).ratingCount(0L).build()
+                ));
+
+        var page = service.searchPublicProducts("ao", null, null, null, null, PageRequest.of(0, 20));
+        assertEquals(2, page.getData().size());
+        assertEquals("Shop Batch", page.getData().get(0).getSellerName());
+        assertEquals("IN_STOCK", page.getData().get(0).getStockStatus());
+        assertEquals(4.6, page.getData().get(0).getRatingAverage());
+        assertEquals("OUT_OF_STOCK", page.getData().get(1).getStockStatus());
+
+        verify(reviewService, times(1)).getProductReviewSummaries(List.of(p1Id, p2Id));
+        verify(identityClientAdapter, times(1)).getSellerNames(List.of(sellerId));
+        verify(reviewService, never()).getProductReviewSummary(any());
+        verify(identityClientAdapter, never()).getSellerPublic(any());
+    }
+
+    @Test
     void getProductDetailRejectsHiddenAndNonSellableAndCapsMaxPerOrderAt99() {
         UUID productId = UUID.randomUUID();
         UUID sellerId = UUID.randomUUID();

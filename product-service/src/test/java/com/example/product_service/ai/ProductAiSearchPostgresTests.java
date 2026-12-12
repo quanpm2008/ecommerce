@@ -129,6 +129,8 @@ class ProductAiSearchPostgresTests {
         });
         when(identityClientAdapter.getSellerPublic(sellableSeller)).thenReturn(
                 SellerPublicDto.builder().sellerId(sellableSeller).sellerName("Audio Official").build());
+        when(identityClientAdapter.getSellerNames(anyList())).thenReturn(
+                Map.of(sellableSeller, "Audio Official"));
         when(orderInventoryClientAdapter.getAvailabilityMap(anyList())).thenReturn(
                 Map.of(sellingHeadphone.getProductId(), 12, sellingExpensiveLaptop.getProductId(), 3));
     }
@@ -233,6 +235,8 @@ class ProductAiSearchPostgresTests {
         });
         when(identityClientAdapter.getSellerPublic(secondSellableSeller)).thenReturn(
                 SellerPublicDto.builder().sellerId(secondSellableSeller).sellerName("Partner Shop").build());
+        when(identityClientAdapter.getSellerNames(anyList())).thenReturn(
+                Map.of(sellableSeller, "Audio Official", secondSellableSeller, "Partner Shop"));
         when(orderInventoryClientAdapter.getAvailabilityMap(anyList())).thenReturn(Map.of(
                 sellingHeadphone.getProductId(), 0,
                 outOfStockCloserHeadphone.getProductId(), 0,

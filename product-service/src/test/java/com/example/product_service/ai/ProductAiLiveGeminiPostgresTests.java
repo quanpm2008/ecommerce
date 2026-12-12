@@ -111,6 +111,8 @@ class ProductAiLiveGeminiPostgresTests {
         when(identityClientAdapter.getSellableMap(anyList())).thenReturn(Map.of(sellerId, true));
         when(identityClientAdapter.getSellerPublic(sellerId)).thenReturn(
                 SellerPublicDto.builder().sellerId(sellerId).sellerName("Demo Mall").build());
+        when(identityClientAdapter.getSellerNames(anyList())).thenReturn(
+                Map.of(sellerId, "Demo Mall"));
         when(orderInventoryClientAdapter.getAvailabilityMap(anyList())).thenReturn(Map.of(
                 headphone.getProductId(), 0,
                 wiredEarphone.getProductId(), 12,

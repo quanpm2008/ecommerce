@@ -137,13 +137,48 @@ public class ReviewServiceImpl implements ReviewService {
             }
         }
 
-        double roundedAvg = avg != null ? Math.round(avg * 10.0) / 10.0 : 0.0;
+        double roundedAvg = roundOneDecimal(avg);
 
         return ReviewSummaryDto.builder()
                 .ratingAverage(roundedAvg)
                 .ratingCount(count)
                 .countByStar(countByStar)
                 .build();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, ReviewSummaryDto> getProductReviewSummaries(Collection<UUID> productIds) {
+        if (productIds == null || productIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        List<UUID> distinctIds = productIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (distinctIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+
+        Map<UUID, ReviewSummaryDto> result = new HashMap<>(distinctIds.size());
+        for (ReviewRepository.ProductRatingAggregate row : reviewRepository.aggregateRatingsByProductIds(distinctIds)) {
+            long count = row.getRatingCount() != null ? row.getRatingCount() : 0L;
+            result.put(row.getProductId(), ReviewSummaryDto.builder()
+                    .ratingAverage(roundOneDecimal(row.getAverageRating()))
+                    .ratingCount(count)
+                    .countByStar(Collections.emptyMap())
+                    .build());
+        }
+        ReviewSummaryDto empty = ReviewSummaryDto.builder()
+                .ratingAverage(0.0)
+                .ratingCount(0L)
+                .countByStar(Collections.emptyMap())
+                .build();
+        for (UUID id : distinctIds) {
+            result.putIfAbsent(id, empty);
+        }
+        return result;
+    }
+
+    private static double roundOneDecimal(Double avg) {
+        return avg != null ? Math.round(avg * 10.0) / 10.0 : 0.0;
     }
 
     @Override
