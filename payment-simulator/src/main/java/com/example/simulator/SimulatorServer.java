@@ -182,7 +182,7 @@ public final class SimulatorServer implements AutoCloseable {
         if ("GET".equals(method) && parts.length == 3 && "pay".equals(parts[1])) {
             PaymentTransitionResult result = store.refreshExpirationByToken(parts[2], clock.instant());
             if (result.payment() == null) {
-                writeHtml(exchange, 404, PaymentPageRenderer.renderNotFound());
+                writeHtml(exchange, 404, PaymentPageRenderer.renderNotFound(config.frontendReturnBaseUrl()));
                 return;
             }
             if (result.dispatchWebhook()) {
@@ -196,7 +196,7 @@ public final class SimulatorServer implements AutoCloseable {
             ConfirmInput input = readConfirmInput(exchange);
             ConfirmTxResult outcome = store.confirmPayment(token, input.status(), input.errorCode(), clock.instant());
             if (outcome.payment() == null) {
-                writeHtml(exchange, 404, PaymentPageRenderer.renderNotFound());
+                writeHtml(exchange, 404, PaymentPageRenderer.renderNotFound(config.frontendReturnBaseUrl()));
                 return;
             }
             if (outcome.dispatchWebhook()) {
