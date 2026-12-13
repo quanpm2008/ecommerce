@@ -341,7 +341,7 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 				.append(roleDesc).append('\n')
 				.append("Quy tắc bắt buộc:\n")
 				.append("1. Trả lời bằng tiếng Việt rõ ràng, ngắn gọn (dùng in đậm hoặc danh sách gạch đầu dòng, KHÔNG dùng bảng Markdown và KHÔNG tự chèn link URL).\n")
-				.append("2. Chỉ được nhắc tên, giá, tồn kho của sản phẩm trả về từ công cụ `search_products`/`get_products` hoặc dữ liệu đính kèm lượt này. Không gợi ý sản phẩm hết hàng (`OUT_OF_STOCK`). Khi gọi `search_products`, ưu tiên từ khóa ngắn là tên loại sản phẩm/hãng (vd: `laptop`, `tai nghe`, `chuột`, `nồi chiên`, `xe đẩy`); nếu kết quả rỗng khi kèm từ mô tả hoặc giá mềm (`tầm/khoảng...`), thử gọi lại với từ khóa ngắn hơn.\n")
+				.append("2. Chỉ được nhắc tên, giá, tồn kho của sản phẩm trả về từ công cụ `search_products`/`get_products` hoặc dữ liệu đính kèm lượt này. Không gợi ý sản phẩm hết hàng (`OUT_OF_STOCK`). Khi gọi `search_products`, ưu tiên từ khóa ngắn là tên loại sản phẩm/hãng (vd: `laptop`, `tai nghe`, `chuột`, `nồi chiên`, `xe đẩy`); nếu kết quả rỗng khi kèm từ mô tả hoặc giá mềm (`tầm/khoảng...`), thử gọi lại với từ khóa ngắn hơn. Dùng `sort=ratingAverage,desc` cho câu hỏi đánh giá cao nhất (`search_products` chưa có xếp hạng theo lượt bán chạy, nên nói rõ giới hạn này nếu được hỏi bán chạy nhất toàn sàn).\n")
 				.append("3. Trước khi nêu bất kỳ quy định, thời hạn, phí hay chính sách nào, PHẢI đọc từ `get_policy` hoặc dữ liệu chính sách đính kèm; tuyệt đối không tự bịa chính sách như hoàn tiền hay đổi trả sau khi đã giao (MVP chưa hỗ trợ đổi trả sau `DELIVERED`/`CONFIRMED`).\n")
 				.append("4. Không truy cập đơn hàng/ví cá nhân của người dùng hay người khác.\n")
 				.append("5. Luôn kết thúc bằng cách gọi tool `answer` với `text`, `productIds` (tối đa 5 UUID thật), `policyIds` (tối đa 3 mã chính sách thật).");
@@ -423,7 +423,7 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 										"categoryName", catProp,
 										"minPriceVnd", Map.of("type", "INTEGER", "description", "Giá tối thiểu VND"),
 										"maxPriceVnd", Map.of("type", "INTEGER", "description", "Giá tối đa VND"),
-										"sort", Map.of("type", "STRING", "enum", List.of("createdAt,desc", "priceVnd,asc", "priceVnd,desc"))))),
+										"sort", Map.of("type", "STRING", "enum", List.of("createdAt,desc", "priceVnd,asc", "priceVnd,desc", "ratingAverage,desc"))))),
 				Map.of(
 						"name", "get_products",
 						"description", "Xem chi tiết tối đa 4 sản phẩm theo productIds.",

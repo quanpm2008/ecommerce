@@ -303,6 +303,30 @@ class AssistantServiceIntegrationTests {
 		assertThat(LAST_GEMINI_PAYLOAD.get()).contains(PROD_IN_STOCK.toString(), PROD_4.toString(), PROD_5.toString(), PROD_6.toString());
 	}
 
+	@Test
+	void handlesNewestTopRatedAndBestsellerQueriesWithoutNumericNoise() throws Exception {
+		var newest = postChat("cust-a", "{\"message\":\"5 sản phẩm mới nhất\"}");
+		assertThat(newest.statusCode()).isEqualTo(200);
+		assertThat(json.readTree(newest.body()).at("/data/tier").asString()).isEqualTo("TIER_2_RULE");
+		assertThat(json.readTree(newest.body()).at("/data/products").size()).isGreaterThan(0);
+		assertThat(LAST_PRODUCT_QUERY.get()).contains("sort=createdAt,desc").doesNotContain("q=5");
+
+		var topRated = postChat("cust-a", "{\"message\":\"5 sản phẩm có đánh giá cao nhất\"}");
+		assertThat(topRated.statusCode()).isEqualTo(200);
+		assertThat(json.readTree(topRated.body()).at("/data/tier").asString()).isEqualTo("TIER_2_RULE");
+		assertThat(json.readTree(topRated.body()).at("/data/products").size()).isGreaterThan(0);
+		assertThat(json.readTree(topRated.body()).at("/data/answer").asString()).contains("đánh giá cao nhất");
+		assertThat(LAST_PRODUCT_QUERY.get()).contains("sort=ratingAverage,desc").doesNotContain("q=");
+
+		var bestseller = postChat("cust-a", "{\"message\":\"5 sản phẩm bán chạy nhất\"}");
+		assertThat(bestseller.statusCode()).isEqualTo(200);
+		JsonNode bestData = json.readTree(bestseller.body()).path("data");
+		assertThat(bestData.path("tier").asString()).isEqualTo("TIER_2_RULE");
+		assertThat(bestData.path("answer").asString()).contains("chưa hỗ trợ xếp hạng theo số lượng bán chạy");
+		assertThat(bestData.path("products").size()).isGreaterThan(0);
+		assertThat(LAST_PRODUCT_QUERY.get()).contains("sort=ratingAverage,desc").doesNotContain("q=5");
+	}
+
 	private HttpResponse<String> postChat(String token, String jsonBody) throws Exception {
 		return send("POST", "/api/v1/assistant/chat", token, jsonBody);
 	}

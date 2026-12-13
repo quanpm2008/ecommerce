@@ -133,6 +133,8 @@ class GeminiAssistantClientTests {
 
 			JsonNode sentPayload = JSON.readTree(firstRequestBody.get());
 			assertThat(sentPayload.at("/generationConfig/thinkingConfig/thinkingLevel").asString()).isEqualTo("minimal");
+			assertThat(sentPayload.at("/tools/0/functionDeclarations/0/parameters/properties/sort/enum").toString())
+					.contains("ratingAverage,desc");
 
 			JsonNode round2Payload = JSON.readTree(secondRequestBody.get());
 			assertThat(round2Payload.at("/contents/1/parts/0/thoughtSignature").asString()).isEqualTo("sig_abc_1");

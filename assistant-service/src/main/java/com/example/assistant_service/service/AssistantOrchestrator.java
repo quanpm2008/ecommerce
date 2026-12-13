@@ -132,6 +132,18 @@ public class AssistantOrchestrator {
 						"TIER_2_RULE", true, "CATALOG_ERROR", List.of(), List.of(), startNanos);
 			}
 			try {
+				if (Tier2RuleParser.isBestsellerOnlyRequest(message, parsed)) {
+					List<ProductCard> topRated = searchTier2WithSort(parsed, "ratingAverage,desc", principal.bearerToken(), requestId);
+					if (topRated.isEmpty()) {
+						return finishTurn(session, message,
+								"Hiện công cụ tìm kiếm công khai chưa hỗ trợ xếp hạng theo lượt bán chạy và chưa có sản phẩm phù hợp điều kiện bạn chọn.",
+								"TIER_2_RULE", false, null, List.of(), List.of(), startNanos);
+					}
+					String reply = "Hiện công cụ tìm kiếm công khai chưa hỗ trợ xếp hạng theo số lượng bán chạy; bạn có thể tham khảo "
+							+ topRated.size() + " sản phẩm có đánh giá cao nhất đang còn hàng:";
+					return finishTurn(session, message, reply, "TIER_2_RULE",
+							false, null, topRated, List.of(), startNanos);
+				}
 				List<ProductCard> inStock = searchTier2WithRelaxation(parsed, principal.bearerToken(), requestId);
 				if (inStock.isEmpty()) {
 					String emptyReply = buildEmptySearchReply(parsed);
@@ -274,9 +286,14 @@ public class AssistantOrchestrator {
 	}
 
 	private List<ProductCard> searchTier2WithRelaxation(ParsedQuery parsed, String bearerToken, String requestId) {
+		return searchTier2WithSort(parsed, parsed.sort(), bearerToken, requestId);
+	}
+
+	private List<ProductCard> searchTier2WithSort(
+			ParsedQuery parsed, String sort, String bearerToken, String requestId) {
 		List<ProductCard> primary = filterValidStock(catalogClient.searchProducts(
 				parsed.query(), parsed.categoryId(), null,
-				parsed.minPriceVnd(), parsed.maxPriceVnd(), 8, parsed.sort(),
+				parsed.minPriceVnd(), parsed.maxPriceVnd(), 8, sort,
 				bearerToken, requestId), parsed);
 		if (!primary.isEmpty()) {
 			return primary;
@@ -284,7 +301,7 @@ public class AssistantOrchestrator {
 		if (parsed.categoryId() != null && parsed.query() != null && !parsed.query().isBlank()) {
 			List<ProductCard> withoutCategory = filterValidStock(catalogClient.searchProducts(
 					parsed.query(), null, null,
-					parsed.minPriceVnd(), parsed.maxPriceVnd(), 8, parsed.sort(),
+					parsed.minPriceVnd(), parsed.maxPriceVnd(), 8, sort,
 					bearerToken, requestId), parsed);
 			if (!withoutCategory.isEmpty()) {
 				return withoutCategory;
@@ -294,7 +311,7 @@ public class AssistantOrchestrator {
 		if (relaxed != null) {
 			return filterValidStock(catalogClient.searchProducts(
 					relaxed, null, null,
-					parsed.minPriceVnd(), parsed.maxPriceVnd(), 8, parsed.sort(),
+					parsed.minPriceVnd(), parsed.maxPriceVnd(), 8, sort,
 					bearerToken, requestId), parsed);
 		}
 		return List.of();
@@ -381,7 +398,11 @@ public class AssistantOrchestrator {
 	}
 
 	private static String buildTier2Reply(ParsedQuery parsed, List<ProductCard> inStock) {
-		StringBuilder sb = new StringBuilder("Tìm thấy ").append(inStock.size()).append(" sản phẩm phù hợp");
+		StringBuilder sb = new StringBuilder("Tìm thấy ").append(inStock.size()).append(" sản phẩm");
+		if ("ratingAverage,desc".equals(parsed.sort())) {
+			sb.append(" có đánh giá cao nhất");
+		}
+		sb.append(" phù hợp");
 		if (parsed.maxPriceVnd() != null) {
 			sb.append(" dưới ").append(String.format("%,d", parsed.maxPriceVnd()).replace(',', '.')).append("đ");
 		}

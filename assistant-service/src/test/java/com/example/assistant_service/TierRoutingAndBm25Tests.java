@@ -128,6 +128,28 @@ class TierRoutingAndBm25Tests {
 		assertThat(Tier2RuleParser.relaxQuery("chuot van phong gia tot")).isEqualTo("chuot");
 		assertThat(Tier2RuleParser.relaxQuery("laptop dell")).isNull();
 		assertThat(Tier2RuleParser.relaxQuery("tai nghe bluetooth")).isNull();
+
+		ParsedQuery newest5 = tier2.parse("5 sản phẩm mới nhất", SAMPLE_CATEGORIES);
+		assertThat(newest5.requiresTier3()).isFalse();
+		assertThat(newest5.hasShoppingIntent()).isTrue();
+		assertThat(newest5.query()).isEmpty();
+		assertThat(newest5.sort()).isEqualTo("createdAt,desc");
+
+		ParsedQuery topRated5 = tier2.parse("5 sản phẩm có đánh giá cao nhất", SAMPLE_CATEGORIES);
+		assertThat(topRated5.requiresTier3()).isFalse();
+		assertThat(topRated5.hasShoppingIntent()).isTrue();
+		assertThat(topRated5.query()).isEmpty();
+		assertThat(topRated5.sort()).isEqualTo("ratingAverage,desc");
+
+		ParsedQuery bestseller5 = tier2.parse("5 sản phẩm bán chạy nhất", SAMPLE_CATEGORIES);
+		assertThat(bestseller5.requiresTier3()).isFalse();
+		assertThat(bestseller5.hasShoppingIntent()).isTrue();
+		assertThat(bestseller5.query()).isEmpty();
+		assertThat(Tier2RuleParser.isBestsellerOnlyRequest("5 sản phẩm bán chạy nhất", bestseller5)).isTrue();
+
+		ParsedQuery shoeBestseller = tier2.parse("giày chạy bộ bán chạy", SAMPLE_CATEGORIES);
+		assertThat(shoeBestseller.query()).isEqualTo("giay chay bo");
+		assertThat(Tier2RuleParser.isBestsellerOnlyRequest("giày chạy bộ bán chạy", shoeBestseller)).isFalse();
 	}
 
 	@Test
