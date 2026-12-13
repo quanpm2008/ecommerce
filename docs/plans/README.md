@@ -30,7 +30,7 @@ decision into `docs/decisions/`; keep task-local choices in the plan.
 
 ## Active Plans
 
-- [Triển khai Assistant Chatbot (`assistant-service`)](active/assistant-chatbot.md): backend `assistant-service` + Gateway + Identity + Compose hoàn tất (`19/19` assistant tests sau bản vá `ratingAverage,desc` + lọc số lượng/bán chạy, container `assistant-service` đã rebuild & chạy lại); giữ `active/` chờ repo Frontend SPA.
+- [Triển khai Assistant Chatbot (`assistant-service`)](active/assistant-chatbot.md): backend `assistant-service` + Gateway + Identity + Compose hoàn tất (`21/21` assistant tests sau bản vá Tier 2 giá xấp xỉ/bút/dưỡng da/bé theo tuổi/lựa chọn OR, đồng bộ mirror FAQ Tier 1, và chặn `minPrice > maxPrice`; `12/12` live re-verify pass trên container vừa rebuild); giữ `active/` chờ repo Frontend SPA.
 - [Đồng bộ identity-service theo đặc tả v1.1 và hoàn thiện Gateway trên WebFlux](active/identity-gateway-alignment.md): bước 0 xong; tiếp theo G1 chuyển Gateway sang WebFlux.
 - [Đồng bộ Thẻ 15 — tiến độ và bản vá remote](active/the-15-docs-remote-patches.md): repository và 12 thẻ Google Docs đã sửa/đối chiếu sau lưu; chỉ Figma/drawio còn Blocked. Bằng chứng từng thẻ và bản vá thiết kế nằm trong cùng file.
 - [Triển khai AI Đợt 1 — Nâng cao Trải nghiệm Mua hàng (`product-service`)](active/ai-shopping-phase1.md): **Superseded** bởi [opensearch-product-search.md](completed/opensearch-product-search.md) (đã thay Hybrid Search bằng OpenSearch, gỡ `POST /api/v1/products/ai-search`).
