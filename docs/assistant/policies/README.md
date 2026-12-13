@@ -18,5 +18,5 @@ Mỗi file chính sách sử dụng frontmatter YAML và phân đoạn theo tiê
 ### Quy tắc lọc quyền (BM25 Pre-filtering)
 * Người dùng có vai trò `CUSTOMER`: chỉ được truy xuất các tài liệu có `audience: PUBLIC`.
 * Người dùng có vai trò `SELLER`: được truy xuất cả tài liệu `audience: PUBLIC` và `audience: SELLER`.
-* Các bài viết Trợ giúp / FAQ nằm tại [../faq/](../faq/01-faq-mua-hang-tai-khoan.md) (`kind: faq`), có hệ số BM25 thấp hơn chính sách gốc (chính sách gốc được nhân `1.5x`) và gắn `audience` tương ứng.
+* Các bài viết Trợ giúp / FAQ nằm tại [../faq/](../faq/01-faq-mua-hang-tai-khoan.md) (`kind: faq`), có hệ số BM25 thấp hơn chính sách gốc (chính sách gốc được nhân `2.0x`) và gắn `audience` tương ứng.
 * Cấu hình Tầng 1 và từ đồng nghĩa BM25 đặt tại [../config/tier1-faq.json](../config/tier1-faq.json) và [../config/synonyms.json](../config/synonyms.json); bộ kiểm thử offline đặt tại [../eval/eval-suite.json](../eval/eval-suite.json).

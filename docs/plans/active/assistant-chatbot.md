@@ -52,9 +52,9 @@ Out of scope (MVP):
 - [x] Giai đoạn 0: Chốt quyết định kiến trúc (Java 21, chỉ user đăng nhập `CUSTOMER`/`SELLER`, PostgreSQL schema `assistant` thay Redis, `P-01 = 15 phút`, Zero-Privilege), tạo `ADR 0005`, đặc tả `assistant.md` và lập plan.
 - [x] Giai đoạn 1 (phần 1): Tạo 6 file Chính sách gốc (`docs/assistant/policies/`) đồng bộ đặc tả hiện hành.
 - [x] Giai đoạn 1 (phần 2): Sinh bộ bài Trợ giúp/FAQ đối chiếu chéo (`docs/assistant/faq/`), bảng Tầng 1 + từ đồng nghĩa BM25 (`docs/assistant/config/`), và bộ Eval offline + Negative Security Tests (`docs/assistant/eval/eval-suite.json`).
-- [ ] Giai đoạn 2: Khởi tạo `assistant-service`, Flyway schema `assistant`, route `gateway-service`, `ProductCatalogClient`, session/quota/kill-switch, Tầng 0–2 và BM25 pre-filter.
-- [ ] Giai đoạn 3: Tích hợp `gemini-3.5-flash-lite`, lọc tool theo role, pre-fetch, bulkhead `503`, bộ Hậu kiểm và metrics Prometheus.
-- [ ] Giai đoạn 4: Chạy unit/integration/negative-security tests, chạy Eval offline thật, tích hợp Frontend và cập nhật kết quả vào plan.
+- [x] Giai đoạn 2: Khởi tạo `assistant-service`, Flyway schema `assistant`, route `gateway-service`, `ProductCatalogClient`, session/quota/kill-switch, Tầng 0–2 và BM25 pre-filter.
+- [x] Giai đoạn 3: Tích hợp `gemini-3.5-flash-lite`, lọc tool theo role, pre-fetch, bulkhead `503`, bộ Hậu kiểm và metrics Prometheus.
+- [ ] Giai đoạn 4: Đã chạy unit/integration/negative-security tests cục bộ với stub HTTP; còn lại chạy Eval trực tiếp với khóa API Gemini thật, tích hợp Frontend (`/chinh-sach/...` + UI chat) và chuyển plan sang `docs/plans/completed/`.
 
 ## Decisions
 
@@ -63,10 +63,14 @@ Out of scope (MVP):
 
 ## Validation
 
-- Focused proof: (chờ Giai đoạn 2–3) Unit tests cho Tầng 0–2, BM25 `audience` pre-filter, ràng buộc giá/ID/chính sách ở Hậu kiểm, PII masking và session ownership.
-- Integration or end-to-end proof: (chờ Giai đoạn 4) Integration tests qua Gateway + `assistant-service` + `product-service` (mock Gemini và chạy Eval thật qua `gemini-3.5-flash-lite`), bao gồm toàn bộ Negative Security Tests (`AC-AST-001`..`006`).
-- Repository-required checks: Build Maven service mới, kiểm tra các test hiện hành của `gateway-service` và `product-service` không bị ảnh hưởng khi thêm route.
+- Focused proof: `mvn -B -f assistant-service/pom.xml test` pass **16/16** (`TierRoutingAndBm25Tests` 7/7 gồm kiểm tra 86 case trong `eval-suite.json` cho Tầng 0–2 và `audience` pre-filter; `PostCheckValidatorTests` 3/3; `GeminiAssistantClientTests` 1/1 qua `HttpServer` cục bộ).
+- Integration or end-to-end proof:
+  - `AssistantServiceIntegrationTests` pass **5/5** với Testcontainers `postgres:16-alpine`, Flyway `V1__assistant.sql` và `HttpServer` stub cho Identity/Product/Gemini (xác minh 401/403/404 IDOR, tách quyền `CUSTOMER` vs `SELLER`, chuyển tiếp Bearer token, PII masking, kill-switch, quota ngày, rate limit `429` và Micrometer metrics).
+  - `gateway-service`: `mvn -B -f gateway-service/pom.xml test` pass **242/242** (gồm route `/api/v1/assistant/chat` và chặn `401` khi thiếu JWT).
+  - `identity-service`: `mvn -B -f identity-service/pom.xml "-DargLine=-Duser.timezone=UTC" "-Dtest=InternalSecurityTests,AuthorizationContextTests" test` pass **8/8** (xác minh `service:assistant-service` trên `/internal/v1/identity/auth/authorization-context`).
+  - `compose.yaml`: `docker compose --env-file .env.example config -q` pass (`exit=0` khi cung cấp `DB_PASSWORD`).
+- Repository-required checks: Còn chưa chạy trực tiếp với Google Gemini API key thật và chưa tích hợp SPA Frontend.
 
 ## Result
 
-Đang thực hiện (Giai đoạn 0 và bộ 6 tài liệu Chính sách gốc vừa hoàn tất).
+Đã hoàn tất triển khai backend `assistant-service` (Java 21 / Spring Boot), route `gateway-service`, allowlist `identity-service`, cấu hình `compose.yaml` và bộ test unit/integration/security (Giai đoạn 0–3 hoàn tất; Giai đoạn 4 còn bước live Gemini smoke + Frontend SPA).
