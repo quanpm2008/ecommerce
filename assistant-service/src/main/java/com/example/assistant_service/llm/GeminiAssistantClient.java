@@ -91,7 +91,7 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 			seenPolicies.put(chunk.policyId(), chunk);
 		}
 
-		List<Map<String, Object>> contents = buildInitialContents(request);
+		List<Object> contents = new ArrayList<>(buildInitialContents(request));
 		int totalIn = 0;
 		int totalOut = 0;
 		boolean policyToolCalled = !seenPolicies.isEmpty();
@@ -168,8 +168,8 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 				}
 			}
 
-			// Append model turn and execute non-answer tool calls in parallel on Virtual Threads
-			contents.add(buildModelCallTurn(calls));
+			// Preserve exact model content (including thoughtSignature and functionCall.id) for Gemini 3.5+ multi-turn tool calls
+			contents.add(candidate.path("content"));
 			List<CompletableFuture<ToolOutput>> futures = calls.stream()
 					.map(call -> CompletableFuture.supplyAsync(
 							() -> executeTool(call, request, seenProducts, seenPolicies), virtualExecutor))
@@ -181,10 +181,13 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 				if ("get_policy".equals(output.name())) {
 					policyToolCalled = true;
 				}
-				responseParts.add(Map.of(
-						"functionResponse", Map.of(
-								"name", output.name(),
-								"response", Map.of("result", output.payload()))));
+				Map<String, Object> fnResp = new LinkedHashMap<>();
+				fnResp.put("name", output.name());
+				if (output.callId() != null && !output.callId().isBlank()) {
+					fnResp.put("id", output.callId());
+				}
+				fnResp.put("response", Map.of("result", output.payload()));
+				responseParts.add(Map.of("functionResponse", fnResp));
 			}
 			contents.add(Map.of("role", "user", "parts", responseParts));
 		}
@@ -222,10 +225,10 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 							}
 						}
 					}
-					yield new ToolOutput("search_products", Map.of("products", results));
+					yield new ToolOutput("search_products", call.id(), Map.of("products", results));
 				}
 				catch (RuntimeException ex) {
-					yield new ToolOutput("search_products", Map.of("error", "catalog_unavailable", "products", List.of()));
+					yield new ToolOutput("search_products", call.id(), Map.of("error", "catalog_unavailable", "products", List.of()));
 				}
 			}
 			case "get_products" -> {
@@ -240,7 +243,7 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 						}
 					}
 				}
-				yield new ToolOutput("get_products", Map.of("products", details));
+				yield new ToolOutput("get_products", call.id(), Map.of("products", details));
 			}
 			case "get_policy" -> {
 				String query = call.args().path("query").asString("");
@@ -256,18 +259,21 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 								"content", c.body()));
 					}
 				}
-				yield new ToolOutput("get_policy", Map.of("policies", chunks));
+				yield new ToolOutput("get_policy", call.id(), Map.of("policies", chunks));
 			}
-			default -> new ToolOutput(call.name(), Map.of("error", "unknown_tool"));
+			default -> new ToolOutput(call.name(), call.id(), Map.of("error", "unknown_tool"));
 		};
 	}
 
 	private Map<String, Object> buildRequestPayload(
-			LlmRequest request, List<Map<String, Object>> contents, boolean forceAnswer) {
+			LlmRequest request, List<Object> contents, boolean forceAnswer) {
 		Map<String, Object> generationConfig = new LinkedHashMap<>();
 		generationConfig.put("temperature", 0.2);
 		generationConfig.put("maxOutputTokens", properties.llm().maxOutputTokens());
-		if (properties.llm().thinkingBudget() >= 0) {
+		if (properties.llm().thinkingLevel() != null && !properties.llm().thinkingLevel().isBlank()) {
+			generationConfig.put("thinkingConfig", Map.of("thinkingLevel", properties.llm().thinkingLevel().strip()));
+		}
+		else if (properties.llm().thinkingBudget() >= 0) {
 			generationConfig.put("thinkingConfig", Map.of("thinkingBudget", properties.llm().thinkingBudget()));
 		}
 
@@ -417,21 +423,13 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 		return null;
 	}
 
-	private static Map<String, Object> buildModelCallTurn(List<FunctionCall> calls) {
-		List<Map<String, Object>> parts = new ArrayList<>();
-		for (FunctionCall call : calls) {
-			parts.add(Map.of("functionCall", Map.of("name", call.name(), "args", call.args())));
-		}
-		return Map.of("role", "model", "parts", parts);
-	}
-
 	private static List<FunctionCall> extractFunctionCalls(JsonNode parts) {
 		List<FunctionCall> calls = new ArrayList<>();
 		if (parts != null && parts.isArray()) {
 			for (JsonNode part : parts) {
 				if (part.has("functionCall")) {
 					JsonNode fc = part.get("functionCall");
-					calls.add(new FunctionCall(fc.path("name").asString(""), fc.path("args")));
+					calls.add(new FunctionCall(fc.path("name").asString(""), fc.path("id").asString(""), fc.path("args")));
 				}
 			}
 		}
@@ -478,7 +476,7 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 		return out;
 	}
 
-	private record FunctionCall(String name, JsonNode args) {}
+	private record FunctionCall(String name, String id, JsonNode args) {}
 
-	private record ToolOutput(String name, Map<String, Object> payload) {}
+	private record ToolOutput(String name, String callId, Map<String, Object> payload) {}
 }

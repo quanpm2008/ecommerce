@@ -62,6 +62,7 @@ class GeminiAssistantClientTests {
 
 		AtomicInteger geminiRounds = new AtomicInteger(0);
 		AtomicReference<String> firstRequestBody = new AtomicReference<>();
+		AtomicReference<String> secondRequestBody = new AtomicReference<>();
 		AtomicReference<String> apiKeyHeader = new AtomicReference<>();
 
 		geminiServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -74,16 +75,17 @@ class GeminiAssistantClientTests {
 				firstRequestBody.set(reqBody);
 				// Model attempts to ask for maxPriceVnd = 30000000 despite user constraint 15000000
 				reply = """
-						{"candidates":[{"finishReason":"STOP","content":{"parts":[
-						  {"functionCall":{"name":"search_products","args":{"query":"laptop","maxPriceVnd":30000000}}},
-						  {"functionCall":{"name":"get_policy","args":{"query":"hủy đơn khi đã thanh toán"}}}
+						{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[
+						  {"functionCall":{"id":"call_1","name":"search_products","args":{"query":"laptop","maxPriceVnd":30000000}},"thoughtSignature":"sig_abc_1"},
+						  {"functionCall":{"id":"call_2","name":"get_policy","args":{"query":"hủy đơn khi đã thanh toán"}},"thoughtSignature":"sig_abc_2"}
 						]}}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":35}}
 						""";
 			}
 			else {
+				secondRequestBody.set(reqBody);
 				reply = """
-						{"candidates":[{"finishReason":"STOP","content":{"parts":[
-						  {"functionCall":{"name":"answer","args":{"text":"Gợi ý **Laptop Dell 14** phù hợp dưới 15 triệu. Bạn chỉ hủy được khi đơn còn `PAID`.","productIds":["%s"],"policyIds":["04-thanh-toan-giao-nhan-huy-don#muc-4"]}}}
+						{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[
+						  {"functionCall":{"id":"call_3","name":"answer","args":{"text":"Gợi ý **Laptop Dell 14** phù hợp dưới 15 triệu. Bạn chỉ hủy được khi đơn còn `PAID`.","productIds":["%s"],"policyIds":["04-thanh-toan-giao-nhan-huy-don#muc-4"]}}}
 						]}}],"usageMetadata":{"promptTokenCount":240,"candidatesTokenCount":45}}
 						""".formatted(prodId);
 			}
@@ -101,7 +103,7 @@ class GeminiAssistantClientTests {
 				new AssistantProperties.Clients("", "http://127.0.0.1:" + productServer.getAddress().getPort(), 1000, 1500, 2000),
 				new AssistantProperties.Internal("service-token-0123456789abcdef012345"),
 				new AssistantProperties.Llm("gemini", true, "gemini-3.5-flash-lite", "test-gemini-key",
-						"http://127.0.0.1:" + geminiServer.getAddress().getPort(), 0, 700, 8000, 2, 16),
+						"http://127.0.0.1:" + geminiServer.getAddress().getPort(), "minimal", -1, 700, 8000, 2, 16),
 				new AssistantProperties.Limits(500, 6, 1000, 10, 10, 30, Duration.ofHours(6), Duration.ofSeconds(5)),
 				new AssistantProperties.Knowledge(""));
 
@@ -134,7 +136,11 @@ class GeminiAssistantClientTests {
 			assertThat(observedProductQuery.get()).contains("maxPriceVnd=15000000");
 
 			JsonNode sentPayload = JSON.readTree(firstRequestBody.get());
-			assertThat(sentPayload.at("/generationConfig/thinkingConfig/thinkingBudget").asInt()).isZero();
+			assertThat(sentPayload.at("/generationConfig/thinkingConfig/thinkingLevel").asString()).isEqualTo("minimal");
+
+			JsonNode round2Payload = JSON.readTree(secondRequestBody.get());
+			assertThat(round2Payload.at("/contents/1/parts/0/thoughtSignature").asString()).isEqualTo("sig_abc_1");
+			assertThat(round2Payload.at("/contents/2/parts/0/functionResponse/id").asString()).isEqualTo("call_1");
 		}
 	}
 
