@@ -1,0 +1,40 @@
+package com.example.assistant_service.dto;
+
+import com.example.assistant_service.client.ProductCatalogClient.ProductCard;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+
+public final class AssistantDtos {
+
+	private AssistantDtos() {}
+
+	public record ChatRequest(
+			UUID sessionId,
+			@NotBlank(message = "Message must not be blank")
+			String message,
+			@Size(max = 10, message = "Maximum 10 shownProductIds")
+			List<UUID> shownProductIds) {}
+
+	public record ChatResponse(
+			UUID sessionId,
+			String tier,
+			boolean fallback,
+			String fallbackReason,
+			String answer,
+			List<ProductCard> products,
+			List<PolicyCitation> citations) {}
+
+	public record PolicyCitation(String policyId, String title, String url) {}
+
+	public record SessionDetailResponse(
+			UUID sessionId,
+			String accountType,
+			List<UUID> shownProductIds,
+			Instant expiresAt,
+			List<TurnView> turns) {}
+
+	public record TurnView(String role, String content, String tier, boolean fallback, Instant createdAt) {}
+}

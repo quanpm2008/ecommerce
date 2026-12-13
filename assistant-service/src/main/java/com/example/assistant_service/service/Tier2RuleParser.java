@@ -1,0 +1,183 @@
+package com.example.assistant_service.service;
+
+import com.example.assistant_service.client.ProductCatalogClient.CategorySummary;
+import com.example.assistant_service.knowledge.VietnameseText;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.springframework.stereotype.Component;
+
+/**
+ * Tier 2 rule-based parser for Vietnamese product search queries (P-37 accentless normalization).
+ * Extracts hard price bounds, sort preference, category hint, and clean search keywords.
+ * Also supplies hard price constraints and pre-fetch hints for Tier 3.
+ */
+@Component
+public class Tier2RuleParser {
+
+	private static final Pattern RANGE_PRICE = Pattern.compile(
+			"\\btu\\s+(\\d+(?:[.,]\\d+)?)\\s*(trieu|tr|nghin|ngan|k|d|vnd)?(?:\\s*(\\d+))?\\s+(?:den|toi)\\s+(\\d+(?:[.,]\\d+)?)\\s*(trieu|tr|nghin|ngan|k|d|vnd)?(?:\\s*(\\d+))?\\b");
+	private static final Pattern MAX_PRICE = Pattern.compile(
+			"\\b(?:duoi|toi da|khong qua|nho hon|<=?)\\s+(\\d+(?:[.,]\\d+)?)\\s*(trieu|tr|nghin|ngan|k|d|vnd)?(?:\\s*(\\d+))?\\b");
+	private static final Pattern MIN_PRICE = Pattern.compile(
+			"\\b(?:tren|tu|toi thieu|lon hon|>=?)\\s+(\\d+(?:[.,]\\d+)?)\\s*(trieu|tr|nghin|ngan|k|d|vnd)?(?:\\s*(\\d+))?\\b");
+	private static final Pattern COMPACT_PRICE = Pattern.compile(
+			"\\b(\\d+)\\s*(tr|trieu|k)\\s*(\\d+)?\\b");
+	private static final Pattern SOFT_PRICE = Pattern.compile("\\b(?:tam|khoang|xap xi)\\s+\\d+");
+
+	private static final Pattern REASONING_CUES = Pattern.compile(
+			"\\b(so sanh|nen chon|phu hop|tu van|goi y|tai sao|vi sao|pin trau|sinh vien|van phong|hieu nang|choi game|cai thu|mau vua|mau nay|tam \\d|khoang \\d)\\b");
+
+	private static final Pattern POLICY_CUES = Pattern.compile(
+			"\\b(huy don|hoan tien|doi tra|tra hang|thanh toan|hoa hong|rut tien|dia chi|mat khau|tai khoan|tach don|bi khoa|banned|7 ngay|15 phut|chinh sach|bao hanh|nguoi ban|mua ngay)\\b");
+
+	private static final Pattern SHOPPING_KEYWORDS = Pattern.compile(
+			"\\b(tim|mua|laptop|may tinh|dien thoai|tai nghe|chuot|ban phim|man hinh|sac|op lung|ao|quan|vay|giay|tui xach|noi chien|sua rua mat|kem chong nang|sach|but|xe day|leu|ta tay|banh quy|gia re|ban chay|moi nhat)\\b");
+
+	private static final Map<String, List<String>> CATEGORY_HINTS = Map.ofEntries(
+			Map.entry("thoi trang", List.of("ao ", "ao khoac", "quan", "vay", "giay", "tui xach")),
+			Map.entry("dien thoai & phu kien", List.of("dien thoai", "iphone", "samsung", "xiaomi", "op lung", "sac du phong", "cu sac")),
+			Map.entry("may tinh & thiet bi dien tu", List.of("laptop", "may tinh", "chuot", "ban phim", "tai nghe", "man hinh")),
+			Map.entry("nha cua & doi song", List.of("noi chien", "gia dung", "noi that", "nha bep")),
+			Map.entry("sac dep & cham soc ca nhan", List.of("kem chong nang", "sua rua mat", "my pham", "skincare")),
+			Map.entry("suc khoe", List.of("huyet ap", "suc khoe", "y te")),
+			Map.entry("me & be", List.of("xe day", "em be", "so sinh", "me va be", "do choi")),
+			Map.entry("thuc pham & do uong", List.of("banh quy", "do an", "banh keo", "do uong")),
+			Map.entry("sach & van phong pham", List.of("sach", "but", "vo ", "van phong pham")),
+			Map.entry("the thao & ngoai troi", List.of("leu", "cam trai", "ta tay", "tap gym", "the thao", "chay bo"))
+	);
+
+	public ParsedQuery parse(String message, List<CategorySummary> categories) {
+		String norm = VietnameseText.normalize(message);
+		if (norm.isEmpty()) {
+			return new ParsedQuery("", null, null, null, null, "createdAt,desc", false, false);
+		}
+
+		Long minPrice = null;
+		Long maxPrice = null;
+		boolean isSoftPrice = SOFT_PRICE.matcher(norm).find();
+		String working = norm;
+
+		Matcher range = RANGE_PRICE.matcher(working);
+		if (range.find()) {
+			String unit1 = range.group(2) != null ? range.group(2) : range.group(5);
+			String unit2 = range.group(5) != null ? range.group(5) : range.group(2);
+			minPrice = toVnd(range.group(1), unit1, range.group(3));
+			maxPrice = toVnd(range.group(4), unit2, range.group(6));
+			working = working.replace(range.group(0), " ");
+		}
+		else if (!isSoftPrice) {
+			Matcher maxM = MAX_PRICE.matcher(working);
+			if (maxM.find()) {
+				maxPrice = toVnd(maxM.group(1), maxM.group(2), maxM.group(3));
+				working = working.replace(maxM.group(0), " ");
+			}
+			Matcher minM = MIN_PRICE.matcher(working);
+			if (minM.find()) {
+				minPrice = toVnd(minM.group(1), minM.group(2), minM.group(3));
+				working = working.replace(minM.group(0), " ");
+			}
+			if (maxPrice == null && minPrice == null) {
+				Matcher compact = COMPACT_PRICE.matcher(working);
+				if (compact.find()) {
+					maxPrice = toVnd(compact.group(1), compact.group(2), compact.group(3));
+					working = working.replace(compact.group(0), " ");
+				}
+			}
+		}
+
+		String sort = "createdAt,desc";
+		if (norm.contains("gia re") || norm.contains("re nhat") || norm.contains("gia thap")) {
+			sort = "priceVnd,asc";
+		}
+		else if (norm.contains("gia cao") || norm.contains("dat nhat")) {
+			sort = "priceVnd,desc";
+		}
+
+		CategorySummary matchedCat = matchCategory(norm, categories);
+		String cleanQuery = cleanKeywords(working);
+
+		boolean hasReasoning = REASONING_CUES.matcher(norm).find() || POLICY_CUES.matcher(norm).find();
+		boolean hasPrice = minPrice != null || maxPrice != null;
+		boolean hasShopping = SHOPPING_KEYWORDS.matcher(norm).find() || hasPrice || matchedCat != null;
+
+		return new ParsedQuery(
+				cleanQuery,
+				matchedCat == null ? null : matchedCat.categoryId(),
+				matchedCat == null ? null : matchedCat.categoryName(),
+				minPrice,
+				maxPrice,
+				sort,
+				hasReasoning || !hasShopping,
+				hasShopping);
+	}
+
+	private static CategorySummary matchCategory(String norm, List<CategorySummary> categories) {
+		if (categories == null || categories.isEmpty()) {
+			return null;
+		}
+		for (CategorySummary cat : categories) {
+			String normCat = VietnameseText.normalize(cat.categoryName());
+			if (!normCat.isEmpty() && norm.contains(normCat)) {
+				return cat;
+			}
+		}
+		for (Map.Entry<String, List<String>> entry : CATEGORY_HINTS.entrySet()) {
+			for (String hint : entry.getValue()) {
+				if (norm.contains(hint.trim())) {
+					for (CategorySummary cat : categories) {
+						String normCat = VietnameseText.normalize(cat.categoryName());
+						if (normCat.contains(entry.getKey())) {
+							return cat;
+						}
+					}
+				}
+			}
+		}
+		return null;
+	}
+
+	private static String cleanKeywords(String working) {
+		String cleaned = working
+				.replaceAll("\\b(tim|mua|giup toi|cho toi|san pham|gia re|re nhat|moi nhat|ban chay|gia|de viet code|hoc code)\\b", " ")
+				.replaceAll("[^a-z0-9\\s]", " ")
+				.replaceAll("\\s+", " ")
+				.trim();
+		return cleaned;
+	}
+
+	private static Long toVnd(String numRaw, String unitRaw, String fractionalTail) {
+		if (numRaw == null) {
+			return null;
+		}
+		double base = Double.parseDouble(numRaw.replace(',', '.'));
+		String unit = unitRaw == null ? "" : unitRaw;
+		long multiplier = switch (unit) {
+			case "tr", "trieu" -> 1_000_000L;
+			case "k", "nghin", "ngan" -> 1_000L;
+			case "d", "vnd" -> 1L;
+			default -> base >= 1000 ? 1L : 1_000_000L;
+		};
+		long total = Math.round(base * multiplier);
+		if (fractionalTail != null && !fractionalTail.isBlank() && multiplier >= 1_000L) {
+			long tail = Long.parseLong(fractionalTail);
+			long tailMultiplier = multiplier / (long) Math.pow(10, fractionalTail.length());
+			if (tailMultiplier > 0) {
+				total += tail * tailMultiplier;
+			}
+		}
+		return total;
+	}
+
+	public record ParsedQuery(
+			String query,
+			UUID categoryId,
+			String categoryName,
+			Long minPriceVnd,
+			Long maxPriceVnd,
+			String sort,
+			boolean requiresTier3,
+			boolean hasShoppingIntent) {}
+}
