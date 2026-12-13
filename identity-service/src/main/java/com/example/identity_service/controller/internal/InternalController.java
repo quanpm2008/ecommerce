@@ -57,7 +57,7 @@ public class InternalController {
 	@PostMapping("/auth/authorization-context")
 	@PreAuthorize("hasAnyAuthority('service:gateway-service', 'service:cart-service', 'service:order-service', "
 			+ "'service:payment-service', 'service:finance-service', 'service:notification-service', "
-			+ "'service:product-service')")
+			+ "'service:product-service', 'service:assistant-service')")
 	ApiResponse<AuthorizationContextService.AuthorizationContext> authorizationContext(
 			@Parameter(hidden = true) @RequestHeader(name = HttpHeaders.AUTHORIZATION, required = false)
 			String authorization) {
