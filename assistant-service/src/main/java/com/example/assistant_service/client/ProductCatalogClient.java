@@ -84,6 +84,9 @@ public class ProductCatalogClient {
 			String sort,
 			String bearerToken,
 			String requestId) {
+		if (minPriceVnd != null && maxPriceVnd != null && minPriceVnd > maxPriceVnd) {
+			return List.of();
+		}
 		try {
 			ApiPageData<ProductCard> response = client.get()
 					.uri(uriBuilder -> buildSearchUri(

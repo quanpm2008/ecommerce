@@ -2,6 +2,7 @@ package com.example.assistant_service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.example.assistant_service.client.ProductCatalogClient;
 import com.example.assistant_service.repository.AssistantStore;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
@@ -88,6 +89,9 @@ class AssistantServiceIntegrationTests {
 
 	@Autowired
 	JsonMapper json;
+
+	@Autowired
+	ProductCatalogClient productCatalogClient;
 
 	@DynamicPropertySource
 	static void registerProperties(DynamicPropertyRegistry registry) {
@@ -327,6 +331,36 @@ class AssistantServiceIntegrationTests {
 		assertThat(LAST_PRODUCT_QUERY.get()).contains("sort=ratingAverage,desc").doesNotContain("q=5");
 	}
 
+	@Test
+	void handlesPenSkincareFaqPatternsAndGuardsInvertedPriceRange() throws Exception {
+		var pen = postChat("cust-a", "{\"message\":\"bút viết dưới 90k\"}");
+		assertThat(pen.statusCode()).isEqualTo(200);
+		JsonNode penData = json.readTree(pen.body()).path("data");
+		assertThat(penData.path("tier").asString()).isEqualTo("TIER_2_RULE");
+		assertThat(penData.path("products").size()).isEqualTo(1);
+		assertThat(LAST_PRODUCT_QUERY.get()).contains("q=but").doesNotContain("but%20viet");
+
+		var skincare = postChat("cust-a", "{\"message\":\"mỹ phẩm dưỡng da dưới 300k\"}");
+		assertThat(skincare.statusCode()).isEqualTo(200);
+		JsonNode skinData = json.readTree(skincare.body()).path("data");
+		assertThat(skinData.path("tier").asString()).isEqualTo("TIER_2_RULE");
+		assertThat(skinData.path("products").size()).isEqualTo(1);
+		assertThat(LAST_PRODUCT_QUERY.get()).contains("q=duong").doesNotContain("duong%20da");
+
+		var payTimeout = postChat("cust-a", "{\"message\":\"chờ thanh toán tối đa bao lâu?\"}");
+		assertThat(payTimeout.statusCode()).isEqualTo(200);
+		assertThat(json.readTree(payTimeout.body()).at("/data/tier").asString()).isEqualTo("TIER_1_POLICY");
+
+		var addrMax = postChat("cust-a", "{\"message\":\"số địa chỉ lưu tối đa bao nhiêu?\"}");
+		assertThat(addrMax.statusCode()).isEqualTo(200);
+		assertThat(json.readTree(addrMax.body()).at("/data/tier").asString()).isEqualTo("TIER_1_POLICY");
+
+		LAST_PRODUCT_QUERY.set(null);
+		var invalidBounds = productCatalogClient.searchProducts("dien thoai", null, null, 3_000_000L, 1_000_000L, 5, "priceVnd,desc", "cust-a", "it-req-inv");
+		assertThat(invalidBounds).isEmpty();
+		assertThat(LAST_PRODUCT_QUERY.get()).isNull();
+	}
+
 	private HttpResponse<String> postChat(String token, String jsonBody) throws Exception {
 		return send("POST", "/api/v1/assistant/chat", token, jsonBody);
 	}
@@ -435,6 +469,26 @@ class AssistantServiceIntegrationTests {
 							  {"productId":"%s","productName":"Bàn phím cơ","priceVnd":890000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop"}
 							],"meta":{}}
 							""".formatted(PROD_IN_STOCK, SELLER_1, PROD_4, SELLER_1, PROD_5, SELLER_1, PROD_6, SELLER_1));
+					return;
+				}
+				if (query != null && query.contains("q=but%20viet")) {
+					replyJson(exchange, 200, "{\"data\":[],\"meta\":{}}");
+					return;
+				}
+				if (query != null && query.contains("q=but")) {
+					replyJson(exchange, 200, """
+							{"data":[{"productId":"%s","productName":"Bút gel mực đen","priceVnd":59000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"BookShop"}],"meta":{}}
+							""".formatted(PROD_4, SELLER_1));
+					return;
+				}
+				if (query != null && query.contains("q=my%20pham%20duong%20da")) {
+					replyJson(exchange, 200, "{\"data\":[],\"meta\":{}}");
+					return;
+				}
+				if (query != null && query.contains("q=duong")) {
+					replyJson(exchange, 200, """
+							{"data":[{"productId":"%s","productName":"Kem dưỡng ẩm 50ml","priceVnd":229000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"BeautyShop"}],"meta":{}}
+							""".formatted(PROD_5, SELLER_1));
 					return;
 				}
 				if (query != null && query.contains("q=tai%20nghe") && query.contains("categoryId=" + CAT_ELECTRONICS)) {

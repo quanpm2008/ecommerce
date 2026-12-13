@@ -52,6 +52,11 @@ class TierRoutingAndBm25Tests {
 		if (Files.exists(docsPolicy) && Files.exists(resPolicy)) {
 			assertThat(Files.readString(resPolicy)).isEqualTo(Files.readString(docsPolicy));
 		}
+		Path docsFaq = Path.of("..", "docs", "assistant", "config", "tier1-faq.json");
+		Path resFaq = Path.of("src", "main", "resources", "assistant", "config", "tier1-faq.json");
+		if (Files.exists(docsFaq) && Files.exists(resFaq)) {
+			assertThat(Files.readString(resFaq)).isEqualTo(Files.readString(docsFaq));
+		}
 	}
 
 	@Test
@@ -150,6 +155,58 @@ class TierRoutingAndBm25Tests {
 		ParsedQuery shoeBestseller = tier2.parse("giày chạy bộ bán chạy", SAMPLE_CATEGORIES);
 		assertThat(shoeBestseller.query()).isEqualTo("giay chay bo");
 		assertThat(Tier2RuleParser.isBestsellerOnlyRequest("giày chạy bộ bán chạy", shoeBestseller)).isFalse();
+	}
+
+	@Test
+	void parsesSoftPriceBabyAgePenSkincareAndMultiOptionWithoutFalseCategoryMatch() {
+		assertThat(tier1.match("chờ thanh toán tối đa bao lâu?", Set.of("PUBLIC")))
+				.isPresent()
+				.get()
+				.extracting(m -> m.citation().policyId())
+				.isEqualTo("04-thanh-toan-giao-nhan-huy-don#muc-2");
+		assertThat(tier1.match("số địa chỉ lưu tối đa bao nhiêu?", Set.of("PUBLIC")))
+				.isPresent()
+				.get()
+				.extracting(m -> m.citation().policyId())
+				.isEqualTo("01-tai-khoan-bao-mat-dia-chi#muc-3");
+
+		ParsedQuery softEarphone = tier2.parse("tai nghe tầm 200k", SAMPLE_CATEGORIES);
+		assertThat(softEarphone.requiresTier3()).isTrue();
+		assertThat(softEarphone.query()).isEqualTo("tai nghe");
+		assertThat(softEarphone.minPriceVnd()).isNull();
+		assertThat(softEarphone.maxPriceVnd()).isNull();
+
+		ParsedQuery softPhone = tier2.parse("điện thoại khoảng 3tr5", SAMPLE_CATEGORIES);
+		assertThat(softPhone.requiresTier3()).isTrue();
+		assertThat(softPhone.query()).isEqualTo("dien thoai");
+
+		ParsedQuery babyAge = tier2.parse("có đồ gì cho bé 1 tuổi dưới 500k", SAMPLE_CATEGORIES);
+		assertThat(babyAge.requiresTier3()).isTrue();
+		assertThat(babyAge.categoryName()).isEqualTo("Mẹ & Bé");
+		assertThat(babyAge.maxPriceVnd()).isEqualTo(500_000L);
+
+		ParsedQuery beigeJacket = tier2.parse("áo khoác màu be", SAMPLE_CATEGORIES);
+		assertThat(beigeJacket.categoryName()).isEqualTo("Thời trang");
+
+		ParsedQuery multiOr = tier2.parse("có nồi cơm điện hay chảo chống dính dưới 1tr không", SAMPLE_CATEGORIES);
+		assertThat(multiOr.requiresTier3()).isTrue();
+		assertThat(multiOr.maxPriceVnd()).isEqualTo(1_000_000L);
+
+		ParsedQuery pen = tier2.parse("bút viết dưới 100k", SAMPLE_CATEGORIES);
+		assertThat(pen.requiresTier3()).isFalse();
+		assertThat(pen.categoryName()).isEqualTo("Sách & Văn phòng phẩm");
+		assertThat(Tier2RuleParser.relaxQuery(pen.query())).isEqualTo("but");
+
+		ParsedQuery skincare = tier2.parse("mỹ phẩm dưỡng da dưới 300k", SAMPLE_CATEGORIES);
+		assertThat(skincare.requiresTier3()).isFalse();
+		assertThat(skincare.categoryName()).isEqualTo("Sắc đẹp & Chăm sóc cá nhân");
+		assertThat(skincare.query()).isEqualTo("duong da");
+		assertThat(Tier2RuleParser.relaxQuery(skincare.query())).isEqualTo("duong");
+
+		ParsedQuery beautyCategoryOnly = tier2.parse("mỹ phẩm dưới 300k", SAMPLE_CATEGORIES);
+		assertThat(beautyCategoryOnly.requiresTier3()).isFalse();
+		assertThat(beautyCategoryOnly.categoryName()).isEqualTo("Sắc đẹp & Chăm sóc cá nhân");
+		assertThat(beautyCategoryOnly.query()).isEmpty();
 	}
 
 	@Test

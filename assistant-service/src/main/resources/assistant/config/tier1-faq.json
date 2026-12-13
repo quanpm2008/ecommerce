@@ -4,6 +4,9 @@
     "audience": "PUBLIC",
     "patterns": [
       "cho thanh toan bao lau",
+      "cho thanh toan toi da",
+      "thanh toan toi da bao lau",
+      "toi da bao lau de thanh toan",
       "han thanh toan",
       "phien thanh toan het han",
       "thanh toan trong bao lau",
@@ -73,7 +76,11 @@
     "audience": "PUBLIC",
     "patterns": [
       "luu toi da may dia chi",
+      "luu toi da bao nhieu dia chi",
       "toi da bao nhieu dia chi",
+      "so dia chi luu toi da",
+      "dia chi luu toi da",
+      "so dia chi toi da",
       "so dia chi giao hang",
       "khong thay quan huyen"
     ],

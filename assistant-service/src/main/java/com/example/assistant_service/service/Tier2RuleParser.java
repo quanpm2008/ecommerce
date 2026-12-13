@@ -25,25 +25,26 @@ public class Tier2RuleParser {
 			"\\b(?:tren|tu|toi thieu|lon hon|>=?)\\s+(\\d+(?:[.,]\\d+)?)\\s*(trieu|tr|nghin|ngan|k|d|vnd)?(?:\\s*(\\d+))?\\b");
 	private static final Pattern COMPACT_PRICE = Pattern.compile(
 			"\\b(\\d+)\\s*(tr|trieu|k)\\s*(\\d+)?\\b");
-	private static final Pattern SOFT_PRICE = Pattern.compile("\\b(?:tam|khoang|xap xi)\\s+\\d+");
+	private static final Pattern SOFT_PRICE = Pattern.compile(
+			"\\b(?:tam|khoang|xap xi)\\s+\\d+(?:[.,]\\d+)?\\s*(?:trieu|tr|nghin|ngan|k|d|vnd)?(?:\\s*\\d+)?\\b");
 
 	private static final Pattern REASONING_CUES = Pattern.compile(
-			"\\b(so sanh|nen chon|phu hop|tu van|goi y|tai sao|vi sao|pin trau|sinh vien|van phong|hieu nang|choi game|cai thu|mau vua|mau nay|tam \\d|khoang \\d)\\b");
+			"\\b(?:so sanh|nen chon|phu hop|tu van|goi y|tai sao|vi sao|pin trau|sinh vien|van phong|hieu nang|choi game|cai thu|mau vua|mau nay|do gi|mon gi|mon nao|gi cho)\\b|\\b(?:tam|khoang|xap xi)\\s+\\d|\\b\\d+\\s*tuoi\\b|\\bhoac\\b|\\bhay\\s+(?!(?:khong|chua|nhat|dung|bi|xem|hoi|tim|nhieu)\\b)[a-z0-9]+\\s+[a-z0-9]+");
 
 	private static final Pattern POLICY_CUES = Pattern.compile(
 			"\\b(huy don|hoan tien|doi tra|tra hang|thanh toan|hoa hong|rut tien|rut duoc|quyet toan|quy trinh|vi pham|khoi phuc|admin|dia chi|mat khau|tai khoan|tach don|bi khoa|banned|con hang|sap het hang|7 ngay|15 phut|chinh sach|bao hanh|nguoi ban|mua ngay)\\b");
 
 	private static final Pattern SHOPPING_KEYWORDS = Pattern.compile(
-			"\\b(tim|mua|laptop|may tinh|dien thoai|tai nghe|chuot|ban phim|man hinh|sac|op lung|ao|quan|vay|giay|tui xach|noi chien|sua rua mat|kem chong nang|sach|but|xe day|leu|ta tay|banh quy|gia re|ban chay(?: nhat)?|moi nhat|danh gia (?:cao|tot)(?: nhat)?|rating cao|nhieu sao|sao cao|top\\s+\\d+)\\b");
+			"\\b(tim|mua|laptop|may tinh|dien thoai|tai nghe|chuot|ban phim|man hinh|sac|op lung|ao|quan|vay|giay|tui xach|noi chien|noi com|chao|sua rua mat|kem chong nang|kem duong|duong da|my pham|skincare|sach|but|xe day|cho be|binh sua|sua bot|leu|ta tay|banh quy|gia re|ban chay(?: nhat)?|moi nhat|danh gia (?:cao|tot)(?: nhat)?|rating cao|nhieu sao|sao cao|top\\s+\\d+)\\b");
 
 	private static final Map<String, List<String>> CATEGORY_HINTS = Map.ofEntries(
 			Map.entry("thoi trang", List.of("ao khoac", "ao phong", "ao so mi", "quan ao", "quan ", "vay", "giay", "tui xach", "ao")),
 			Map.entry("dien thoai & phu kien", List.of("dien thoai", "iphone", "samsung", "xiaomi", "op lung", "sac du phong", "cu sac")),
 			Map.entry("may tinh & thiet bi dien tu", List.of("laptop", "may tinh", "chuot", "ban phim", "tai nghe", "man hinh")),
-			Map.entry("nha cua & doi song", List.of("noi chien", "gia dung", "noi that", "nha bep")),
-			Map.entry("sac dep & cham soc ca nhan", List.of("kem chong nang", "sua rua mat", "my pham", "skincare")),
+			Map.entry("nha cua & doi song", List.of("noi chien", "noi com", "chao chong dinh", "gia dung", "noi that", "nha bep")),
+			Map.entry("sac dep & cham soc ca nhan", List.of("kem chong nang", "sua rua mat", "kem duong", "duong da", "my pham", "skincare", "serum", "tay trang", "mat na", "dau goi", "sua tam")),
 			Map.entry("suc khoe", List.of("huyet ap", "suc khoe", "y te")),
-			Map.entry("me & be", List.of("xe day", "em be", "so sinh", "me va be", "do choi")),
+			Map.entry("me & be", List.of("xe day", "em be", "cho be", "tre em", "so sinh", "me va be", "do choi", "binh sua", "sua bot", "khan sua", "ghe an dam", "ta dan")),
 			Map.entry("thuc pham & do uong", List.of("banh quy", "do an", "banh keo", "do uong")),
 			Map.entry("sach & van phong pham", List.of("sach", "but", "vo ", "van phong pham")),
 			Map.entry("the thao & ngoai troi", List.of("leu", "cam trai", "ta tay", "tap gym", "the thao", "chay bo"))
@@ -87,6 +88,9 @@ public class Tier2RuleParser {
 				}
 			}
 		}
+		else {
+			working = SOFT_PRICE.matcher(working).replaceAll(" ");
+		}
 
 		String sort = "createdAt,desc";
 		if (norm.contains("danh gia cao") || norm.contains("danh gia tot")
@@ -101,7 +105,7 @@ public class Tier2RuleParser {
 		}
 
 		CategorySummary matchedCat = matchCategory(norm, categories);
-		String cleanQuery = cleanKeywords(working);
+		String cleanQuery = stripGenericCategoryLabel(cleanKeywords(working), matchedCat);
 
 		boolean hasReasoning = REASONING_CUES.matcher(norm).find() || POLICY_CUES.matcher(norm).find();
 		boolean hasPrice = minPrice != null || maxPrice != null;
@@ -202,6 +206,12 @@ public class Tier2RuleParser {
 		if (norm.contains("sac du phong")) {
 			return "pin du phong";
 		}
+		if (norm.contains("duong da") || norm.contains("cham soc da")) {
+			return "duong";
+		}
+		if (norm.equals("but viet") || norm.equals("but muc") || norm.equals("but chi") || norm.equals("but bi")) {
+			return "but";
+		}
 		if (BRAND_OR_SPEC_TOKEN.matcher(norm).find()) {
 			return null;
 		}
@@ -211,6 +221,17 @@ public class Tier2RuleParser {
 			}
 		}
 		return null;
+	}
+
+	private static String stripGenericCategoryLabel(String query, CategorySummary matchedCat) {
+		if (matchedCat == null || query == null || query.isBlank()) {
+			return query;
+		}
+		String stripped = query.replaceFirst("^(?:my pham|van phong pham|do gia dung|do the thao|me va be)(?:\\s+|$)", "").trim();
+		if (stripped.equals("skincare") || stripped.equals("do skincare")) {
+			return "";
+		}
+		return stripped;
 	}
 
 	private static Long toVnd(String numRaw, String unitRaw, String fractionalTail) {
