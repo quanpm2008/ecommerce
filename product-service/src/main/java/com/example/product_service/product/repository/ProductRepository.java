@@ -18,6 +18,8 @@ public interface ProductRepository extends JpaRepository<Product, UUID>,
     // Kiểm tra danh mục có sản phẩm nào không (chặn xóa category)
     boolean existsByCategoryId(UUID categoryId);
 
+    boolean existsBySellerId(UUID sellerId);
+
     long countByCategoryId(UUID categoryId);
 
     List<Product> findByCategoryIdAndStatusAndProductIdNot(
@@ -30,6 +32,10 @@ public interface ProductRepository extends JpaRepository<Product, UUID>,
     Page<Product> findBySellerId(UUID sellerId, Pageable pageable);
 
     List<Product> findByProductIdIn(List<UUID> productIds);
+
+    List<Product> findAllByOrderByProductIdAsc(Pageable pageable);
+
+    List<Product> findByProductIdGreaterThanOrderByProductIdAsc(UUID productId, Pageable pageable);
 
     @Query("select distinct p.sellerId from Product p where p.status = :status")
     List<UUID> findDistinctSellerIdsByStatus(ProductStatus status);

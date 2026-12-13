@@ -1,5 +1,6 @@
 package com.example.product_service.client.identity;
 
+import com.example.product_service.client.identity.dto.SellerPublicSummaryDto;
 import com.example.product_service.client.identity.dto.SellerStatusDto;
 import com.example.product_service.common.response.ApiResponse;
 import com.example.product_service.media.common.MediaPurpose;
@@ -11,9 +12,12 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import feign.FeignException;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -21,6 +25,8 @@ import java.util.stream.Collectors;
 @Component
 @RequiredArgsConstructor
 public class IdentityClientAdapter {
+
+    private static final int MAX_BATCH_IDS = 100;
 
     private final IdentityClient identityClient;
 
@@ -84,30 +90,84 @@ public class IdentityClientAdapter {
     }
 
     public Map<UUID, Boolean> requireSellableMap(List<UUID> sellerIds) {
+        List<List<UUID>> batches = partitionIds(sellerIds);
+        if (batches.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<UUID, Boolean> result = new HashMap<>();
         try {
-            var response = identityClient.getSellerStatuses(sellerIds);
-            if (response != null && response.getData() != null) {
-                return toSellableMap(response.getData());
+            for (List<UUID> batch : batches) {
+                var response = identityClient.getSellerStatuses(batch);
+                if (response == null || response.getData() == null) {
+                    throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_UNAVAILABLE");
+                }
+                result.putAll(toSellableMap(response.getData()));
             }
+            return result;
         } catch (FeignException unavailable) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_UNAVAILABLE", unavailable);
         }
-        throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_UNAVAILABLE");
     }
 
     public List<SellerStatusDto> getSellerStatuses(List<UUID> sellerIds) {
-        if (sellerIds == null || sellerIds.isEmpty()) {
+        List<List<UUID>> batches = partitionIds(sellerIds);
+        if (batches.isEmpty()) {
             return Collections.emptyList();
         }
+        List<SellerStatusDto> all = new ArrayList<>();
         try {
-            ApiResponse<List<SellerStatusDto>> response = identityClient.getSellerStatuses(sellerIds);
-            if (response != null && response.getData() != null) {
-                return response.getData();
+            for (List<UUID> batch : batches) {
+                ApiResponse<List<SellerStatusDto>> response = identityClient.getSellerStatuses(batch);
+                if (response != null && response.getData() != null) {
+                    all.addAll(response.getData());
+                }
             }
+            return all;
         } catch (Exception e) {
             log.error("Failed to fetch seller statuses from Identity Service: {}", e.getMessage(), e);
         }
-        return Collections.emptyList();
+        return all;
+    }
+
+    /**
+     * Fetches shop names in batch (chunks of up to 100 unique IDs) for product card rendering.
+     */
+    public Map<UUID, String> getSellerNames(List<UUID> sellerIds) {
+        List<List<UUID>> batches = partitionIds(sellerIds);
+        if (batches.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<UUID, String> names = new HashMap<>();
+        for (List<UUID> batch : batches) {
+            try {
+                ApiResponse<List<SellerPublicSummaryDto>> response = identityClient.getSellerPublicSummaries(batch);
+                if (response != null && response.getData() != null) {
+                    for (SellerPublicSummaryDto dto : response.getData()) {
+                        if (dto.getSellerId() != null && dto.getSellerName() != null) {
+                            names.putIfAbsent(dto.getSellerId(), dto.getSellerName());
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("Không thể lấy batch sellerName từ IdentityClient: {}", e.getMessage());
+            }
+        }
+        return names;
+    }
+
+    private static List<List<UUID>> partitionIds(List<UUID> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<UUID> distinct = ids.stream().filter(Objects::nonNull).distinct().toList();
+        if (distinct.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<List<UUID>> batches = new ArrayList<>();
+        for (int i = 0; i < distinct.size(); i += MAX_BATCH_IDS) {
+            batches.add(distinct.subList(i, Math.min(i + MAX_BATCH_IDS, distinct.size())));
+        }
+        return batches;
     }
 
     public Map<UUID, Boolean> getSellableMap(List<UUID> sellerIds) {

@@ -103,6 +103,15 @@ class SimulatorServerTests {
                         HttpResponse.BodyHandlers.ofString());
                 assertEquals(200, payPage.statusCode());
                 assertTrue(payPage.body().contains("150,000 VND"));
+                assertTrue(payPage.body().contains("Be Vietnam Pro"));
+                assertTrue(payPage.body().contains("sàn."));
+
+                HttpResponse<String> missingPayPage = http.send(
+                        HttpRequest.newBuilder(base.resolve("/pay/nonexistent-token")).GET().build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assertEquals(404, missingPayPage.statusCode());
+                assertTrue(missingPayPage.body().contains("sàn."));
+                assertTrue(missingPayPage.body().contains("http://localhost:5173"));
 
                 HttpResponse<String> confirmRes = http.send(
                         HttpRequest.newBuilder(base.resolve("/pay/" + token + "/confirm"))

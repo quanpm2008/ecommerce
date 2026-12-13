@@ -20,13 +20,14 @@ import com.example.product_service.product.repository.ProductRepository;
 import com.example.product_service.product.validator.ProductValidator;
 import com.example.product_service.review.dto.ReviewSummaryDto;
 import com.example.product_service.review.service.ReviewService;
+import com.example.product_service.search.service.PostgresProductSearchGateway;
+import com.example.product_service.search.service.ProductSearchOutbox;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -55,7 +56,7 @@ class ProductServiceImplTests {
     @Mock ProductSaleEvidence saleEvidence;
     @Mock AdminAuditTrail auditTrail;
     @Mock S3MediaStorage s3MediaStorage;
-    @Mock ApplicationEventPublisher eventPublisher;
+    @Mock ProductSearchOutbox productSearchOutbox;
 
     private ProductServiceImpl service;
 
@@ -71,6 +72,11 @@ class ProductServiceImplTests {
                 validator,
                 s3MediaStorage
         );
+        PostgresProductSearchGateway postgresSearchGateway = new PostgresProductSearchGateway(
+                productRepository,
+                publicProductSupport,
+                identityClientAdapter
+        );
         service = new ProductServiceImpl(
                 productRepository,
                 categoryRepository,
@@ -85,7 +91,8 @@ class ProductServiceImplTests {
                 s3MediaStorage,
                 new ObjectMapper(),
                 publicProductSupport,
-                eventPublisher
+                postgresSearchGateway,
+                productSearchOutbox
         );
     }
 
@@ -109,6 +116,51 @@ class ProductServiceImplTests {
         assertTrue(result.getData().isEmpty());
         assertEquals(0L, result.getMeta().getTotalItems());
         verify(productRepository, never()).findAll(any(Specification.class), any(Pageable.class));
+    }
+
+    @Test
+    void searchPublicProductsBatchesReviewsAndSellerNamesWithoutPerItemCalls() {
+        UUID sellerId = UUID.randomUUID();
+        UUID catId = UUID.randomUUID();
+        UUID p1Id = UUID.randomUUID();
+        UUID p2Id = UUID.randomUUID();
+
+        Product p1 = Product.builder()
+                .productId(p1Id).sellerId(sellerId).categoryId(catId)
+                .productName("Áo thun 1").priceVnd(150_000L).status(ProductStatus.SELLING)
+                .media(List.of(MediaItem.builder().objectKey("1.jpg").mediaType(MediaType.IMAGE).sortOrder(1).isCover(true).build()))
+                .build();
+        Product p2 = Product.builder()
+                .productId(p2Id).sellerId(sellerId).categoryId(catId)
+                .productName("Áo thun 2").priceVnd(200_000L).status(ProductStatus.SELLING)
+                .media(List.of(MediaItem.builder().objectKey("2.jpg").mediaType(MediaType.IMAGE).sortOrder(1).isCover(true).build()))
+                .build();
+
+        when(productRepository.findDistinctSellerIdsByStatus(ProductStatus.SELLING)).thenReturn(List.of(sellerId));
+        when(identityClientAdapter.getSellableMap(List.of(sellerId))).thenReturn(Map.of(sellerId, true));
+        when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(p1, p2), PageRequest.of(0, 20), 2));
+        when(orderInventoryClientAdapter.getCachedAvailabilityMap(List.of(p1Id, p2Id)))
+                .thenReturn(Map.of(p1Id, 5, p2Id, 0));
+        when(identityClientAdapter.getSellerNames(List.of(sellerId)))
+                .thenReturn(Map.of(sellerId, "Shop Batch"));
+        when(reviewService.getProductReviewSummaries(List.of(p1Id, p2Id)))
+                .thenReturn(Map.of(
+                        p1Id, ReviewSummaryDto.builder().ratingAverage(4.6).ratingCount(10L).build(),
+                        p2Id, ReviewSummaryDto.builder().ratingAverage(0.0).ratingCount(0L).build()
+                ));
+
+        var page = service.searchPublicProducts("ao", null, null, null, null, PageRequest.of(0, 20));
+        assertEquals(2, page.getData().size());
+        assertEquals("Shop Batch", page.getData().get(0).getSellerName());
+        assertEquals("IN_STOCK", page.getData().get(0).getStockStatus());
+        assertEquals(4.6, page.getData().get(0).getRatingAverage());
+        assertEquals("OUT_OF_STOCK", page.getData().get(1).getStockStatus());
+
+        verify(reviewService, times(1)).getProductReviewSummaries(List.of(p1Id, p2Id));
+        verify(identityClientAdapter, times(1)).getSellerNames(List.of(sellerId));
+        verify(reviewService, never()).getProductReviewSummary(any());
+        verify(identityClientAdapter, never()).getSellerPublic(any());
     }
 
     @Test
@@ -143,6 +195,8 @@ class ProductServiceImplTests {
         var detail = service.getProductDetail(productId);
         assertEquals(99, detail.getMaxPerOrder());
         assertEquals(150, detail.getAvailableQuantity());
+        verify(orderInventoryClientAdapter).getAvailabilityMap(List.of(productId));
+        verify(orderInventoryClientAdapter, never()).getCachedAvailabilityMap(anyList());
     }
 
     @Test
@@ -183,5 +237,50 @@ class ProductServiceImplTests {
                 .build();
         when(productRepository.findById(productId)).thenReturn(Optional.of(expired));
         assertThrows(RestoreWindowExpiredException.class, () -> service.restoreProductByAdmin(UUID.randomUUID(), productId));
+    }
+
+    @Test
+    void getRelatedAndAlternativeProductsEnforceSellableAndInStock() {
+        UUID sourceId = UUID.randomUUID();
+        UUID categoryId = UUID.randomUUID();
+        UUID sellerId = UUID.randomUUID();
+        UUID altInBandId = UUID.randomUUID();
+        UUID altOutOfStockId = UUID.randomUUID();
+
+        Product source = Product.builder()
+                .productId(sourceId).sellerId(sellerId).categoryId(categoryId)
+                .productName("Tai nghe A").priceVnd(1_000_000L).status(ProductStatus.SELLING)
+                .build();
+        Product inBand = Product.builder()
+                .productId(altInBandId).sellerId(sellerId).categoryId(categoryId)
+                .productName("Tai nghe B").priceVnd(1_100_000L).status(ProductStatus.SELLING)
+                .media(List.of(MediaItem.builder().objectKey("b.jpg").mediaType(MediaType.IMAGE).sortOrder(1).isCover(true).build()))
+                .build();
+        Product outOfStock = Product.builder()
+                .productId(altOutOfStockId).sellerId(sellerId).categoryId(categoryId)
+                .productName("Tai nghe C").priceVnd(1_050_000L).status(ProductStatus.SELLING)
+                .build();
+
+        when(productRepository.findById(sourceId)).thenReturn(Optional.of(source));
+        when(identityClientAdapter.isSellerSellable(sellerId)).thenReturn(true);
+        when(productRepository.findDistinctSellerIdsByStatus(ProductStatus.SELLING)).thenReturn(List.of(sellerId));
+        when(identityClientAdapter.getSellableMap(List.of(sellerId))).thenReturn(Map.of(sellerId, true));
+        when(productRepository.findByCategoryIdAndStatusAndProductIdNot(eq(categoryId), eq(ProductStatus.SELLING), eq(sourceId), any()))
+                .thenReturn(List.of(inBand, outOfStock));
+        when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(outOfStock, inBand)));
+        when(orderInventoryClientAdapter.getCachedAvailabilityMap(anyList()))
+                .thenReturn(Map.of(altInBandId, 3, altOutOfStockId, 0));
+        when(identityClientAdapter.getSellerNames(List.of(sellerId))).thenReturn(Map.of(sellerId, "Shop Audio"));
+        when(reviewService.getProductReviewSummaries(anyList())).thenReturn(Map.of());
+
+        var related = service.getRelatedProducts(sourceId, 8);
+        assertEquals(2, related.size());
+        assertEquals(altInBandId, related.getFirst().getProductId());
+
+        var alternatives = service.getAlternativeProducts(sourceId, 6);
+        assertEquals(1, alternatives.size());
+        assertEquals(altInBandId, alternatives.getFirst().getProductId());
+        assertEquals("IN_STOCK", alternatives.getFirst().getStockStatus());
     }
 }

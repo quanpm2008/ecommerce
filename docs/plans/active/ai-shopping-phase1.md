@@ -4,7 +4,7 @@ Date: 2026-12-04
 
 ## Status
 
-Active *(Đã chốt scope Search + Gợi ý và Gemini API Free Tier; còn 1 điểm xác nhận cuối về DB local Docker vs Supabase trước khi code M0)*
+Superseded *(Đã thay thế bằng OpenSearch theo kế hoạch [opensearch-product-search.md](../completed/opensearch-product-search.md))*
 
 > **Ghi chú Authority:** Tài liệu này là kế hoạch & đặc tả kỹ thuật triển khai nội bộ cho Đợt 1 AI. Tài liệu **không sửa đổi** các nguồn baseline ([SAD v1.1](../../requirements/software-architecture.md), [FRD v5.5](../../requirements/FRD.md), [API v1.1](../../requirements/api_specs.md), [Database v5.1](../../requirements/database.md), [Tham số đã chốt](../../requirements/parameters.md)).
 

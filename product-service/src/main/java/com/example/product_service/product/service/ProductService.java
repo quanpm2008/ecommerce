@@ -21,6 +21,8 @@ public interface ProductService {
 
     List<ProductCardResponse> getRelatedProducts(UUID productId, Integer limit);
 
+    List<ProductCardResponse> getAlternativeProducts(UUID productId, Integer limit);
+
     ApiPageResponse<SellerProductResponse> getSellerProducts(
             UUID sellerId, ProductStatus status, String stock, String q, UUID categoryId, Pageable pageable);
 
