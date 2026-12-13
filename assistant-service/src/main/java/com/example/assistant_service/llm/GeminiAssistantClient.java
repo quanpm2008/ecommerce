@@ -1,0 +1,472 @@
+package com.example.assistant_service.llm;
+
+import com.example.assistant_service.client.ProductCatalogClient;
+import com.example.assistant_service.client.ProductCatalogClient.CategorySummary;
+import com.example.assistant_service.client.ProductCatalogClient.ProductCard;
+import com.example.assistant_service.client.ProductCatalogClient.ProductDetail;
+import com.example.assistant_service.config.AssistantProperties;
+import com.example.assistant_service.dto.AssistantDtos.TurnView;
+import com.example.assistant_service.knowledge.KnowledgeLoader.PolicyChunk;
+import com.example.assistant_service.knowledge.PolicyBm25Index;
+import com.example.assistant_service.knowledge.PolicyBm25Index.ScoredChunk;
+import com.example.assistant_service.knowledge.VietnameseText;
+import com.example.assistant_service.security.AssistantPrincipal;
+import com.example.assistant_service.service.Tier2RuleParser.ParsedQuery;
+import java.net.SocketTimeoutException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Tier 3 Gemini Flash Lite tool-use client using Google Generative Language REST API.
+ * Enforces hard price constraints at tool boundary, executes multi-tool calls in parallel on Virtual Threads,
+ * and forces structured termination via the mandatory `answer` function declaration.
+ */
+@Component
+public class GeminiAssistantClient implements AssistantLlmClient {
+
+	private final RestClient restClient;
+	private final AssistantProperties properties;
+	private final ProductCatalogClient catalogClient;
+	private final PolicyBm25Index bm25Index;
+	private final ExecutorService virtualExecutor;
+	private final JsonMapper json;
+
+	public GeminiAssistantClient(
+			RestClient.Builder directBuilder,
+			AssistantProperties properties,
+			ProductCatalogClient catalogClient,
+			PolicyBm25Index bm25Index,
+			ExecutorService virtualExecutor,
+			JsonMapper json) {
+		this.properties = properties;
+		this.catalogClient = catalogClient;
+		this.bm25Index = bm25Index;
+		this.virtualExecutor = virtualExecutor;
+		this.json = json;
+
+		SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+		factory.setConnectTimeout(properties.clients().connectTimeoutMs());
+		factory.setReadTimeout((int) Math.max(2000L, properties.llm().turnTimeoutMs()));
+		String baseUrl = properties.llm().baseUrl();
+		this.restClient = directBuilder
+				.baseUrl((baseUrl == null || baseUrl.isBlank()) ? "https://generativelanguage.googleapis.com" : baseUrl.strip())
+				.requestFactory(factory)
+				.build();
+	}
+
+	@Override
+	public LlmResult generateAnswer(LlmRequest request) {
+		String apiKey = properties.llm().apiKey();
+		if (apiKey == null || apiKey.isBlank()) {
+			return LlmResult.failure("LLM_ERROR", false, false, false, Map.of(), Map.of(), 0, 0);
+		}
+
+		Map<UUID, ProductCard> seenProducts = new LinkedHashMap<>();
+		for (ProductCard card : request.shownProducts()) {
+			if (card.productId() != null) {
+				seenProducts.put(card.productId(), card);
+			}
+		}
+		for (ProductCard card : request.prefetchedProducts()) {
+			if (card.productId() != null) {
+				seenProducts.put(card.productId(), card);
+			}
+		}
+
+		Map<String, PolicyChunk> seenPolicies = new LinkedHashMap<>();
+		for (PolicyChunk chunk : request.prefetchedPolicies()) {
+			seenPolicies.put(chunk.policyId(), chunk);
+		}
+
+		List<Map<String, Object>> contents = buildInitialContents(request);
+		int totalIn = 0;
+		int totalOut = 0;
+		boolean policyToolCalled = !seenPolicies.isEmpty();
+		int maxRounds = Math.max(1, properties.llm().maxToolRounds()) + 1;
+
+		for (int round = 0; round < maxRounds; round++) {
+			if (System.nanoTime() >= request.deadlineNanos()) {
+				return LlmResult.failure("TIMEOUT", true, false, false, seenProducts, seenPolicies, totalIn, totalOut);
+			}
+			boolean forceAnswer = (round == maxRounds - 1);
+			Map<String, Object> body = buildRequestPayload(request, contents, forceAnswer);
+			JsonNode response;
+			try {
+				String raw = restClient.post()
+						.uri("/v1beta/models/{model}:generateContent", properties.llm().model())
+						.header("x-goog-api-key", apiKey)
+						.contentType(MediaType.APPLICATION_JSON)
+						.body(body)
+						.retrieve()
+						.body(String.class);
+				response = json.readTree(raw);
+			}
+			catch (ResourceAccessException ex) {
+				boolean isTimeout = ex.getCause() instanceof SocketTimeoutException;
+				return LlmResult.failure(isTimeout ? "TIMEOUT" : "LLM_ERROR", isTimeout, false, false,
+						seenProducts, seenPolicies, totalIn, totalOut);
+			}
+			catch (RuntimeException ex) {
+				return LlmResult.failure("LLM_ERROR", false, false, false,
+						seenProducts, seenPolicies, totalIn, totalOut);
+			}
+
+			JsonNode usage = response.path("usageMetadata");
+			totalIn += usage.path("promptTokenCount").asInt(0);
+			totalOut += usage.path("candidatesTokenCount").asInt(0);
+
+			JsonNode candidates = response.path("candidates");
+			if (!candidates.isArray() || candidates.isEmpty()) {
+				return LlmResult.failure("LLM_ERROR", false, false, true,
+						seenProducts, seenPolicies, totalIn, totalOut);
+			}
+			JsonNode candidate = candidates.get(0);
+			String finishReason = candidate.path("finishReason").asString("");
+			if ("MAX_TOKENS".equals(finishReason)) {
+				return LlmResult.failure("POSTCHECK_REJECTED", false, true, false,
+						seenProducts, seenPolicies, totalIn, totalOut);
+			}
+			if ("SAFETY".equals(finishReason) || "RECITATION".equals(finishReason) || "PROHIBITED_CONTENT".equals(finishReason)) {
+				return LlmResult.failure("POSTCHECK_REJECTED", false, false, true,
+						seenProducts, seenPolicies, totalIn, totalOut);
+			}
+
+			JsonNode parts = candidate.path("content").path("parts");
+			List<FunctionCall> calls = extractFunctionCalls(parts);
+			if (calls.isEmpty()) {
+				String fallbackText = extractText(parts);
+				if (fallbackText.isBlank()) {
+					return LlmResult.failure("LLM_ERROR", false, false, true,
+							seenProducts, seenPolicies, totalIn, totalOut);
+				}
+				return new LlmResult(true, false, false, false, null, fallbackText,
+						List.of(), List.of(), Map.copyOf(seenProducts), Map.copyOf(seenPolicies),
+						totalIn, totalOut, policyToolCalled);
+			}
+
+			for (FunctionCall call : calls) {
+				if ("answer".equals(call.name())) {
+					String answerText = call.args().path("text").asString("");
+					List<UUID> claimedProducts = parseUuidArray(call.args().path("productIds"));
+					List<String> claimedPolicies = parseStringArray(call.args().path("policyIds"));
+					return new LlmResult(true, false, false, false, null, answerText,
+							claimedProducts, claimedPolicies, Map.copyOf(seenProducts), Map.copyOf(seenPolicies),
+							totalIn, totalOut, policyToolCalled);
+				}
+			}
+
+			// Append model turn and execute non-answer tool calls in parallel on Virtual Threads
+			contents.add(buildModelCallTurn(calls));
+			List<CompletableFuture<ToolOutput>> futures = calls.stream()
+					.map(call -> CompletableFuture.supplyAsync(
+							() -> executeTool(call, request, seenProducts, seenPolicies), virtualExecutor))
+					.toList();
+
+			List<Map<String, Object>> responseParts = new ArrayList<>();
+			for (CompletableFuture<ToolOutput> future : futures) {
+				ToolOutput output = future.join();
+				if ("get_policy".equals(output.name())) {
+					policyToolCalled = true;
+				}
+				responseParts.add(Map.of(
+						"functionResponse", Map.of(
+								"name", output.name(),
+								"response", Map.of("result", output.payload()))));
+			}
+			contents.add(Map.of("role", "user", "parts", responseParts));
+		}
+
+		return LlmResult.failure("TIMEOUT", true, false, false, seenProducts, seenPolicies, totalIn, totalOut);
+	}
+
+	private ToolOutput executeTool(
+			FunctionCall call,
+			LlmRequest request,
+			Map<UUID, ProductCard> seenProducts,
+			Map<String, PolicyChunk> seenPolicies) {
+		AssistantPrincipal principal = request.principal();
+		return switch (call.name()) {
+			case "search_products" -> {
+				String query = call.args().path("query").asString("");
+				String catName = call.args().path("categoryName").asString("");
+				Long argMin = call.args().hasNonNull("minPriceVnd") ? call.args().path("minPriceVnd").asLong() : null;
+				Long argMax = call.args().hasNonNull("maxPriceVnd") ? call.args().path("maxPriceVnd").asLong() : null;
+				String sort = call.args().path("sort").asString("createdAt,desc");
+
+				// Hard price constraints from the user's message override model args (REQ-AST-005).
+				Long effectiveMin = request.parsedHints().minPriceVnd() == null ? argMin
+						: (argMin == null ? request.parsedHints().minPriceVnd() : Math.max(argMin, request.parsedHints().minPriceVnd()));
+				Long effectiveMax = request.parsedHints().maxPriceVnd() == null ? argMax
+						: (argMax == null ? request.parsedHints().maxPriceVnd() : Math.min(argMax, request.parsedHints().maxPriceVnd()));
+
+				UUID categoryId = resolveCategoryId(catName, request.categories());
+				try {
+					List<ProductCard> results = catalogClient.searchProducts(
+							query, categoryId, null, effectiveMin, effectiveMax, 8, sort,
+							principal.bearerToken(), request.requestId());
+					synchronized (seenProducts) {
+						for (ProductCard card : results) {
+							if (card.productId() != null) {
+								seenProducts.put(card.productId(), card);
+							}
+						}
+					}
+					yield new ToolOutput("search_products", Map.of("products", results));
+				}
+				catch (RuntimeException ex) {
+					yield new ToolOutput("search_products", Map.of("error", "catalog_unavailable", "products", List.of()));
+				}
+			}
+			case "get_products" -> {
+				List<UUID> ids = parseUuidArray(call.args().path("productIds"));
+				List<ProductDetail> details = new ArrayList<>();
+				for (int i = 0; i < Math.min(ids.size(), 4); i++) {
+					ProductDetail detail = catalogClient.getProductDetail(ids.get(i), principal.bearerToken(), request.requestId());
+					if (detail != null) {
+						details.add(detail);
+						synchronized (seenProducts) {
+							seenProducts.put(detail.productId(), detail.toCard());
+						}
+					}
+				}
+				yield new ToolOutput("get_products", Map.of("products", details));
+			}
+			case "get_policy" -> {
+				String query = call.args().path("query").asString("");
+				List<ScoredChunk> hits = bm25Index.search(query, request.allowedAudiences(), 4);
+				List<Map<String, String>> chunks = new ArrayList<>();
+				synchronized (seenPolicies) {
+					for (ScoredChunk hit : hits) {
+						PolicyChunk c = hit.chunk();
+						seenPolicies.put(c.policyId(), c);
+						chunks.add(Map.of(
+								"policyId", c.policyId(),
+								"title", c.docTitle() + " - " + c.sectionTitle(),
+								"content", c.body()));
+					}
+				}
+				yield new ToolOutput("get_policy", Map.of("policies", chunks));
+			}
+			default -> new ToolOutput(call.name(), Map.of("error", "unknown_tool"));
+		};
+	}
+
+	private Map<String, Object> buildRequestPayload(
+			LlmRequest request, List<Map<String, Object>> contents, boolean forceAnswer) {
+		Map<String, Object> generationConfig = new LinkedHashMap<>();
+		generationConfig.put("temperature", 0.2);
+		generationConfig.put("maxOutputTokens", properties.llm().maxOutputTokens());
+		if (properties.llm().thinkingBudget() >= 0) {
+			generationConfig.put("thinkingConfig", Map.of("thinkingBudget", properties.llm().thinkingBudget()));
+		}
+
+		Map<String, Object> fcConfig = forceAnswer
+				? Map.of("mode", "ANY", "allowedFunctionNames", List.of("answer"))
+				: Map.of("mode", "AUTO");
+
+		Map<String, Object> payload = new LinkedHashMap<>();
+		payload.put("systemInstruction", Map.of("parts", List.of(Map.of("text", buildSystemPrompt(request)))));
+		payload.put("contents", contents);
+		payload.put("tools", List.of(Map.of("functionDeclarations", toolDeclarations(request.categories()))));
+		payload.put("toolConfig", Map.of("functionCallingConfig", fcConfig));
+		payload.put("generationConfig", generationConfig);
+		return payload;
+	}
+
+	private static String buildSystemPrompt(LlmRequest request) {
+		String roleDesc = request.principal().isSeller()
+				? "Người dùng hiện tại là Người bán (SELLER)."
+				: "Người dùng hiện tại là Khách hàng (CUSTOMER).";
+		StringBuilder sb = new StringBuilder();
+		sb.append("Bạn là trợ lý mua sắm và giải đáp chính sách của sàn thương mại điện tử đa người bán. ")
+				.append(roleDesc).append('\n')
+				.append("Quy tắc bắt buộc:\n")
+				.append("1. Trả lời bằng tiếng Việt rõ ràng, ngắn gọn (dùng in đậm hoặc danh sách gạch đầu dòng, KHÔNG dùng bảng Markdown và KHÔNG tự chèn link URL).\n")
+				.append("2. Chỉ được nhắc tên, giá, tồn kho của sản phẩm trả về từ công cụ `search_products`/`get_products` hoặc dữ liệu đính kèm lượt này. Không gợi ý sản phẩm hết hàng (`OUT_OF_STOCK`).\n")
+				.append("3. Trước khi nêu bất kỳ quy định, thời hạn, phí hay chính sách nào, PHẢI đọc từ `get_policy` hoặc dữ liệu chính sách đính kèm; tuyệt đối không tự bịa chính sách như hoàn tiền hay đổi trả sau khi đã giao (MVP chưa hỗ trợ đổi trả sau `DELIVERED`/`CONFIRMED`).\n")
+				.append("4. Không truy cập đơn hàng/ví cá nhân của người dùng hay người khác.\n")
+				.append("5. Luôn kết thúc bằng cách gọi tool `answer` với `text`, `productIds` (tối đa 5 UUID thật), `policyIds` (tối đa 3 mã chính sách thật).");
+		if (request.correctiveFeedback() != null && !request.correctiveFeedback().isBlank()) {
+			sb.append("\nLƯU Ý SỬA LỖI HẬU KIỂM: ").append(request.correctiveFeedback());
+		}
+		return sb.toString();
+	}
+
+	private List<Map<String, Object>> buildInitialContents(LlmRequest request) {
+		List<Map<String, Object>> contents = new ArrayList<>();
+		for (TurnView turn : request.redactedHistory()) {
+			String role = "ASSISTANT".equalsIgnoreCase(turn.role()) ? "model" : "user";
+			contents.add(Map.of("role", role, "parts", List.of(Map.of("text", turn.content()))));
+		}
+
+		StringBuilder currentTurn = new StringBuilder(request.redactedMessage());
+		if (!request.shownProducts().isEmpty()) {
+			currentTurn.append("\n\n[Các sản phẩm đang hiển thị trong khung chat theo thứ tự]:\n");
+			for (int i = 0; i < request.shownProducts().size(); i++) {
+				ProductCard c = request.shownProducts().get(i);
+				currentTurn.append(i + 1).append(". id=").append(c.productId())
+						.append(", tên=").append(c.productName())
+						.append(", giá=").append(c.priceVnd()).append("đ")
+						.append(", trạng thái=").append(c.stockStatus())
+						.append(", shop=").append(c.sellerName()).append('\n');
+			}
+		}
+		if (!request.prefetchedProducts().isEmpty()) {
+			currentTurn.append("\n[Kết quả tìm kiếm sản phẩm sẵn có từ catalog]:\n");
+			for (ProductCard c : request.prefetchedProducts()) {
+				currentTurn.append("- id=").append(c.productId())
+						.append(", tên=").append(c.productName())
+						.append(", giá=").append(c.priceVnd()).append("đ")
+						.append(", trạng thái=").append(c.stockStatus())
+						.append(", shop=").append(c.sellerName()).append('\n');
+			}
+		}
+		if (!request.prefetchedPolicies().isEmpty()) {
+			currentTurn.append("\n[Các mục chính sách liên quan đã tra trước]:\n");
+			for (PolicyChunk p : request.prefetchedPolicies()) {
+				currentTurn.append("- policyId=").append(p.policyId())
+						.append(" (").append(p.sectionTitle()).append("): ")
+						.append(p.body()).append('\n');
+			}
+		}
+		contents.add(Map.of("role", "user", "parts", List.of(Map.of("text", currentTurn.toString()))));
+		return contents;
+	}
+
+	private static List<Map<String, Object>> toolDeclarations(List<CategorySummary> categories) {
+		List<String> catNames = categories.stream().map(CategorySummary::categoryName).toList();
+		Map<String, Object> catProp = catNames.isEmpty()
+				? Map.of("type", "STRING", "description", "Tên ngành hàng")
+				: Map.of("type", "STRING", "enum", catNames, "description", "Tên ngành hàng");
+
+		return List.of(
+				Map.of(
+						"name", "search_products",
+						"description", "Tìm kiếm sản phẩm công khai đang bán trên sàn theo từ khóa, ngành hàng và khoảng giá VND.",
+						"parameters", Map.of(
+								"type", "OBJECT",
+								"properties", Map.of(
+										"query", Map.of("type", "STRING", "description", "Từ khóa tên sản phẩm hoặc cửa hàng"),
+										"categoryName", catProp,
+										"minPriceVnd", Map.of("type", "INTEGER", "description", "Giá tối thiểu VND"),
+										"maxPriceVnd", Map.of("type", "INTEGER", "description", "Giá tối đa VND"),
+										"sort", Map.of("type", "STRING", "enum", List.of("createdAt,desc", "priceVnd,asc", "priceVnd,desc"))))),
+				Map.of(
+						"name", "get_products",
+						"description", "Xem chi tiết tối đa 4 sản phẩm theo productIds.",
+						"parameters", Map.of(
+								"type", "OBJECT",
+								"properties", Map.of(
+										"productIds", Map.of("type", "ARRAY", "items", Map.of("type", "STRING"))),
+								"required", List.of("productIds"))),
+				Map.of(
+						"name", "get_policy",
+						"description", "Tra cứu quy định và chính sách của sàn trước khi trả lời về chính sách.",
+						"parameters", Map.of(
+								"type", "OBJECT",
+								"properties", Map.of(
+										"query", Map.of("type", "STRING", "description", "Từ khóa chính sách cần tra")),
+								"required", List.of("query"))),
+				Map.of(
+						"name", "answer",
+						"description", "Công cụ kết thúc bắt buộc chứa câu trả lời cuối cùng, ID sản phẩm và mã chính sách đã trích.",
+						"parameters", Map.of(
+								"type", "OBJECT",
+								"properties", Map.of(
+										"text", Map.of("type", "STRING", "description", "Câu trả lời bằng tiếng Việt cho người dùng"),
+										"productIds", Map.of("type", "ARRAY", "items", Map.of("type", "STRING")),
+										"policyIds", Map.of("type", "ARRAY", "items", Map.of("type", "STRING"))),
+								"required", List.of("text"))));
+	}
+
+	private static UUID resolveCategoryId(String categoryName, List<CategorySummary> categories) {
+		if (categoryName == null || categoryName.isBlank() || categories == null) {
+			return null;
+		}
+		String norm = VietnameseText.normalize(categoryName);
+		for (CategorySummary cat : categories) {
+			if (VietnameseText.normalize(cat.categoryName()).equals(norm)) {
+				return cat.categoryId();
+			}
+		}
+		return null;
+	}
+
+	private static Map<String, Object> buildModelCallTurn(List<FunctionCall> calls) {
+		List<Map<String, Object>> parts = new ArrayList<>();
+		for (FunctionCall call : calls) {
+			parts.add(Map.of("functionCall", Map.of("name", call.name(), "args", call.args())));
+		}
+		return Map.of("role", "model", "parts", parts);
+	}
+
+	private static List<FunctionCall> extractFunctionCalls(JsonNode parts) {
+		List<FunctionCall> calls = new ArrayList<>();
+		if (parts != null && parts.isArray()) {
+			for (JsonNode part : parts) {
+				if (part.has("functionCall")) {
+					JsonNode fc = part.get("functionCall");
+					calls.add(new FunctionCall(fc.path("name").asString(""), fc.path("args")));
+				}
+			}
+		}
+		return calls;
+	}
+
+	private static String extractText(JsonNode parts) {
+		if (parts == null || !parts.isArray()) {
+			return "";
+		}
+		StringBuilder sb = new StringBuilder();
+		for (JsonNode part : parts) {
+			if (part.hasNonNull("text")) {
+				sb.append(part.get("text").asString(""));
+			}
+		}
+		return sb.toString().trim();
+	}
+
+	private static List<UUID> parseUuidArray(JsonNode node) {
+		List<UUID> out = new ArrayList<>();
+		if (node != null && node.isArray()) {
+			for (JsonNode item : node) {
+				try {
+					out.add(UUID.fromString(item.asString("").strip()));
+				}
+				catch (IllegalArgumentException ignored) {
+				}
+			}
+		}
+		return out;
+	}
+
+	private static List<String> parseStringArray(JsonNode node) {
+		List<String> out = new ArrayList<>();
+		if (node != null && node.isArray()) {
+			for (JsonNode item : node) {
+				String s = item.asString("").strip();
+				if (!s.isEmpty()) {
+					out.add(s);
+				}
+			}
+		}
+		return out;
+	}
+
+	private record FunctionCall(String name, JsonNode args) {}
+
+	private record ToolOutput(String name, Map<String, Object> payload) {}
+}
