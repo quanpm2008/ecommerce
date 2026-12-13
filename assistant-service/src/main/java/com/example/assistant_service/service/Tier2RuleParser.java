@@ -31,13 +31,13 @@ public class Tier2RuleParser {
 			"\\b(so sanh|nen chon|phu hop|tu van|goi y|tai sao|vi sao|pin trau|sinh vien|van phong|hieu nang|choi game|cai thu|mau vua|mau nay|tam \\d|khoang \\d)\\b");
 
 	private static final Pattern POLICY_CUES = Pattern.compile(
-			"\\b(huy don|hoan tien|doi tra|tra hang|thanh toan|hoa hong|rut tien|dia chi|mat khau|tai khoan|tach don|bi khoa|banned|7 ngay|15 phut|chinh sach|bao hanh|nguoi ban|mua ngay)\\b");
+			"\\b(huy don|hoan tien|doi tra|tra hang|thanh toan|hoa hong|rut tien|rut duoc|quyet toan|quy trinh|vi pham|khoi phuc|admin|dia chi|mat khau|tai khoan|tach don|bi khoa|banned|con hang|sap het hang|7 ngay|15 phut|chinh sach|bao hanh|nguoi ban|mua ngay)\\b");
 
 	private static final Pattern SHOPPING_KEYWORDS = Pattern.compile(
 			"\\b(tim|mua|laptop|may tinh|dien thoai|tai nghe|chuot|ban phim|man hinh|sac|op lung|ao|quan|vay|giay|tui xach|noi chien|sua rua mat|kem chong nang|sach|but|xe day|leu|ta tay|banh quy|gia re|ban chay|moi nhat)\\b");
 
 	private static final Map<String, List<String>> CATEGORY_HINTS = Map.ofEntries(
-			Map.entry("thoi trang", List.of("ao ", "ao khoac", "quan", "vay", "giay", "tui xach")),
+			Map.entry("thoi trang", List.of("ao khoac", "ao phong", "ao so mi", "quan ao", "quan ", "vay", "giay", "tui xach", "ao")),
 			Map.entry("dien thoai & phu kien", List.of("dien thoai", "iphone", "samsung", "xiaomi", "op lung", "sac du phong", "cu sac")),
 			Map.entry("may tinh & thiet bi dien tu", List.of("laptop", "may tinh", "chuot", "ban phim", "tai nghe", "man hinh")),
 			Map.entry("nha cua & doi song", List.of("noi chien", "gia dung", "noi that", "nha bep")),
@@ -126,7 +126,8 @@ public class Tier2RuleParser {
 		}
 		for (Map.Entry<String, List<String>> entry : CATEGORY_HINTS.entrySet()) {
 			for (String hint : entry.getValue()) {
-				if (norm.contains(hint.trim())) {
+				String trimmedHint = hint.trim();
+				if (Pattern.compile("\\b" + Pattern.quote(trimmedHint) + "\\b").matcher(norm).find()) {
 					for (CategorySummary cat : categories) {
 						String normCat = VietnameseText.normalize(cat.categoryName());
 						if (normCat.contains(entry.getKey())) {

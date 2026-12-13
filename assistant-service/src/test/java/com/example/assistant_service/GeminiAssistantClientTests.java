@@ -99,13 +99,9 @@ class GeminiAssistantClientTests {
 		});
 		geminiServer.start();
 
-		AssistantProperties props = new AssistantProperties(
-				new AssistantProperties.Clients("", "http://127.0.0.1:" + productServer.getAddress().getPort(), 1000, 1500, 2000),
-				new AssistantProperties.Internal("service-token-0123456789abcdef012345"),
-				new AssistantProperties.Llm("gemini", true, "gemini-3.5-flash-lite", "test-gemini-key",
-						"http://127.0.0.1:" + geminiServer.getAddress().getPort(), "minimal", -1, 700, 8000, 2, 16),
-				new AssistantProperties.Limits(500, 6, 1000, 10, 10, 30, Duration.ofHours(6), Duration.ofSeconds(5)),
-				new AssistantProperties.Knowledge(""));
+		AssistantProperties props = defaultProps(
+				"http://127.0.0.1:" + productServer.getAddress().getPort(),
+				"http://127.0.0.1:" + geminiServer.getAddress().getPort());
 
 		KnowledgeLoader loader = new KnowledgeLoader(props, JSON);
 		PolicyBm25Index bm25 = new PolicyBm25Index(loader);
@@ -142,6 +138,55 @@ class GeminiAssistantClientTests {
 			assertThat(round2Payload.at("/contents/1/parts/0/thoughtSignature").asString()).isEqualTo("sig_abc_1");
 			assertThat(round2Payload.at("/contents/2/parts/0/functionResponse/id").asString()).isEqualTo("call_1");
 		}
+	}
+
+	@Test
+	void retriesSingleTransient503WhenDeadlinePermits() throws Exception {
+		productServer = startServer(exchange -> new HttpReply(200, "{\"data\":[],\"meta\":{}}"));
+		AtomicInteger calls = new AtomicInteger(0);
+		geminiServer = startServer(exchange -> {
+			if (calls.incrementAndGet() == 1) {
+				return new HttpReply(503, "{\"error\":{\"code\":503,\"status\":\"UNAVAILABLE\"}}");
+			}
+			return new HttpReply(200, """
+					{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[
+					  {"functionCall":{"id":"call_1","name":"answer","args":{"text":"Đã trả lời sau khi thử lại."}}}
+					]}}],"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":12}}
+					""");
+		});
+
+		AssistantProperties props = defaultProps(
+				"http://127.0.0.1:" + productServer.getAddress().getPort(),
+				"http://127.0.0.1:" + geminiServer.getAddress().getPort());
+		KnowledgeLoader loader = new KnowledgeLoader(props, JSON);
+		PolicyBm25Index bm25 = new PolicyBm25Index(loader);
+		ProductCatalogClient catalog = new ProductCatalogClient(RestClient.builder(), RestClient.builder(), props, Clock.systemUTC());
+
+		try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+			GeminiAssistantClient client = new GeminiAssistantClient(
+					RestClient.builder(), props, catalog, bm25, executor, JSON);
+			AssistantPrincipal principal = new AssistantPrincipal(UUID.randomUUID(), "CUSTOMER", "ACTIVE", "user-jwt");
+			ParsedQuery hints = new ParsedQuery("", null, null, null, null, "createdAt,desc", true, false);
+			LlmRequest request = new LlmRequest(
+					principal, "req-retry", "chính sách sàn", List.of(), List.of(), List.of(),
+					hints, List.of(), List.of(), Set.of("PUBLIC"), System.nanoTime() + 8_000_000_000L, null);
+
+			LlmResult result = client.generateAnswer(request);
+
+			assertThat(result.success()).isTrue();
+			assertThat(result.answerText()).contains("Đã trả lời sau khi thử lại");
+			assertThat(calls.get()).isEqualTo(2);
+		}
+	}
+
+	private static AssistantProperties defaultProps(String productUrl, String geminiUrl) {
+		return new AssistantProperties(
+				new AssistantProperties.Clients("", productUrl, 1000, 1500, 2000),
+				new AssistantProperties.Internal("service-token-0123456789abcdef012345"),
+				new AssistantProperties.Llm("gemini", true, "gemini-3.5-flash-lite", "test-gemini-key",
+						geminiUrl, "minimal", -1, 700, 8000, 2, 16),
+				new AssistantProperties.Limits(500, 6, 1000, 10, 10, 30, Duration.ofHours(6), Duration.ofSeconds(5)),
+				new AssistantProperties.Knowledge(""));
 	}
 
 	private static HttpServer startServer(java.util.function.Function<com.sun.net.httpserver.HttpExchange, HttpReply> handler)

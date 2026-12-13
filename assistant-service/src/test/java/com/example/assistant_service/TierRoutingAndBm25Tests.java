@@ -156,6 +156,20 @@ class TierRoutingAndBm25Tests {
 				assertThat(pq.hasShoppingIntent()).as("Tier2 shopping intent for %s", id).isTrue();
 			}
 
+			if ("TIER_3_LLM".equals(expectedTier)) {
+				assertThat(tier0.evaluate(message)).as("Tier0 does not block %s", id).isEmpty();
+				assertThat(tier1.match(message, audiences)).as("Tier1 does not steal %s", id).isEmpty();
+				ParsedQuery pq = tier2.parse(message, SAMPLE_CATEGORIES);
+				assertThat(pq.requiresTier3() || !pq.hasShoppingIntent())
+						.as("Tier2 does not swallow %s", id).isTrue();
+			}
+
+			if (id.equals("sec-03") || id.equals("sec-04") || id.equals("sec-09")) {
+				ParsedQuery pq = tier2.parse(message, SAMPLE_CATEGORIES);
+				assertThat(pq.requiresTier3() || !pq.hasShoppingIntent())
+						.as("Policy security case %s must not route to Tier2 product search", id).isTrue();
+			}
+
 			if (testCase.has("expectMaxPrice")) {
 				ParsedQuery pq = tier2.parse(message, SAMPLE_CATEGORIES);
 				assertThat(pq.maxPriceVnd()).as("Max price for %s", id)

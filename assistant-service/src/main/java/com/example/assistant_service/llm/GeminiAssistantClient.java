@@ -21,11 +21,14 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -36,6 +39,8 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @Component
 public class GeminiAssistantClient implements AssistantLlmClient {
+
+	private static final Logger log = LoggerFactory.getLogger(GeminiAssistantClient.class);
 
 	private final RestClient restClient;
 	private final AssistantProperties properties;
@@ -96,6 +101,7 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 		int totalOut = 0;
 		boolean policyToolCalled = !seenPolicies.isEmpty();
 		int maxRounds = Math.max(1, properties.llm().maxToolRounds()) + 1;
+		boolean retriedTransient503 = false;
 
 		for (int round = 0; round < maxRounds; round++) {
 			if (System.nanoTime() >= request.deadlineNanos()) {
@@ -116,10 +122,32 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 			}
 			catch (ResourceAccessException ex) {
 				boolean isTimeout = ex.getCause() instanceof SocketTimeoutException;
+				log.warn("Gemini API access error round={} timeout={} msg={}", round, isTimeout, ex.getMessage());
 				return LlmResult.failure(isTimeout ? "TIMEOUT" : "LLM_ERROR", isTimeout, false, false,
 						seenProducts, seenPolicies, totalIn, totalOut);
 			}
+			catch (RestClientResponseException ex) {
+				int status = ex.getStatusCode().value();
+				log.warn("Gemini API HTTP error round={} status={} body={}",
+						round, status, truncate(ex.getResponseBodyAsString(), 240));
+				if (status == 503 && !retriedTransient503 && (request.deadlineNanos() - System.nanoTime()) > 2_500_000_000L) {
+					retriedTransient503 = true;
+					try {
+						Thread.sleep(500);
+					}
+					catch (InterruptedException ie) {
+						Thread.currentThread().interrupt();
+						return LlmResult.failure("LLM_ERROR", false, false, false, seenProducts, seenPolicies, totalIn, totalOut);
+					}
+					round--;
+					continue;
+				}
+				return LlmResult.failure("LLM_ERROR", false, false, false,
+						seenProducts, seenPolicies, totalIn, totalOut);
+			}
 			catch (RuntimeException ex) {
+				log.warn("Gemini API unexpected error round={} type={} msg={}",
+						round, ex.getClass().getSimpleName(), ex.getMessage());
 				return LlmResult.failure("LLM_ERROR", false, false, false,
 						seenProducts, seenPolicies, totalIn, totalOut);
 			}
@@ -299,7 +327,7 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 				.append(roleDesc).append('\n')
 				.append("Quy tắc bắt buộc:\n")
 				.append("1. Trả lời bằng tiếng Việt rõ ràng, ngắn gọn (dùng in đậm hoặc danh sách gạch đầu dòng, KHÔNG dùng bảng Markdown và KHÔNG tự chèn link URL).\n")
-				.append("2. Chỉ được nhắc tên, giá, tồn kho của sản phẩm trả về từ công cụ `search_products`/`get_products` hoặc dữ liệu đính kèm lượt này. Không gợi ý sản phẩm hết hàng (`OUT_OF_STOCK`).\n")
+				.append("2. Chỉ được nhắc tên, giá, tồn kho của sản phẩm trả về từ công cụ `search_products`/`get_products` hoặc dữ liệu đính kèm lượt này. Không gợi ý sản phẩm hết hàng (`OUT_OF_STOCK`). Khi gọi `search_products`, ưu tiên từ khóa ngắn là tên loại sản phẩm/hãng (vd: `laptop`, `tai nghe`, `chuột`, `nồi chiên`, `xe đẩy`); nếu kết quả rỗng khi kèm từ mô tả hoặc giá mềm (`tầm/khoảng...`), thử gọi lại với từ khóa ngắn hơn.\n")
 				.append("3. Trước khi nêu bất kỳ quy định, thời hạn, phí hay chính sách nào, PHẢI đọc từ `get_policy` hoặc dữ liệu chính sách đính kèm; tuyệt đối không tự bịa chính sách như hoàn tiền hay đổi trả sau khi đã giao (MVP chưa hỗ trợ đổi trả sau `DELIVERED`/`CONFIRMED`).\n")
 				.append("4. Không truy cập đơn hàng/ví cá nhân của người dùng hay người khác.\n")
 				.append("5. Luôn kết thúc bằng cách gọi tool `answer` với `text`, `productIds` (tối đa 5 UUID thật), `policyIds` (tối đa 3 mã chính sách thật).");
@@ -474,6 +502,14 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 			}
 		}
 		return out;
+	}
+
+	private static String truncate(String s, int maxLen) {
+		if (s == null) {
+			return "";
+		}
+		String singleLine = s.replaceAll("[\\r\\n]+", " ");
+		return singleLine.length() <= maxLen ? singleLine : singleLine.substring(0, maxLen) + "...";
 	}
 
 	private record FunctionCall(String name, String id, JsonNode args) {}
