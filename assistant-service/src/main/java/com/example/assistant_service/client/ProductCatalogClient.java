@@ -16,7 +16,7 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
-import org.springframework.web.util.UriComponentsBuilder;
+import org.springframework.web.util.UriBuilder;
 
 /**
  * Read-only HTTP client to product-service public catalog APIs (G-06 + P-37 enforced at source).
@@ -84,7 +84,30 @@ public class ProductCatalogClient {
 			String sort,
 			String bearerToken,
 			String requestId) {
-		UriComponentsBuilder uri = UriComponentsBuilder.fromPath("/products")
+		try {
+			ApiPageData<ProductCard> response = client.get()
+					.uri(uriBuilder -> buildSearchUri(
+							uriBuilder, query, categoryId, sellerId, minPriceVnd, maxPriceVnd, size, sort))
+					.headers(h -> applyHeaders(h, bearerToken, requestId))
+					.retrieve()
+					.body(new ParameterizedTypeReference<>() {});
+			return response == null || response.data() == null ? List.of() : response.data();
+		}
+		catch (RestClientException ex) {
+			throw new ApiException(ErrorCode.SERVICE_UNAVAILABLE, "Catalog search unavailable");
+		}
+	}
+
+	private static java.net.URI buildSearchUri(
+			UriBuilder uri,
+			String query,
+			UUID categoryId,
+			UUID sellerId,
+			Long minPriceVnd,
+			Long maxPriceVnd,
+			int size,
+			String sort) {
+		uri.path("/products")
 				.queryParam("page", 1)
 				.queryParam("size", Math.max(1, Math.min(size, 20)))
 				.queryParam("sort", (sort == null || sort.isBlank()) ? "createdAt,desc" : sort);
@@ -103,17 +126,7 @@ public class ProductCatalogClient {
 		if (maxPriceVnd != null && maxPriceVnd > 0) {
 			uri.queryParam("maxPriceVnd", maxPriceVnd);
 		}
-		try {
-			ApiPageData<ProductCard> response = client.get()
-					.uri(uri.toUriString())
-					.headers(h -> applyHeaders(h, bearerToken, requestId))
-					.retrieve()
-					.body(new ParameterizedTypeReference<>() {});
-			return response == null || response.data() == null ? List.of() : response.data();
-		}
-		catch (RestClientException ex) {
-			throw new ApiException(ErrorCode.SERVICE_UNAVAILABLE, "Catalog search unavailable");
-		}
+		return uri.build();
 	}
 
 	public ProductDetail getProductDetail(UUID productId, String bearerToken, String requestId) {

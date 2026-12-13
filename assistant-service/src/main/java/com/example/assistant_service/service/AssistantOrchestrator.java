@@ -31,11 +31,17 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Semaphore;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 @Service
 public class AssistantOrchestrator {
+
+	private static final Logger log = LoggerFactory.getLogger(AssistantOrchestrator.class);
 
 	private final AssistantProperties properties;
 	private final AssistantStore store;
@@ -47,6 +53,7 @@ public class AssistantOrchestrator {
 	private final AssistantLlmClient llmClient;
 	private final PostCheckValidator postCheck;
 	private final AssistantMetrics metrics;
+	private final ExecutorService virtualExecutor;
 	private final Semaphore llmBulkhead;
 
 	public AssistantOrchestrator(
@@ -59,7 +66,8 @@ public class AssistantOrchestrator {
 			Tier2RuleParser tier2,
 			AssistantLlmClient llmClient,
 			PostCheckValidator postCheck,
-			AssistantMetrics metrics) {
+			AssistantMetrics metrics,
+			ExecutorService virtualExecutor) {
 		this.properties = properties;
 		this.store = store;
 		this.catalogClient = catalogClient;
@@ -70,6 +78,7 @@ public class AssistantOrchestrator {
 		this.llmClient = llmClient;
 		this.postCheck = postCheck;
 		this.metrics = metrics;
+		this.virtualExecutor = virtualExecutor;
 		this.llmBulkhead = new Semaphore(Math.max(1, properties.llm().maxConcurrent()));
 	}
 
@@ -123,15 +132,7 @@ public class AssistantOrchestrator {
 						"TIER_2_RULE", true, "CATALOG_ERROR", List.of(), List.of(), startNanos);
 			}
 			try {
-				List<ProductCard> results = catalogClient.searchProducts(
-						parsed.query(), parsed.categoryId(), null,
-						parsed.minPriceVnd(), parsed.maxPriceVnd(), 8, parsed.sort(),
-						principal.bearerToken(), requestId);
-				List<ProductCard> inStock = results.stream()
-						.filter(ProductCard::isInStock)
-						.filter(card -> !PostCheckValidator.violatesPrice(card, parsed))
-						.limit(5)
-						.toList();
+				List<ProductCard> inStock = searchTier2WithRelaxation(parsed, principal.bearerToken(), requestId);
 				if (inStock.isEmpty()) {
 					String emptyReply = buildEmptySearchReply(parsed);
 					return finishTurn(session, message, emptyReply, "TIER_2_RULE",
@@ -201,21 +202,23 @@ public class AssistantOrchestrator {
 
 		long deadlineNanos = System.nanoTime() + properties.llm().turnTimeoutMs() * 1_000_000L;
 
-		// Pre-fetch verified shown products (prefer IDs already recorded in session; validate via catalog)
-		List<ProductCard> shownContext = resolveShownProducts(principal, session, request.shownProductIds(), requestId);
+		// Pre-fetch verified shown products and catalog candidates concurrently on Virtual Threads
+		CompletableFuture<List<ProductCard>> shownFuture = CompletableFuture.supplyAsync(
+				() -> resolveShownProducts(principal, session, request.shownProductIds(), requestId),
+				virtualExecutor);
+		CompletableFuture<List<ProductCard>> prefetchFuture = parsed.hasShoppingIntent()
+				? CompletableFuture.supplyAsync(() -> {
+					try {
+						return searchTier2WithRelaxation(parsed, principal.bearerToken(), requestId);
+					}
+					catch (RuntimeException ignored) {
+						return List.of();
+					}
+				}, virtualExecutor)
+				: CompletableFuture.completedFuture(List.of());
 
-		// Pre-fetch catalog and BM25 policy hits to cut round-trips
-		List<ProductCard> prefetchedProducts = List.of();
-		if (parsed.hasShoppingIntent()) {
-			try {
-				prefetchedProducts = catalogClient.searchProducts(
-						parsed.query(), parsed.categoryId(), null,
-						parsed.minPriceVnd(), parsed.maxPriceVnd(), 6, parsed.sort(),
-						principal.bearerToken(), requestId);
-			}
-			catch (RuntimeException ignored) {
-			}
-		}
+		List<ProductCard> shownContext = shownFuture.join();
+		List<ProductCard> prefetchedProducts = prefetchFuture.join();
 		List<PolicyChunk> prefetchedPolicies = bm25Index.search(message, allowedAudiences, 3).stream()
 				.map(ScoredChunk::chunk)
 				.toList();
@@ -270,22 +273,72 @@ public class AssistantOrchestrator {
 				"TIER_3_LLM", true, reason, List.of(), List.of(), startNanos);
 	}
 
+	private List<ProductCard> searchTier2WithRelaxation(ParsedQuery parsed, String bearerToken, String requestId) {
+		List<ProductCard> primary = filterValidStock(catalogClient.searchProducts(
+				parsed.query(), parsed.categoryId(), null,
+				parsed.minPriceVnd(), parsed.maxPriceVnd(), 8, parsed.sort(),
+				bearerToken, requestId), parsed);
+		if (!primary.isEmpty()) {
+			return primary;
+		}
+		if (parsed.categoryId() != null && parsed.query() != null && !parsed.query().isBlank()) {
+			List<ProductCard> withoutCategory = filterValidStock(catalogClient.searchProducts(
+					parsed.query(), null, null,
+					parsed.minPriceVnd(), parsed.maxPriceVnd(), 8, parsed.sort(),
+					bearerToken, requestId), parsed);
+			if (!withoutCategory.isEmpty()) {
+				return withoutCategory;
+			}
+		}
+		String relaxed = Tier2RuleParser.relaxQuery(parsed.query());
+		if (relaxed != null) {
+			return filterValidStock(catalogClient.searchProducts(
+					relaxed, null, null,
+					parsed.minPriceVnd(), parsed.maxPriceVnd(), 8, parsed.sort(),
+					bearerToken, requestId), parsed);
+		}
+		return List.of();
+	}
+
+	private static List<ProductCard> filterValidStock(List<ProductCard> raw, ParsedQuery parsed) {
+		return raw.stream()
+				.filter(ProductCard::isInStock)
+				.filter(card -> !PostCheckValidator.violatesPrice(card, parsed))
+				.limit(5)
+				.toList();
+	}
+
 	private List<ProductCard> resolveShownProducts(
 			AssistantPrincipal principal, SessionState session, List<UUID> requestedIds, String requestId) {
-		Set<UUID> candidates = new LinkedHashSet<>(session.shownProductIds());
+		Set<UUID> candidates = new LinkedHashSet<>();
 		if (requestedIds != null) {
 			for (UUID id : requestedIds) {
-				if (id != null && session.shownProductIds().contains(id)) {
+				if (id != null && session.shownProductIds().contains(id) && candidates.size() < 4) {
 					candidates.add(id);
 				}
 			}
 		}
-		List<ProductCard> out = new ArrayList<>();
-		for (UUID id : candidates) {
-			if (out.size() >= 4) {
+		for (UUID id : session.shownProductIds()) {
+			if (candidates.size() >= 4) {
 				break;
 			}
-			ProductDetail detail = catalogClient.getProductDetail(id, principal.bearerToken(), requestId);
+			if (id != null) {
+				candidates.add(id);
+			}
+		}
+		if (candidates.isEmpty()) {
+			return List.of();
+		}
+
+		List<CompletableFuture<ProductDetail>> futures = candidates.stream()
+				.map(id -> CompletableFuture.supplyAsync(
+						() -> catalogClient.getProductDetail(id, principal.bearerToken(), requestId),
+						virtualExecutor))
+				.toList();
+
+		List<ProductCard> out = new ArrayList<>(futures.size());
+		for (CompletableFuture<ProductDetail> future : futures) {
+			ProductDetail detail = future.join();
 			if (detail != null) {
 				out.add(detail.toCard());
 			}
@@ -307,7 +360,11 @@ public class AssistantOrchestrator {
 				? session.shownProductIds()
 				: products.stream().map(ProductCard::productId).toList();
 		store.appendTurnPair(session.sessionId(), session.ownerUserId(), userMessage, answer, tier, fallback, updatedShown);
-		metrics.recordRequest(tier, System.nanoTime() - startNanos);
+		long elapsedNanos = System.nanoTime() - startNanos;
+		metrics.recordRequest(tier, elapsedNanos);
+		log.info("assistant.turn tier={} fallback={} reason={} products={} citations={} ms={}",
+				tier, fallback, fallbackReason == null ? "-" : fallbackReason,
+				products.size(), citations.size(), Math.round(elapsedNanos / 1_000_000.0));
 		return new ChatResponse(session.sessionId(), tier, fallback, fallbackReason, answer, products, citations);
 	}
 

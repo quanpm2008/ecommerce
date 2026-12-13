@@ -140,13 +140,58 @@ public class Tier2RuleParser {
 		return null;
 	}
 
+	private static final Pattern BRAND_OR_SPEC_TOKEN = Pattern.compile(
+			"\\b(dell|asus|macbook|iphone|samsung|xiaomi|sony|logitech|keychron|anker|anessa|cerave|parker|bluetooth|co day|khong day|chong nuoc|chong soc)\\b");
+
+	private static final List<String> CORE_PRODUCT_NOUNS = List.of(
+			"pin du phong", "binh giu nhiet", "kem chong nang", "sua rua mat", "bop viet",
+			"ban phim", "tai nghe", "man hinh", "dien thoai", "may tinh", "o cung",
+			"cu sac", "cap sac", "op lung", "gia do", "ao khoac", "ao thun", "ao so mi",
+			"ao polo", "quan jeans", "quan short", "tui tote", "tui xach", "giay sneaker",
+			"noi chien", "noi com", "may xay", "den ban", "ke sach", "ga goi", "khan mat",
+			"nhiet ke", "so tay", "binh hoa", "am tra", "chen tra", "de nang",
+			"laptop", "chuot", "webcam", "loa", "hub", "ssd", "chao", "noi",
+			"sach", "ao", "quan", "giay", "tui", "mu", "vay", "serum");
+
 	private static String cleanKeywords(String working) {
 		String cleaned = working
-				.replaceAll("\\b(tim|mua|giup toi|cho toi|san pham|gia re|re nhat|moi nhat|ban chay|gia|de viet code|hoc code)\\b", " ")
+				.replaceAll("\\b(?:cho\\s+)?(?:dan\\s+)?(?:de\\s+)?(?:(?:viet|hoc|lam)\\s+)?code(?:\\s+(?:java|python|web|js|c))?\\b", " ")
+				.replaceAll("\\b(?:cho\\s+)?dan\\s+lap\\s+trinh\\b", " ")
+				.replaceAll("\\b(?:hoc\\s+)?lap\\s+trinh\\b", " ")
+				.replaceAll("\\b(?:tim\\s+kiem|tim|mua|muon|can|co\\s+ban|hien\\s+thi|gioi\\s+thieu|tu\\s+van|goi\\s+y|kiem\\s+tra)\\b", " ")
+				.replaceAll("\\b(?:giup\\s+toi|giup\\s+minh|giup\\s+em|cho\\s+toi|cho\\s+minh|cho\\s+em|giup)\\b", " ")
+				.replaceAll("\\b(?:san\\s+pham|sp|loai\\s+nao|mau\\s+nao|cai\\s+nao|bao\\s+nhieu|nhu\\s+the\\s+nao|ra\\s+sao|duoc\\s+khong|khong\\s+a|khong\\s+nhe)\\b", " ")
+				.replaceAll("\\b(?:gia\\s+re|re\\s+nhat|moi\\s+nhat|ban\\s+chay|gia\\s+tot|gia\\s+mem|chat\\s+luong|tot\\s+nhat|gia)\\b", " ")
+				.replaceAll("\\b(?:toi|minh|shop|ad|oi|nhe|nha|nao|duoc|hay)\\b", " ")
+				.replaceAll("\\bkhong\\s*$", " ")
+				.replaceAll("^\\s*(?:co|xem|xin)\\s+|\\s+(?:co|a)\\s*$", " ")
 				.replaceAll("[^a-z0-9\\s]", " ")
 				.replaceAll("\\s+", " ")
 				.trim();
 		return cleaned;
+	}
+
+	/**
+	 * Produces a safe fallback keyword when strict OpenSearch Operator.AND fails due to extra descriptive modifiers,
+	 * preserving explicit brands and strict technical specs (e.g. bluetooth, wired vs wireless).
+	 */
+	public static String relaxQuery(String query) {
+		String norm = VietnameseText.normalize(query);
+		if (norm.isEmpty()) {
+			return null;
+		}
+		if (norm.contains("sac du phong")) {
+			return "pin du phong";
+		}
+		if (BRAND_OR_SPEC_TOKEN.matcher(norm).find()) {
+			return null;
+		}
+		for (String noun : CORE_PRODUCT_NOUNS) {
+			if (Pattern.compile("\\b" + Pattern.quote(noun) + "\\b").matcher(norm).find() && !norm.equals(noun)) {
+				return noun;
+			}
+		}
+		return null;
 	}
 
 	private static Long toVnd(String numRaw, String unitRaw, String fractionalTail) {

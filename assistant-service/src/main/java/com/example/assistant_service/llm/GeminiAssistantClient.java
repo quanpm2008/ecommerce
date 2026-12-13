@@ -11,6 +11,7 @@ import com.example.assistant_service.knowledge.PolicyBm25Index;
 import com.example.assistant_service.knowledge.PolicyBm25Index.ScoredChunk;
 import com.example.assistant_service.knowledge.VietnameseText;
 import com.example.assistant_service.security.AssistantPrincipal;
+import com.example.assistant_service.service.Tier2RuleParser;
 import com.example.assistant_service.service.Tier2RuleParser.ParsedQuery;
 import java.net.SocketTimeoutException;
 import java.util.ArrayList;
@@ -246,6 +247,19 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 					List<ProductCard> results = catalogClient.searchProducts(
 							query, categoryId, null, effectiveMin, effectiveMax, 8, sort,
 							principal.bearerToken(), request.requestId());
+					if (results.isEmpty() && categoryId != null && query != null && !query.isBlank()) {
+						results = catalogClient.searchProducts(
+								query, null, null, effectiveMin, effectiveMax, 8, sort,
+								principal.bearerToken(), request.requestId());
+					}
+					if (results.isEmpty()) {
+						String relaxed = Tier2RuleParser.relaxQuery(query);
+						if (relaxed != null) {
+							results = catalogClient.searchProducts(
+									relaxed, null, null, effectiveMin, effectiveMax, 8, sort,
+									principal.bearerToken(), request.requestId());
+						}
+					}
 					synchronized (seenProducts) {
 						for (ProductCard card : results) {
 							if (card.productId() != null) {

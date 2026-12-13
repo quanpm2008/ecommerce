@@ -110,6 +110,24 @@ class TierRoutingAndBm25Tests {
 		ParsedQuery soft = tier2.parse("tìm chuột không dây tầm 1 triệu phù hợp văn phòng", SAMPLE_CATEGORIES);
 		assertThat(soft.requiresTier3()).isTrue();
 		assertThat(soft.maxPriceVnd()).isNull();
+
+		ParsedQuery codingNoDe = tier2.parse("Laptop viết code dưới 20 triệu", SAMPLE_CATEGORIES);
+		assertThat(codingNoDe.requiresTier3()).isFalse();
+		assertThat(codingNoDe.query()).isEqualTo("laptop");
+		assertThat(codingNoDe.maxPriceVnd()).isEqualTo(20_000_000L);
+
+		ParsedQuery kbCode = tier2.parse("bàn phím cho dân lập trình code java dưới 2 triệu", SAMPLE_CATEGORIES);
+		assertThat(kbCode.requiresTier3()).isFalse();
+		assertThat(kbCode.query()).isEqualTo("ban phim");
+
+		ParsedQuery wiredQuestion = tier2.parse("có bán tai nghe có dây không ạ?", SAMPLE_CATEGORIES);
+		assertThat(wiredQuestion.requiresTier3()).isFalse();
+		assertThat(wiredQuestion.query()).isEqualTo("tai nghe co day");
+
+		assertThat(Tier2RuleParser.relaxQuery("sac du phong")).isEqualTo("pin du phong");
+		assertThat(Tier2RuleParser.relaxQuery("chuot van phong gia tot")).isEqualTo("chuot");
+		assertThat(Tier2RuleParser.relaxQuery("laptop dell")).isNull();
+		assertThat(Tier2RuleParser.relaxQuery("tai nghe bluetooth")).isNull();
 	}
 
 	@Test

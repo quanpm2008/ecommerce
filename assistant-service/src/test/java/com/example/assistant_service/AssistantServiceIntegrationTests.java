@@ -54,13 +54,20 @@ class AssistantServiceIntegrationTests {
 	private static final UUID PROD_IN_STOCK = UUID.fromString("44000000-0000-4000-8000-000000000001");
 	private static final UUID PROD_OUT_OF_STOCK = UUID.fromString("44000000-0000-4000-8000-000000000002");
 	private static final UUID PROD_OVER_BUDGET = UUID.fromString("44000000-0000-4000-8000-000000000003");
+	private static final UUID PROD_4 = UUID.fromString("44000000-0000-4000-8000-000000000004");
+	private static final UUID PROD_5 = UUID.fromString("44000000-0000-4000-8000-000000000005");
+	private static final UUID PROD_6 = UUID.fromString("44000000-0000-4000-8000-000000000006");
 	private static final UUID CAT_ELECTRONICS = UUID.fromString("55000000-0000-4000-8000-000000000003");
+	private static final UUID CAT_PHONE = UUID.fromString("55000000-0000-4000-8000-000000000002");
 
 	private static final Map<String, String> SESSIONS = new ConcurrentHashMap<>();
 	private static final AtomicReference<String> LAST_PRODUCT_AUTH = new AtomicReference<>();
 	private static final AtomicReference<String> LAST_PRODUCT_QUERY = new AtomicReference<>();
 	private static final AtomicReference<String> LAST_GEMINI_PAYLOAD = new AtomicReference<>();
 	private static final AtomicReference<String> GEMINI_OVERRIDE_REPLY = new AtomicReference<>();
+	private static final java.util.concurrent.atomic.AtomicLong DETAIL_DELAY_MS = new java.util.concurrent.atomic.AtomicLong(0L);
+	private static final java.util.concurrent.atomic.AtomicInteger DETAIL_IN_FLIGHT = new java.util.concurrent.atomic.AtomicInteger(0);
+	private static final java.util.concurrent.atomic.AtomicInteger DETAIL_MAX_CONCURRENT = new java.util.concurrent.atomic.AtomicInteger(0);
 
 	private static final HttpServer IDENTITY_STUB = startIdentityStub();
 	private static final HttpServer PRODUCT_STUB = startProductStub();
@@ -101,6 +108,9 @@ class AssistantServiceIntegrationTests {
 		LAST_PRODUCT_QUERY.set(null);
 		LAST_GEMINI_PAYLOAD.set(null);
 		GEMINI_OVERRIDE_REPLY.set(null);
+		DETAIL_DELAY_MS.set(0L);
+		DETAIL_IN_FLIGHT.set(0);
+		DETAIL_MAX_CONCURRENT.set(0);
 
 		registerSession("cust-a", CUSTOMER_A, "CUSTOMER", "ACTIVE", "ACTIVE", true);
 		registerSession("cust-b", CUSTOMER_B, "CUSTOMER", "ACTIVE", "ACTIVE", true);
@@ -257,6 +267,42 @@ class AssistantServiceIntegrationTests {
 		assertThat(json.readTree(rateLimited.body()).at("/error/code").asString()).isEqualTo("RATE_LIMITED");
 	}
 
+	@Test
+	void relaxesCategoryMismatchAndResolvesShownProductsInParallel() throws Exception {
+		// 1. Category mismatch relaxation at Tier 2: "tai nghe dưới 500k" succeeds when categoryId filter drops
+		var earphone = postChat("cust-a", "{\"message\":\"tai nghe dưới 500k\"}");
+		assertThat(earphone.statusCode()).isEqualTo(200);
+		JsonNode earData = json.readTree(earphone.body()).path("data");
+		assertThat(earData.path("tier").asString()).isEqualTo("TIER_2_RULE");
+		assertThat(earData.path("products").size()).isEqualTo(1);
+		assertThat(earData.at("/products/0/productId").asString()).isEqualTo(PROD_4.toString());
+		assertThat(LAST_PRODUCT_QUERY.get()).contains("q=tai%20nghe").doesNotContain("%2520");
+
+		// 2. Parallel resolveShownProducts: seed 4 shown products and enforce 200ms latency per detail call
+		GEMINI_OVERRIDE_REPLY.set("""
+				{"candidates":[{"finishReason":"STOP","content":{"parts":[
+				  {"functionCall":{"name":"answer","args":{"text":"Đã gợi ý 4 mẫu.","productIds":["%s","%s","%s","%s"],"policyIds":[]}}}
+				]}}],"usageMetadata":{"promptTokenCount":50,"candidatesTokenCount":10}}
+				""".formatted(PROD_IN_STOCK, PROD_4, PROD_5, PROD_6));
+		var seedFour = postChat("cust-a", "{\"message\":\"gợi ý chuột và bàn phím phù hợp\"}");
+		assertThat(seedFour.statusCode()).isEqualTo(200);
+		assertThat(json.readTree(seedFour.body()).at("/data/products").size()).isEqualTo(4);
+		String sessionId = json.readTree(seedFour.body()).at("/data/sessionId").asString();
+
+		DETAIL_DELAY_MS.set(200L);
+		DETAIL_MAX_CONCURRENT.set(0);
+		GEMINI_OVERRIDE_REPLY.set("""
+				{"candidates":[{"finishReason":"STOP","content":{"parts":[
+				  {"functionCall":{"name":"answer","args":{"text":"Đã so sánh 4 mẫu.","productIds":["%s","%s"],"policyIds":[]}}}
+				]}}],"usageMetadata":{"promptTokenCount":90,"candidatesTokenCount":20}}
+				""".formatted(PROD_IN_STOCK, PROD_4));
+
+		var t3Compare = postChat("cust-a", "{\"sessionId\":\"" + sessionId + "\",\"message\":\"so sánh các sản phẩm vừa hiện\"}");
+		assertThat(t3Compare.statusCode()).isEqualTo(200);
+		assertThat(DETAIL_MAX_CONCURRENT.get()).isGreaterThanOrEqualTo(2);
+		assertThat(LAST_GEMINI_PAYLOAD.get()).contains(PROD_IN_STOCK.toString(), PROD_4.toString(), PROD_5.toString(), PROD_6.toString());
+	}
+
 	private HttpResponse<String> postChat(String token, String jsonBody) throws Exception {
 		return send("POST", "/api/v1/assistant/chat", token, jsonBody);
 	}
@@ -314,11 +360,15 @@ class AssistantServiceIntegrationTests {
 	private static HttpServer startProductStub() {
 		try {
 			HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+			server.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
 			server.createContext("/categories", exchange -> {
 				LAST_PRODUCT_AUTH.set(exchange.getRequestHeaders().getFirst("Authorization"));
 				String body = """
-						{"data":[{"categoryId":"%s","categoryName":"Máy tính & Thiết bị điện tử","status":"VISIBLE"}]}
-						""".formatted(CAT_ELECTRONICS);
+						{"data":[
+						  {"categoryId":"%s","categoryName":"Máy tính & Thiết bị điện tử","status":"VISIBLE"},
+						  {"categoryId":"%s","categoryName":"Điện thoại & Phụ kiện","status":"VISIBLE"}
+						]}
+						""".formatted(CAT_ELECTRONICS, CAT_PHONE);
 				replyJson(exchange, 200, body);
 			});
 			server.createContext("/products", exchange -> {
@@ -326,10 +376,51 @@ class AssistantServiceIntegrationTests {
 				String query = exchange.getRequestURI().getRawQuery();
 				LAST_PRODUCT_QUERY.set(query);
 				String path = exchange.getRequestURI().getPath();
-				if (path.equals("/products/" + PROD_IN_STOCK)) {
+				if (path.equals("/products/" + PROD_IN_STOCK)
+						|| path.equals("/products/" + PROD_4)
+						|| path.equals("/products/" + PROD_5)
+						|| path.equals("/products/" + PROD_6)) {
+					int active = DETAIL_IN_FLIGHT.incrementAndGet();
+					DETAIL_MAX_CONCURRENT.accumulateAndGet(active, Math::max);
+					try {
+						long delay = DETAIL_DELAY_MS.get();
+						if (delay > 0) {
+							try {
+								Thread.sleep(delay);
+							}
+							catch (InterruptedException ignored) {
+								Thread.currentThread().interrupt();
+							}
+						}
+						String pid = path.substring("/products/".length());
+						replyJson(exchange, 200, """
+								{"data":{"productId":"%s","productName":"Sản phẩm test","priceVnd":150000,"stockStatus":"IN_STOCK","availableQuantity":5,"seller":{"sellerId":"%s","sellerName":"TechShop"}}}
+								""".formatted(pid, SELLER_1));
+					}
+					finally {
+						DETAIL_IN_FLIGHT.decrementAndGet();
+					}
+					return;
+				}
+				if (query != null && query.contains("q=chuot%20va%20ban%20phim")) {
 					replyJson(exchange, 200, """
-							{"data":{"productId":"%s","productName":"Laptop Dell 14","priceVnd":14500000,"stockStatus":"IN_STOCK","availableQuantity":5,"seller":{"sellerId":"%s","sellerName":"TechShop"}}}
-							""".formatted(PROD_IN_STOCK, SELLER_1));
+							{"data":[
+							  {"productId":"%s","productName":"Laptop Dell 14","priceVnd":14500000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop"},
+							  {"productId":"%s","productName":"Tai nghe có dây USB-C","priceVnd":179000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop"},
+							  {"productId":"%s","productName":"Chuột không dây","priceVnd":349000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop"},
+							  {"productId":"%s","productName":"Bàn phím cơ","priceVnd":890000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop"}
+							],"meta":{}}
+							""".formatted(PROD_IN_STOCK, SELLER_1, PROD_4, SELLER_1, PROD_5, SELLER_1, PROD_6, SELLER_1));
+					return;
+				}
+				if (query != null && query.contains("q=tai%20nghe") && query.contains("categoryId=" + CAT_ELECTRONICS)) {
+					replyJson(exchange, 200, "{\"data\":[],\"meta\":{}}");
+					return;
+				}
+				if (query != null && query.contains("q=tai%20nghe")) {
+					replyJson(exchange, 200, """
+							{"data":[{"productId":"%s","productName":"Tai nghe có dây USB-C","priceVnd":179000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop"}],"meta":{}}
+							""".formatted(PROD_4, SELLER_1));
 					return;
 				}
 				if (query != null && query.contains("maxPriceVnd=100000")) {
@@ -342,7 +433,9 @@ class AssistantServiceIntegrationTests {
 						  {"productId":"%s","productName":"Laptop Hết Hàng","priceVnd":12000000,"stockStatus":"OUT_OF_STOCK","sellerId":"%s","sellerName":"TechShop"},
 						  {"productId":"%s","productName":"Laptop 30tr","priceVnd":30000000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop"}
 						],"meta":{}}
-						""".formatted(PROD_IN_STOCK, SELLER_1, PROD_OUT_OF_STOCK, SELLER_1, PROD_OVER_BUDGET, SELLER_1);
+						""".formatted(
+								PROD_IN_STOCK, SELLER_1,
+								PROD_OUT_OF_STOCK, SELLER_1, PROD_OVER_BUDGET, SELLER_1);
 				replyJson(exchange, 200, body);
 			});
 			server.start();
