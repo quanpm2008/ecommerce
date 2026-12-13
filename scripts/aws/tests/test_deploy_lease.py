@@ -60,6 +60,9 @@ elif args[:2] == ['ecs','list-tasks']:
     print(json.dumps({'taskArns':[]}))
 elif args[:2] == ['rds','describe-db-instances']:
     print(json.dumps({'DBInstances':[{'DBInstanceStatus':'available'}]}))
+elif args[:2] == ['ssm','get-parameter']:
+    domain=os.environ['FAKE_DOMAIN']
+    print(json.dumps({'Parameter':{'Value':json.dumps({'version':1,'state':'maintenance','owner':'00000000-0000-0000-0000-000000000001','release':'b'*40,'account':os.environ['FAKE_ACCOUNT'],'region':'ap-southeast-1','api_origin':'https://api.'+domain,'active_from':None,'ends_at':None})}}))
 elif args[:2] == ['ssm','put-parameter']:
     print(json.dumps({'Version':1}))
 elif args[:2] == ['ecs','run-task']:
@@ -109,7 +112,7 @@ else:
                 result, calls, values = self.run_deploy(hours)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("one-off ECS task could not be started", result.stderr)
-                lease_indices = [i for i, args in enumerate(calls) if args[:2] == ["--region", REGION] and "ssm" in args and "put-parameter" in args]
+                lease_indices = [i for i, args in enumerate(calls) if args[:2] == ["--region", REGION] and "ssm" in args and "put-parameter" in args and args[args.index("--name") + 1] == "/ecommerce/cloud-course/operations/lease"]
                 run_indices = [i for i, args in enumerate(calls) if "ecs" in args and "run-task" in args]
                 self.assertEqual(len(lease_indices), 1)
                 self.assertEqual(len(run_indices), 1)

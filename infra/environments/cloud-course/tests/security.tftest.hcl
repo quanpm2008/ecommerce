@@ -180,6 +180,14 @@ run "approved_private_topology" {
     condition     = alltrue([for rule in aws_vpc_security_group_ingress_rule.task : rule.cidr_ipv4 == null && rule.cidr_ipv6 == null && rule.referenced_security_group_id != null]) && alltrue([for rule in aws_vpc_security_group_egress_rule.task : rule.cidr_ipv4 == null && rule.cidr_ipv6 == null && rule.referenced_security_group_id != null]) && aws_vpc_security_group_ingress_rule.task["alb_gateway"].referenced_security_group_id == aws_security_group.alb.id && aws_vpc_security_group_ingress_rule.task["alb_payment_page"].from_port == 8089 && toset([for key, flow in local.task_ingress : flow.source if flow.target == "host_d"]) == toset(["identity-service", "cart-service", "order-service", "payment-service", "finance-service", "notification-service"])
     error_message = "Task ingress and egress are SG-reference-only, public task ports are ALB-only, and exactly the Kafka clients can reach host D."
   }
+  assert {
+    condition = local.observability_probe_enabled && aws_lambda_function.observability_probe[0].handler == "probe.handler" && aws_lambda_function.observability_probe[0].timeout == 10 && aws_lambda_function.observability_probe[0].memory_size == 128 && aws_cloudwatch_event_rule.observability_probe[0].schedule_expression == "rate(1 minute)" && aws_ssm_parameter.observability_expectation[0].name == "/ecommerce/cloud-course/operations/observability-expectation"
+    error_message = "Public API probe must be scheduled each minute, use the approved handler/runtime limits, and own the canonical expectation parameter."
+  }
+  assert {
+    condition = aws_cloudwatch_metric_alarm.expected_up[0].metric_name == "ExpectedUp" && aws_cloudwatch_metric_alarm.expected_up[0].threshold == 0 && aws_cloudwatch_metric_alarm.expected_up[0].treat_missing_data == "notBreaching" && length(aws_cloudwatch_composite_alarm.target_serving) == 8 && aws_cloudwatch_composite_alarm.target_serving["gateway-errors"].alarm_rule == "ALARM(\"${local.name}-gateway-errors\") AND ALARM(\"${local.name}-expected-up\")" && length(aws_cloudwatch_composite_alarm.elb_errors_serving) == 1
+    error_message = "Target/ALB paging must be gated by expected-up rather than send raw downtime alarms during maintenance."
+  }
 }
 run "fresh_install_omits_all_legacy_app_hosts_and_simulator_disk" {
   command = plan
@@ -215,6 +223,78 @@ run "enabled_fargate_service_inventory" {
     condition     = length(aws_cloudwatch_metric_alarm.ecs_service) == 18 && alltrue([for alarm in aws_cloudwatch_metric_alarm.ecs_service : alarm.period == 60 && alarm.evaluation_periods == 2 && (alarm.metric_name == "CPUUtilization" ? alarm.threshold == 80 : alarm.threshold == 85)])
     error_message = "Each ECS service receives the approved two-period CPU80% and memory85% alarms."
   }
+  assert {
+    condition = !var.enable_observability && length(aws_cloudwatch_log_group.collector) == 0 && alltrue([
+      for task in aws_ecs_task_definition.application : alltrue([
+        for container in jsondecode(task.container_definitions) :
+        !contains(["otel-sanitizer", "cwagent"], container.name) && !contains(container.command, "-javaagent:/opt/otel/aws-opentelemetry-agent.jar")
+      ])
+    ])
+    error_message = "Application deployment with observability disabled must retain standard app containers and must not instrument or provision collectors."
+  }
+}
+run "observability_enabled_all_services" {
+  command = plan
+  variables {
+    enable_applications = true
+    enable_observability = true
+    observability_image_digests = {
+      sanitizer = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      cwagent   = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  }
+  assert {
+    condition = length(aws_ecr_repository.observability) == 2 && length(aws_ecs_task_definition.application) == 9 && length(aws_cloudwatch_log_group.application_signals) == 1 && length(aws_cloudwatch_log_group.collector) == 18
+    error_message = "Enabled observability provisions two collector repositories, all nine task definitions, Signals retention, and per-service collector logs."
+  }
+  assert {
+    condition = alltrue([for key, task in aws_ecs_task_definition.application : (
+      length([for c in jsondecode(task.container_definitions) : c if contains(["otel-sanitizer", "cwagent"], c.name) && !c.essential && try(length(c.portMappings), 0) == 0]) == 2 &&
+      alltrue([
+        for c in jsondecode(task.container_definitions) : c.name == key ? (
+          contains(c.command, "-javaagent:/opt/otel/aws-opentelemetry-agent.jar") &&
+          try(length(c.dependsOn), 0) == 0 &&
+          one([for env in c.environment : env.value if env.name == "SPRING_PROFILES_INCLUDE"]) == "observability-json"
+        ) : !contains(try(c.command, []), "-javaagent:/opt/otel/aws-opentelemetry-agent.jar")
+      ])
+    )])
+    error_message = "Every application task must carry two nonessential loopback-only collectors, instrument only Spring app containers, and enable JSON logging."
+  }
+  assert {
+    condition = alltrue([for key, task in aws_ecs_task_definition.application : (
+      tonumber(task.memory) == local.instrumented_task_memory[key] &&
+      alltrue([for c in jsondecode(task.container_definitions) : c.memory == lookup(
+        { "payment-simulator" = 512, "payment-service" = 1536, "finance-service" = 1536, "otel-sanitizer" = 256, "cwagent" = 256 },
+        c.name, local.application_services[key].memory
+      )])
+    )])
+    error_message = "Observability task sizing must follow the approved per-service task table while retaining app and simulator memory reservations."
+  }
+  assert {
+    condition = aws_ecr_repository.observability["sanitizer"].image_tag_mutability == "IMMUTABLE" && aws_ecr_repository.observability["cwagent"].image_tag_mutability == "IMMUTABLE" && alltrue([for task in aws_ecs_task_definition.application : alltrue([for container in jsondecode(task.container_definitions) : !contains(["otel-sanitizer", "cwagent"], container.name) || can(regex("@sha256:[0-9a-f]{64}$", container.image))])])
+    error_message = "Collector images must be immutable digest references."
+  }
+}
+run "reject_missing_observability_image_digests" {
+  command = plan
+  variables {
+    enable_applications = true
+    enable_observability = true
+    observability_image_digests = {}
+  }
+  expect_failures = [var.observability_image_digests]
+}
+run "reject_malformed_observability_image_digest" {
+  command = plan
+  variables {
+    enable_applications = true
+    enable_observability = true
+    observability_image_digests = {
+      sanitizer = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      cwagent   = "latest"
+    }
+  }
+  expect_failures = [var.observability_image_digests]
 }
 run "reject_application_release_without_required_inputs" {
   command = plan
@@ -323,6 +403,10 @@ run "cloudfront_private_api_edge_contract" {
     condition = output.edge.alb_scheme == "internal" && output.edge.listener_port == 80 && output.edge.alb_arn == aws_lb.edge[0].arn && output.edge.listener_arn == aws_lb_listener.http[0].arn && output.edge.alb_security_group_id == aws_security_group.alb.id && output.edge.gateway_target_group_arn == aws_lb_target_group.gateway[0].arn && output.edge.simulator_target_group_arn == aws_lb_target_group.simulator[0].arn && output.edge.api_origin == "https://${aws_cloudfront_distribution.edge[0].domain_name}" && output.edge.pay_origin == output.edge.api_origin && toset(output.edge.trusted_cidrs) == toset([for subnet in aws_subnet.database : subnet.cidr_block]) && output.edge.cloudfront_distribution_id == aws_cloudfront_distribution.edge[0].id && output.edge.vpc_origin_id == aws_cloudfront_vpc_origin.edge[0].id && length(output.edge.public_ingress_security_group_ids) == 0
     error_message = "CloudFront outputs must expose its HTTPS domain, private ALB listener identity, origin identity and accurate trusted subnet CIDRs."
   }
+  assert {
+    condition = local.observability_probe_enabled && length(aws_cloudwatch_metric_alarm.target) == 8 && length(aws_cloudwatch_composite_alarm.target_serving) == 8 && length(aws_cloudwatch_composite_alarm.elb_errors_serving) == 1 && length(aws_cloudwatch_metric_alarm.api_gateway_errors) == 0
+    error_message = "CloudFront mode must retain ALB target health paging gated by expected-up, without API Gateway alarms."
+  }
 }
 run "reject_cloudfront_custom_domain_inputs" {
   command = plan
@@ -370,6 +454,10 @@ run "api_gateway_private_edge_contract" {
   assert {
     condition = length(aws_route53_zone.main) == 0 && length(aws_acm_certificate.edge) == 0 && aws_ecs_service.application["gateway-service"].task_definition == aws_ecs_task_definition.application["gateway-service"].arn && one(aws_ecs_service.application["gateway-service"].load_balancer).target_group_arn == aws_lb_target_group.gateway[0].arn && one([for link in aws_ecs_service.application["payment-service"].load_balancer : link if link.container_name == "payment-simulator"]).target_group_arn == aws_lb_target_group.simulator[0].arn
     error_message = "API mode keeps matching ECS target attachments and does not create public DNS or certificates."
+  }
+  assert {
+    condition = local.observability_probe_enabled && length(aws_cloudwatch_metric_alarm.api_gateway_errors) == 1 && length(aws_cloudwatch_composite_alarm.api_gateway_errors_serving) == 1 && aws_cloudwatch_composite_alarm.api_gateway_errors_serving[0].alarm_rule == "ALARM(\"${local.name}-api-gateway-5xx\") AND ALARM(\"${local.name}-expected-up\")"
+    error_message = "API Gateway 5xx paging must be enabled only in API mode and composite-gated by expected-up."
   }
 }
 run "reject_api_gateway_domain_input" {

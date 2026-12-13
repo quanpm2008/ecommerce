@@ -103,6 +103,24 @@ variable "enable_applications" {
   default     = false
   description = "Enable ECS task definitions/services only after immutable application and bootstrap image digests and secret ARNs are available."
 }
+variable "enable_observability" {
+  type        = bool
+  default     = false
+  description = "Enable Application Signals and X-Ray for all nine Spring ECS services."
+}
+variable "observability_image_digests" {
+  type        = map(string)
+  default     = {}
+  description = "Immutable sanitizer and cwagent image digests, separate from application images."
+  validation {
+    condition = (!var.enable_observability || var.enable_applications) && (
+      (!var.enable_observability && length(var.observability_image_digests) == 0) ||
+      (toset(keys(var.observability_image_digests)) == toset(["sanitizer", "cwagent"]) &&
+      alltrue([for digest in values(var.observability_image_digests) : can(regex("^sha256:[0-9a-f]{64}$", digest))]))
+    )
+    error_message = "Observability requires applications and exactly two immutable sanitizer/cwagent digests."
+  }
+}
 variable "image_digests" {
   type        = map(string)
   default     = {}

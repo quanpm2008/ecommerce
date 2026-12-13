@@ -10,6 +10,9 @@ import time
 import tempfile
 from pathlib import Path
 from operations import Aws, OperationError, KEYS, MIGRATION_MARKER, access_mode, emit_error, load_outputs, require, lock_acquire, lock_release, require_legacy_hosts_stopped, exact_digest_map, lease_deadline, write_lease
+from observability import validate_observability_outputs, write_observability_expectation
+from datetime import datetime, timezone
+from observability_release import collector_images
 
 TOPICS = ("ecommerce.identity.events.v1", "ecommerce.order.events.v1", "ecommerce.payment.events.v1", "ecommerce.finance.events.v1", "checkout.paid", "checkout.closed", "order.delivered", "order.cancelled", "order.confirmed", "refund.succeeded", "refund.failed", "funds.available", "withdrawal.completed", "seller.registered", "seller.approved", "seller.rejected", "seller.banned", "seller.unbanned", "customer.banned", "customer.unbanned", "user.disabled", "user.enabled", "product.removed")
 
@@ -29,7 +32,7 @@ def parser():
 
 def validate_outputs(o):
     require(o["region"] == "ap-southeast-1", "region mismatch")
-    exact_digest_map(o)
+    validate_observability_outputs(o)
     require(o.get("enable_applications") is True, "enable_applications must be true before starting or deploying services")
     e=o["ecs"]
     require(set(e.get("service_names",{})) == set(KEYS), "ECS service IDs must contain exactly nine services")
@@ -163,7 +166,7 @@ def put_gate(aws,o):
 
 
 
-def prove_acceptance(aws,o,path):
+def prove_acceptance(aws,o,path,*,lease_end,owner):
     require(access_mode(o)!="ssm","SSM private access cannot approve opening public maintenance")
     require(path,"maintenance cannot be removed without an acceptance receipt")
     try:
@@ -181,6 +184,10 @@ def prove_acceptance(aws,o,path):
         require(bool(rows) and all(x.get("TargetHealth",{}).get("State")=="healthy" for x in rows),f"target group health check failed: {name}")
     rule=maintenance_rule(aws,o)
     verify_maintenance_rule(rule,o)
+    now = datetime.now(timezone.utc)
+    deadline = datetime.fromisoformat(lease_end.replace("Z", "+00:00"))
+    require((deadline-now).total_seconds() >= 120, "at least 120 seconds must remain in the lease")
+    write_observability_expectation(aws, o, owner=owner, state="expected_up", lease_end=lease_end, now=now)
     try:
         aws.call(["elbv2","delete-rule","--rule-arn",rule["RuleArn"]])
         verify_maintenance(aws,o,False)
@@ -195,11 +202,13 @@ def prove_acceptance(aws,o,path):
                 break
             except urllib.error.HTTPError as exc:
                 maintenance_body=rule["Actions"][0]["FixedResponseConfig"].get("MessageBody")
-                if (exc.code!=503 or exc.headers.get("Server")!="awselb/2.0"
-                    or maintenance_body is None or exc.read()!=maintenance_body.encode("utf-8")
-                    or time.monotonic()>=deadline):
+                try:
+                    is_maintenance = (exc.code==503 and exc.headers.get("Server")=="awselb/2.0"
+                        and maintenance_body is not None and exc.read()==maintenance_body.encode("utf-8"))
+                finally:
+                    exc.close()
+                if not is_maintenance or time.monotonic()>=deadline:
                     raise
-                exc.close()
                 time.sleep(2)
         page_url=o["edge"]["pay_origin"]+"/pay/"+token
         with urllib.request.urlopen(page_url,timeout=10) as response:
@@ -330,6 +339,9 @@ def require_deployment_ready(aws, o):
         "images": {name: {"repository": o["image_repositories"][name], "digest": digest}
                    for name, digest in exact_digest_map(o).items()},
     }
+    collectors = collector_images(o)
+    if collectors:
+        expected["observability_images"] = collectors
     if access_mode(o)=="cloudfront":
         expected.update({
             "access_mode":"cloudfront",
@@ -370,6 +382,7 @@ def main():
                 verify_maintenance(aws,o,True)
                 require_legacy_hosts_stopped(aws,o["hosts"])
                 require_deployment_ready(aws,o)
+                write_observability_expectation(aws, o, owner=owner, state="maintenance")
                 write_lease(aws,owner,o,a.hours,lease_end)
                 start_rds(aws,o,a.timeout)
                 ensure_kafka_host_running(aws,o,a.timeout)
@@ -384,7 +397,7 @@ def main():
                         require(service.get("taskDefinition")==o["ecs"]["task_definition_arns"][key],f"{key} is already running a different task definition")
                     aws.call(["ecs","wait","services-stable","--cluster",o["ecs"]["cluster_arn"],"--services",o["ecs"]["service_names"][key]],timeout=a.timeout)
                 if a.approve_open_maintenance:
-                    prove_acceptance(aws,o,a.acceptance_proof)
+                    prove_acceptance(aws,o,a.acceptance_proof,lease_end=lease_end,owner=owner)
                     print("Real API/provider/TG acceptance passed; maintenance rule removed by explicit operator approval.")
                 elif access_mode(o)=="ssm":
                     print("SSM private services started; no public endpoint or public maintenance gate is enabled. This is not full end-to-end acceptance.")
@@ -395,6 +408,12 @@ def main():
                     verify_maintenance(aws,o,True)
                 else:
                     put_gate(aws,o)
+                try:
+                    write_observability_expectation(aws, o, owner=owner, state="stopping")
+                except Exception as exc:
+                    monitor_error = exc
+                else:
+                    monitor_error = None
                 # Drain before scaling; public maintenance or private isolation is verified first.
                 time.sleep(60)
                 for key in ("gateway-service","notification-service","finance-service","payment-service","order-service","cart-service","product-service","identity-service","discovery-service"):
@@ -406,6 +425,12 @@ def main():
                     require(final.get("runningCount")==0 and final.get("pendingCount")==0,f"{key} tasks did not drain")
                 stop_kafka_host(aws,o,a.timeout)
                 stop_rds(aws,o,a.timeout)
+                try:
+                    write_observability_expectation(aws, o, owner=owner, state="maintenance", stopped=True)
+                except Exception as exc:
+                    monitor_error = monitor_error or exc
+                if monitor_error is not None:
+                    raise OperationError("resources stopped, but observability expectation update failed") from monitor_error
                 if access_mode(o)=="ssm":
                     print("Stopped ECS services, Kafka host, then RDS; private isolation verified and resources retained.")
                 else:

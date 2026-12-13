@@ -68,9 +68,12 @@ class HygieneTests {
 		List<String> lines = output.getOut().lines()
 				.filter(line -> line.contains(AccessLogFilter.LOGGER) && line.contains("requestId=" + id))
 				.toList();
+		String boundedRoute = path.startsWith("/api/v1/identity/") ? "HTTP identity-service"
+				: path.startsWith("/api/v1/orders/") ? "HTTP order-service" : "<unmatched>";
 		assertThat(lines).singleElement().asString()
-				.contains("GET " + path + " " + status + " ")
-				.contains("ms client=127.0.0.1");
+				.contains("GET " + boundedRoute + " " + status + " ")
+				.doesNotContain(path)
+				.contains("client=127.0.0.1");
 	}
 
 	@Test

@@ -118,6 +118,15 @@ expected_release=$(jq -er '.image_release.value' "$outputs") || fail 'missing im
 head_sha=$(git -C "$root" rev-parse HEAD) || fail 'cannot read checked-out commit'
 [[ "$head_sha" == "$release" ]] || fail 'release SHA must exactly match checked-out HEAD'
 [[ -z "$(git -C "$root" status --porcelain --untracked-files=all)" ]] || fail 'refusing to publish a dirty or untracked checkout'
+obs_dir="$root/infra/aws/observability"
+pins="$obs_dir/versions.json"
+adot_version=$(jq -er '.adot.version | select(test("^[0-9]+[.][0-9]+[.][0-9]+$"))' "$pins") || fail 'invalid ADOT version pin'
+adot_sha=$(jq -er '.adot.sha256 | select(test("^[0-9a-f]{64}$"))' "$pins") || fail 'invalid ADOT checksum pin'
+for kind in sanitizer cwagent; do
+  repository=$(jq -er --arg kind "$kind" '.observability.value.image_repositories[$kind]' "$outputs") || fail "missing observability repository: $kind"
+  [[ "$repository" == "$account.dkr.ecr.$region.amazonaws.com/"* ]] || fail "observability repository account/region mismatch: $kind"
+  jq -e --arg kind "$kind" '.[$kind].image | test("@sha256:[0-9a-f]{64}$")' "$pins" >/dev/null || fail "invalid collector base pin: $kind"
+done
 aws_args=(--region "$region"); [[ -z "$profile" ]] || aws_args+=(--profile "$profile")
 identity=$(aws "${aws_args[@]}" sts get-caller-identity --output json) || fail 'cannot verify AWS caller identity'
 [[ "$(jq -r .Account <<<"$identity")" == "$account" ]] || fail 'AWS caller account differs from Terraform target'
@@ -135,7 +144,11 @@ for service in "${services[@]}"; do
   repository_name=${repository#*.amazonaws.com/}
   if [[ "$service" == payment-simulator ]]; then context="$root/payment-simulator"; else context="$root/$service"; fi
   [[ -f "$context/Dockerfile" ]] || fail "production Dockerfile missing for $service"
-  docker build --pull -f "$context/Dockerfile" -t "$repository:$release" "$context" >/dev/null || fail "image build failed for $service"
+  build_args=()
+  if [[ "$service" != payment-simulator ]]; then
+    build_args=(--build-arg "ADOT_VERSION=$adot_version" --build-arg "ADOT_SHA256=$adot_sha")
+  fi
+  docker build --pull "${build_args[@]}" -f "$context/Dockerfile" -t "$repository:$release" "$context" >/dev/null || fail "image build failed for $service"
   aws "${aws_args[@]}" ecr get-login-password | docker login --username AWS --password-stdin "${repository%%/*}" >/dev/null || fail 'ECR login failed'
   docker push "$repository:$release" >/dev/null || fail "image push failed for $service"
   digest=$(aws "${aws_args[@]}" ecr describe-images --repository-name "$repository_name" --image-ids imageTag="$release" --query 'imageDetails[0].imageDigest' --output text) || fail "digest resolution failed for $service"
@@ -153,7 +166,20 @@ docker push "$bootstrap_repo:$release" >/dev/null || fail 'bootstrap image push 
 bootstrap_repository_name=${bootstrap_repo#*.amazonaws.com/}
 bootstrap_digest=$(aws "${aws_args[@]}" ecr describe-images --repository-name "$bootstrap_repository_name" --image-ids imageTag="$release" --query 'imageDetails[0].imageDigest' --output text) || fail 'bootstrap digest resolution failed'
 [[ "$bootstrap_digest" =~ ^sha256:[0-9a-f]{64}$ ]] || fail 'invalid bootstrap image digest'
-printf '},"bootstrap":{"repository":"%s","digest":"%s"}}\n' "$bootstrap_repo" "$bootstrap_digest" >>"$manifest"
+printf '},"bootstrap":{"repository":"%s","digest":"%s"},"observability_images":{' "$bootstrap_repo" "$bootstrap_digest" >>"$manifest"
+first=1
+for kind in sanitizer cwagent; do
+  repo=$(jq -er --arg kind "$kind" '.observability.value.image_repositories[$kind]' "$outputs")
+  base_image=$(jq -er --arg kind "$kind" '.[$kind].image' "$pins")
+  docker build --pull --platform linux/amd64 --build-arg "BASE_IMAGE=$base_image" \
+    -f "$obs_dir/$kind/Dockerfile" -t "$repo:$release" "$obs_dir/$kind" >/dev/null || fail "collector build failed: $kind"
+  docker push "$repo:$release" >/dev/null || fail "collector push failed: $kind"
+  digest=$(aws "${aws_args[@]}" ecr describe-images --repository-name "${repo#*.amazonaws.com/}" --image-ids imageTag="$release" --query 'imageDetails[0].imageDigest' --output text) || fail "collector digest resolution failed: $kind"
+  [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || fail "invalid collector digest: $kind"
+  (( first )) || printf ',' >>"$manifest"; first=0
+  printf '"%s":{"repository":"%s","digest":"%s"}' "$kind" "$repo" "$digest" >>"$manifest"
+done
+printf '}}\n' >>"$manifest"
 
 runtime="$artifact_dir/runtime"
 mkdir -p "$runtime"

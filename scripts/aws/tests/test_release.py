@@ -35,6 +35,10 @@ class ReleaseTests(unittest.TestCase):
             "runtime_secret_arns": {"value": {n: {"password": f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/ecommerce/{n}/password"} for n in names if n not in ("discovery-service", "gateway-service")}},
             "image_repositories": {"value": {n: f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/ecommerce/{n}" for n in names}},
             "bootstrap_repository": {"value": f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/ecommerce/bootstrap"},
+            "observability": {"value": {"image_repositories": {
+                kind: f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/ecommerce/observability-{kind}"
+                for kind in ("sanitizer", "cwagent")
+            }}},
         }
         self.outputs.write_text(json.dumps(doc))
         self.env = os.environ.copy()
@@ -87,16 +91,19 @@ else: raise SystemExit(4)
             command.extend(["--secret-arns", str(secret_arns)])
         return subprocess.run(command, env=env or self.env, text=True, capture_output=True, timeout=30)
 
-    def test_publish_builds_eleven_sha_tagged_images_and_immutable_manifests(self):
+    def test_publishes_application_bootstrap_and_pinned_collector_images(self):
         result = self.run_release()
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = [json.loads(line) for line in self.log.read_text().splitlines()]
         builds = [row for row in calls if row[0:2] == ["docker", "build"]]
         pushes = [row for row in calls if row[0:2] == ["docker", "push"]]
-        self.assertEqual(len(builds), 11)
-        self.assertEqual(len(pushes), 11)
+        self.assertEqual(len(builds), 13)
+        self.assertEqual(len(pushes), 13)
         self.assertTrue(all(any(RELEASE in arg for arg in row) for row in pushes))
-        self.assertEqual(builds[-1][-1], str(ROOT))
+        self.assertEqual(builds[-3][-1], str(ROOT))
+        self.assertEqual(len([row for row in builds if any(a.startswith("ADOT_SHA256=") for a in row)]), 9)
+        self.assertTrue(all(any(a.startswith("BASE_IMAGE=") and "@sha256:" in a for a in row)
+                            for row in builds[-2:]))
         image_queries = [row for row in calls if row[:2] == ["aws", "--region"] and "describe-images" in row]
         self.assertTrue(all(row[row.index("--repository-name") + 1].startswith("ecommerce/") for row in image_queries))
         manifest_file = self.capture / f"releases_{RELEASE}_manifest.json"
@@ -105,6 +112,10 @@ else: raise SystemExit(4)
         self.assertEqual(manifest["account"], ACCOUNT)
         self.assertEqual(len(manifest["images"]), 10)
         self.assertEqual(manifest["bootstrap"]["digest"], DIGEST)
+        self.assertEqual(manifest["observability_images"], {
+            kind: {"repository": repo, "digest": DIGEST}
+            for kind, repo in json.loads(self.outputs.read_text())["observability"]["value"]["image_repositories"].items()
+        })
         self.assertEqual((self.capture / f"runtime_d_{RELEASE}_SHA256SUMS").read_text().splitlines().__len__(), 2)
         put_calls = [row for row in calls if row[:2] == ["aws", "--region"] and "s3api" in row]
         self.assertEqual(len(put_calls), 4)
@@ -213,7 +224,7 @@ else: raise SystemExit(4)
         result = self.run_release(output=path)
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = [json.loads(line) for line in self.log.read_text().splitlines()]
-        self.assertEqual(len([row for row in calls if row[:2] == ["docker", "build"]]), 11)
+        self.assertEqual(len([row for row in calls if row[:2] == ["docker", "build"]]), 13)
 
     def test_fresh_infra_uses_bootstrap_secret_arn_file_handoff(self):
         doc = json.loads(self.outputs.read_text())
@@ -234,7 +245,7 @@ else: raise SystemExit(4)
         }))
         result = self.run_release(output=path, secret_arns=arn_file)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len([row for row in map(json.loads, self.log.read_text().splitlines()) if row[:2] == ["docker", "build"]]), 11)
+        self.assertEqual(len([row for row in map(json.loads, self.log.read_text().splitlines()) if row[:2] == ["docker", "build"]]), 13)
 
     def test_dirty_checkout_blocks_publication(self):
         env = self.env.copy()

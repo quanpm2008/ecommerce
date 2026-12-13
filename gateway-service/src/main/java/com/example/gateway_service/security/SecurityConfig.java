@@ -76,8 +76,8 @@ class SecurityConfig {
 	@Bean
 	ServerExchangeRejectedHandler rejectedRequests(ErrorWriter errors) {
 		return (exchange, rejected) -> {
-			log.debug("{} {}: rejected by the firewall ({})", exchange.getRequest().getMethod(),
-					exchange.getRequest().getURI().getRawPath(), rejected.getMessage());
+			log.debug("{} <unmatched>: rejected by the firewall ({})", exchange.getRequest().getMethod(),
+					rejected.getClass().getSimpleName());
 			return errors.write(exchange, ErrorCode.VALIDATION_ERROR);
 		};
 	}

@@ -99,8 +99,8 @@ class RateLimitFilter implements WebFilter {
 		}
 		long retryAfter = Math.max(1, Duration.ofNanos(waitNanos).toSeconds()
 				+ (Duration.ofNanos(waitNanos).toNanosPart() > 0 ? 1 : 0));
-		log.info("{} {}: rate limited ({} tier, client {}), retry after {} s", request.getMethod(), path, tier.name,
-				client, retryAfter);
+		log.info("{} {}: rate limited ({} tier, client {}), retry after {} s", request.getMethod(),
+				"<unmatched>", tier.name, client, retryAfter);
 		exchange.getResponse().getHeaders().set(HttpHeaders.RETRY_AFTER, Long.toString(retryAfter));
 		return errors.write(exchange, ErrorCode.RATE_LIMITED);
 	}

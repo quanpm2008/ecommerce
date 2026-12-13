@@ -43,8 +43,8 @@ class AuthenticationErrors implements ServerAuthenticationEntryPoint {
 		ServerHttpRequest request = exchange.getRequest();
 		HttpHeaders headers = exchange.getResponse().getHeaders();
 		if (failure instanceof AuthenticationServiceException) {
-			log.warn("{} {}: cannot check the access token, keys unavailable ({})", request.getMethod(),
-					request.getPath(), rootMessage(failure));
+			log.warn("{} <unmatched>: cannot check access token, keys unavailable ({})", request.getMethod(),
+					failure.getClass().getSimpleName());
 			return errors.write(exchange, ErrorCode.SERVICE_UNAVAILABLE);
 		}
 		if (!(failure instanceof OAuth2AuthenticationException)) {
@@ -55,7 +55,6 @@ class AuthenticationErrors implements ServerAuthenticationEntryPoint {
 		if (onlyExpired(failure)) {
 			return errors.write(exchange, ErrorCode.TOKEN_EXPIRED);
 		}
-		log.debug("{} {}: invalid access token ({})", request.getMethod(), request.getPath(), failure.getMessage());
 		return errors.write(exchange, ErrorCode.UNAUTHENTICATED, "The access token is not valid.");
 	}
 
@@ -69,12 +68,5 @@ class AuthenticationErrors implements ServerAuthenticationEntryPoint {
 		return false;
 	}
 
-	private static String rootMessage(Throwable failure) {
-		Throwable root = failure;
-		while (root.getCause() != null) {
-			root = root.getCause();
-		}
-		return root.toString();
-	}
 
 }

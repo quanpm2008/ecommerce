@@ -72,3 +72,16 @@ output "ecs" {
     bootstrap_security_group_id = aws_security_group.bootstrap.id
   }
 }
+
+output "observability" {
+  value = {
+    enabled                    = var.enable_observability
+    probe_enabled              = local.observability_probe_enabled
+    dashboard_name             = aws_cloudwatch_dashboard.operations.dashboard_name
+    expectation_parameter_name = try(aws_ssm_parameter.observability_expectation[0].name, null)
+    probe_function_name        = try(aws_lambda_function.observability_probe[0].function_name, null)
+    alarm_names                = local.observability_alarm_names
+    image_repositories         = { for kind, repo in aws_ecr_repository.observability : kind => repo.repository_url }
+    image_digests              = var.observability_image_digests
+  }
+}

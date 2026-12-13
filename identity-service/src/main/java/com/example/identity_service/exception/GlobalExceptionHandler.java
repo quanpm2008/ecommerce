@@ -64,7 +64,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
 	@ExceptionHandler(Exception.class)
 	ResponseEntity<Object> handleUnexpected(Exception ex, WebRequest request) {
-		log.error("Unhandled exception", ex);
+		log.error("Unhandled exception ({})", ex.getClass().getSimpleName());
 		ErrorCode code = ErrorCode.INTERNAL_ERROR;
 		return respond(code, code.defaultMessage(), List.of(), new HttpHeaders(), code.status(), request);
 	}

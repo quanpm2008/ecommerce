@@ -27,6 +27,7 @@ def outputs():
         "hosts": {"d": {"instance_id": "i-0123456789abcdef0", "private_ip": "10.42.1.40"}},
         "edge": {"maintenance_rule_arn": "arn:rule", "api_origin": "https://api.shop.uet.edu.vn", "pay_origin": "https://pay.shop.uet.edu.vn"},
         "rds": {"host": "ecommerce.x.ap-southeast-1.rds.amazonaws.com", "master_secret_arn": f"arn:aws:secretsmanager:{REGION}:{ACCOUNT}:secret:rds-master", "identifier": "ecommerce-db"},
+        "observability": {"enabled": False, "probe_enabled": True, "expectation_parameter_name": "/ops/expectation", "probe_function_name": "probe", "alarm_names": []},
         "image_repositories": repositories,
         "ecs": {
             "cluster_arn": f"arn:aws:ecs:{REGION}:{ACCOUNT}:cluster/main",
@@ -152,6 +153,28 @@ class DeployTests(unittest.TestCase):
         deploy.verify_manifest(ManifestAws(manifest), fixture)
         manifest["images"]["payment-service"]["digest"] = "latest"
         with self.assertRaisesRegex(operations.OperationError, "digest mismatch"):
+            deploy.verify_manifest(ManifestAws(manifest), fixture)
+
+    def test_instrumented_release_requires_the_exact_two_collector_images(self):
+        fixture = outputs()
+        repositories = {
+            kind: f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/ecommerce/cloud-course/observability-{kind}"
+            for kind in ("sanitizer", "cwagent")
+        }
+        fixture["observability"].update(enabled=True, image_repositories=repositories,
+                                        image_digests=dict.fromkeys(repositories, DIGEST))
+        manifest = {"release": fixture["image_release"], "account": ACCOUNT, "region": REGION,
+                    "images": {name: {"repository": fixture["image_repositories"][name], "digest": DIGEST}
+                               for name in fixture["image_digests"]},
+                    "bootstrap": {"repository": fixture["bootstrap_repository"], "digest": DIGEST}}
+        with self.assertRaisesRegex(operations.OperationError, "collector images do not match"):
+            deploy.verify_manifest(ManifestAws(manifest), fixture)
+        manifest["observability_images"] = {
+            kind: {"repository": repo, "digest": DIGEST} for kind, repo in repositories.items()
+        }
+        deploy.verify_manifest(ManifestAws(manifest), fixture)
+        fixture["observability"]["image_digests"]["cwagent"] = "sha256:" + "b" * 64
+        with self.assertRaisesRegex(operations.OperationError, "collector images do not match"):
             deploy.verify_manifest(ManifestAws(manifest), fixture)
 
     def test_bootstrap_requires_exact_role_mapping_not_container_keys(self):

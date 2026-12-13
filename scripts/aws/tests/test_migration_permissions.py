@@ -56,7 +56,12 @@ class MigrationAws:
         if args[:2] == ["ecs", "describe-tasks"]:
             stopped = self.stopped or self.failure == "health"
             return {"tasks": [{"lastStatus": "STOPPED" if stopped else "RUNNING",
-                               "containers": [{"healthStatus": "HEALTHY"}]}]}
+                               "containers": [
+                                   {"name": "payment-service", "healthStatus": "HEALTHY"},
+                                   {"name": "payment-simulator", "healthStatus": "HEALTHY"},
+                                   {"name": "cwagent", "healthStatus": "UNKNOWN"},
+                                   {"name": "otel-sanitizer", "healthStatus": "UNKNOWN"},
+                               ]}]}
         raise AssertionError(args)
 
     def call(self, args, **kwargs):

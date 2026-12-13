@@ -80,8 +80,9 @@ locals {
     latency   = { metric = "TargetResponseTime", statistic = "Average", threshold = 2, operator = "GreaterThanThreshold" }
     errors    = { metric = "HTTPCode_Target_5XX_Count", statistic = "Sum", threshold = 5, operator = "GreaterThanThreshold" }
   }
-  targets = var.access_mode == "public" ? { gateway = aws_lb_target_group.gateway[0].arn_suffix, simulator = aws_lb_target_group.simulator[0].arn_suffix } : {}
+  targets = contains(["public", "cloudfront", "api_gateway"], var.access_mode) ? { gateway = aws_lb_target_group.gateway[0].arn_suffix, simulator = aws_lb_target_group.simulator[0].arn_suffix } : {}
   target_metric_alarms = { for pair in setproduct(keys(local.targets), keys(local.target_alarms)) : "${pair[0]}-${pair[1]}" => merge(local.target_alarms[pair[1]], { target = pair[0] }) }
+  public_edge_enabled = contains(["public", "cloudfront", "api_gateway"], var.access_mode)
 }
 resource "aws_cloudwatch_metric_alarm" "host" {
   for_each            = local.host_alarms
@@ -137,10 +138,16 @@ resource "aws_cloudwatch_metric_alarm" "target" {
   evaluation_periods  = 2
   dimensions          = { LoadBalancer = aws_lb.edge[0].arn_suffix, TargetGroup = local.targets[each.value.target] }
   treat_missing_data  = "notBreaching"
-  alarm_actions       = [aws_sns_topic.operations.arn]
+}
+resource "aws_cloudwatch_composite_alarm" "target_serving" {
+  for_each          = local.target_metric_alarms
+  alarm_name        = "${local.name}-${each.key}-serving"
+  alarm_description = "Serving alarm gated by the expected-up probe"
+  alarm_actions     = [aws_sns_topic.operations.arn]
+  alarm_rule        = "ALARM(${jsonencode(aws_cloudwatch_metric_alarm.target[each.key].alarm_name)}) AND ALARM(${jsonencode(aws_cloudwatch_metric_alarm.expected_up[0].alarm_name)})"
 }
 resource "aws_cloudwatch_metric_alarm" "elb_errors" {
-  count               = var.access_mode == "public" ? 1 : 0
+  count               = local.public_edge_enabled ? 1 : 0
   alarm_name          = "${local.name}-elb-5xx"
   namespace           = "AWS/ApplicationELB"
   metric_name         = "HTTPCode_ELB_5XX_Count"
@@ -151,7 +158,44 @@ resource "aws_cloudwatch_metric_alarm" "elb_errors" {
   evaluation_periods  = 2
   dimensions          = { LoadBalancer = aws_lb.edge[0].arn_suffix }
   treat_missing_data  = "notBreaching"
-  alarm_actions       = [aws_sns_topic.operations.arn]
+}
+resource "aws_cloudwatch_composite_alarm" "elb_errors_serving" {
+  count        = local.public_edge_enabled ? 1 : 0
+  alarm_name   = "${local.name}-elb-5xx-serving"
+  alarm_actions = [aws_sns_topic.operations.arn]
+  alarm_rule   = "ALARM(${jsonencode(aws_cloudwatch_metric_alarm.elb_errors[0].alarm_name)}) AND ALARM(${jsonencode(aws_cloudwatch_metric_alarm.expected_up[0].alarm_name)})"
+}
+resource "aws_cloudwatch_metric_alarm" "expected_up" {
+  count = local.public_edge_enabled ? 1 : 0
+  alarm_name = "${local.name}-expected-up"
+  namespace = "Ecommerce/Operations"
+  metric_name = "ExpectedUp"
+  statistic = "Maximum"
+  comparison_operator = "GreaterThanThreshold"
+  threshold = 0
+  period = 60
+  evaluation_periods = 1
+  dimensions = { Environment = "cloud-course", Probe = "public-api" }
+  treat_missing_data = "notBreaching"
+}
+resource "aws_cloudwatch_metric_alarm" "api_gateway_errors" {
+  count = var.access_mode == "api_gateway" ? 1 : 0
+  alarm_name = "${local.name}-api-gateway-5xx"
+  namespace = "AWS/ApiGateway"
+  metric_name = "5xx"
+  statistic = "Sum"
+  comparison_operator = "GreaterThanThreshold"
+  threshold = 5
+  period = 60
+  evaluation_periods = 2
+  dimensions = { ApiId = aws_apigatewayv2_api.edge[0].id }
+  treat_missing_data = "notBreaching"
+}
+resource "aws_cloudwatch_composite_alarm" "api_gateway_errors_serving" {
+  count        = var.access_mode == "api_gateway" ? 1 : 0
+  alarm_name   = "${local.name}-api-gateway-5xx-serving"
+  alarm_actions = [aws_sns_topic.operations.arn]
+  alarm_rule   = "ALARM(${jsonencode(aws_cloudwatch_metric_alarm.api_gateway_errors[0].alarm_name)}) AND ALARM(${jsonencode(aws_cloudwatch_metric_alarm.expected_up[0].alarm_name)})"
 }
 moved {
   from = aws_cloudwatch_metric_alarm.elb_errors

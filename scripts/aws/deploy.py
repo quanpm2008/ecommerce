@@ -12,6 +12,8 @@ from pathlib import Path
 
 from operations import Aws, OperationError, SCHEMAS, KEYS, MIGRATION_MARKER, access_mode, emit_error, exact_digest_map, load_outputs, require, lock_acquire, lock_release, require_legacy_hosts_stopped, lease_deadline, write_lease
 from lifecycle import kafka_start, verify_maintenance
+from observability import validate_observability_outputs, write_observability_expectation
+from observability_release import collector_images, verify_collector_images
 
 SUCCESS_BOOTSTRAP = {"database": "ecommerce", "schemas": list(SCHEMAS), "status": "ready"}
 # Only Payment's existing V1 performs CREATE SCHEMA; the other schemas are
@@ -31,6 +33,8 @@ def parse_args():
 
 def validate_outputs(o):
     exact_digest_map(o)
+    collector_images(o)
+    validate_observability_outputs(o)
     require(o.get("enable_applications") is True, "enable_applications must be true before task definitions and services are deployed")
     ecs = o["ecs"]
     require(set(ecs.get("service_names", {})) == set(KEYS), "ECS service_names must contain exactly nine service keys")
@@ -109,6 +113,7 @@ def verify_manifest(aws, o):
         require(item.get("repository") == o["image_repositories"].get(name), f"release manifest repository mismatch for {name}")
     boot = manifest.get("bootstrap", {})
     require(boot.get("repository") == o["bootstrap_repository"] and boot.get("digest") == o["bootstrap_image_digest"], "bootstrap image digest/repository mismatch")
+    verify_collector_images(manifest, o)
     return manifest
 
 
@@ -210,8 +215,10 @@ def run_migration_startup(aws, o, evdir, key, timeout):
             rows = aws.json(["ecs", "describe-tasks", "--cluster", o["ecs"]["cluster_arn"], "--tasks", arn]).get("tasks", [])
             require(len(rows) == 1, f"{key} one-off task disappeared")
             task = rows[0]
-            containers = task.get("containers", [])
-            if task.get("lastStatus") == "RUNNING" and containers and all(c.get("healthStatus") == "HEALTHY" for c in containers):
+            required_containers = {key, "payment-simulator"} if key == "payment-service" else {key}
+            health = {c.get("name"): c.get("healthStatus") for c in task.get("containers", [])
+                      if c.get("name") in required_containers}
+            if task.get("lastStatus") == "RUNNING" and health.keys() == required_containers and all(s == "HEALTHY" for s in health.values()):
                 healthy = True
                 break
             if task.get("lastStatus") == "STOPPED":
@@ -261,6 +268,9 @@ def publish_deployment_manifest(aws,o):
         "access_mode":access_mode(o),
         "public_origins":{"api":o["edge"]["api_origin"],"pay":o["edge"]["pay_origin"]},
     }
+    collectors = collector_images(o)
+    if collectors:
+        manifest["observability_images"] = collectors
     if access_mode(o)=="cloudfront":
         manifest["cloudfront"]={key:o["edge"][key] for key in ("cloudfront_distribution_id","cloudfront_domain_name","vpc_origin_id")}
     elif access_mode(o)=="api_gateway":
@@ -328,6 +338,7 @@ def main():
             verify_maintenance(aws,o,True)
             verify_manifest(aws,o)
             verify_services_stopped(aws,o)
+            write_observability_expectation(aws, o, owner=owner, state="maintenance", stopped=True)
             require_legacy_hosts_stopped(aws,o["hosts"])
             rds=aws.json(["rds","describe-db-instances","--db-instance-identifier",o["rds"]["identifier"]]).get("DBInstances",[])
             require(len(rds)==1 and rds[0].get("DBInstanceStatus")=="available","RDS must be available before database bootstrap")

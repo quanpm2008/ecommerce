@@ -18,6 +18,8 @@ class GateAws:
     def __init__(self, rule=None): self.rule = rule; self.calls = []
     def json(self, args, **kwargs):
         self.calls.append(args)
+        if args[:2] == ["ssm", "get-parameter"]:
+            return {"Parameter": {"Value": json.dumps({"version": 1, "state": "maintenance", "owner": "00000000-0000-0000-0000-000000000001", "release": "a"*40, "account": "123456789012", "region": "ap-southeast-1", "api_origin": "https://api.shop.example.net", "active_from": None, "ends_at": None})}}
         if args[0:2] == ["elbv2", "describe-rules"]:
             return {"Rules": [self.rule] if self.rule else []}
         if args[0:2] == ["elbv2", "describe-target-health"]:
@@ -38,7 +40,8 @@ def outputs():
     return {"aws_account_id": "123456789012", "image_release": "a" * 40, "region": "ap-southeast-1", "domain_name": "shop.example.net",
             "edge": {"listener_arn": "arn:listener", "maintenance_rule_arn": "arn:terraform-rule", "maintenance_priority": 1,
                      "gateway_target_group_arn": "arn:gateway-tg", "simulator_target_group_arn": "arn:pay-tg",
-                     "api_origin": "https://api.shop.example.net", "pay_origin": "https://pay.shop.example.net"}}
+                     "api_origin": "https://api.shop.example.net", "pay_origin": "https://pay.shop.example.net"},
+            "observability": {"enabled": False, "probe_enabled": True, "expectation_parameter_name": "/ops/expectation", "probe_function_name": "probe", "alarm_names": []}}
 
 
 def rule(o, hosts=None, status="503"):
@@ -106,7 +109,7 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(operations.OperationError,"path condition"):
             lifecycle.verify_maintenance(GateAws(narrowed),o,True)
         with self.assertRaisesRegex(operations.OperationError,"acceptance receipt"):
-            lifecycle.prove_acceptance(GateAws(aws.rule),o,None)
+            lifecycle.prove_acceptance(GateAws(aws.rule),o,None,lease_end="2099-01-01T00:00:00+00:00",owner="00000000-0000-0000-0000-000000000001")
 
 
     def test_kafka_topic_inventory_is_exact_and_includes_notification_literals(self):
@@ -197,7 +200,7 @@ class LifecycleTests(unittest.TestCase):
         o = outputs()
         aws = GateAws(rule(o))
         with self.assertRaisesRegex(operations.OperationError, "acceptance receipt"):
-            lifecycle.prove_acceptance(aws, o, None)
+            lifecycle.prove_acceptance(aws, o, None, lease_end="2099-01-01T00:00:00+00:00", owner="00000000-0000-0000-0000-000000000001")
         self.assertEqual(aws.calls, [])
 
     def test_failed_gate_open_control_plane_steps_restore_maintenance(self):
@@ -236,7 +239,7 @@ class LifecycleTests(unittest.TestCase):
                         "provider_transaction_id": "provider-fixture", "payment_token": "fixture-token",
                         "api_path": "/api/v1/products"}))
                     with self.assertRaises(operations.OperationError):
-                        lifecycle.prove_acceptance(aws, o, str(receipt))
+                        lifecycle.prove_acceptance(aws, o, str(receipt), lease_end="2099-01-01T00:00:00+00:00", owner="00000000-0000-0000-0000-000000000001")
                     self.assertIsNotNone(aws.rule)
                     lifecycle.verify_maintenance_rule(aws.rule, o)
                     self.assertEqual(aws.rule["Actions"][0]["FixedResponseConfig"]["StatusCode"], "503")
@@ -268,11 +271,11 @@ class LifecycleTests(unittest.TestCase):
                          patch.object(lifecycle.time, "monotonic", side_effect=ticks), \
                          patch.object(lifecycle.time, "sleep") as sleep:
                         if scenario == "propagating":
-                            lifecycle.prove_acceptance(aws, o, str(receipt))
+                            lifecycle.prove_acceptance(aws, o, str(receipt), lease_end="2099-01-01T00:00:00+00:00", owner="00000000-0000-0000-0000-000000000001")
                             self.assertIsNone(aws.rule)
                         else:
                             with self.assertRaises(operations.OperationError):
-                                lifecycle.prove_acceptance(aws, o, str(receipt))
+                                lifecycle.prove_acceptance(aws, o, str(receipt), lease_end="2099-01-01T00:00:00+00:00", owner="00000000-0000-0000-0000-000000000001")
                             lifecycle.verify_maintenance_rule(aws.rule, o)
                             self.assertEqual(aws.rule["Actions"][0]["FixedResponseConfig"]["StatusCode"], "503")
                             sleep.assert_not_called()
@@ -306,7 +309,7 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(operations.OperationError,"internet-facing load balancer"):
             lifecycle.verify_maintenance(IsolationAws(lbs=[{"VpcId":"vpc-1","Scheme":"internet-facing","LoadBalancerArn":"arn:public"}]),o,True)
         with self.assertRaisesRegex(operations.OperationError,"cannot approve"):
-            lifecycle.prove_acceptance(IsolationAws(),o,None)
+            lifecycle.prove_acceptance(IsolationAws(),o,None,lease_end="2099-01-01T00:00:00+00:00",owner="00000000-0000-0000-0000-000000000001")
         with self.assertRaisesRegex(operations.OperationError,"cannot approve"):
             lifecycle.verify_maintenance(IsolationAws(),o,False)
 
@@ -324,7 +327,8 @@ class LifecycleTests(unittest.TestCase):
              "task_definition_arns":{k:f"arn:aws:ecs:ap-southeast-1:{account}:task-definition/{k}:1" for k in operations.KEYS},
              "security_group_ids":{k:"sg-task" for k in operations.KEYS},"bootstrap_security_group_id":"sg-bootstrap",
              "cluster_arn":f"arn:aws:ecs:ap-southeast-1:{account}:cluster/main"},
-           "image_repositories":{n:"repository" for n in names},"rds":{"identifier":"db"}}
+           "image_repositories":{n:"repository" for n in names},"rds":{"identifier":"db"},
+           "observability":{"enabled":False,"probe_enabled":False,"expectation_parameter_name":"/operations/expectation","probe_function_name":None,"alarm_names":[]}}
         lifecycle.validate_outputs(o)
         bad={**o,"domain_name":"shop.example.net"}
         with self.assertRaisesRegex(operations.OperationError,"absent or null"):
@@ -348,7 +352,8 @@ class LifecycleTests(unittest.TestCase):
              "task_definition_arns":{k:f"arn:aws:ecs:ap-southeast-1:{account}:task-definition/{k}:1" for k in operations.KEYS},
              "security_group_ids":{k:"sg-task" for k in operations.KEYS},"bootstrap_security_group_id":"sg-bootstrap",
              "cluster_arn":f"arn:aws:ecs:ap-southeast-1:{account}:cluster/main"},
-           "image_repositories":{n:"repository" for n in names},"rds":{"identifier":"db"}}
+           "image_repositories":{n:"repository" for n in names},"rds":{"identifier":"db"},
+           "observability":{"enabled":False,"probe_enabled":True,"expectation_parameter_name":"/operations/expectation","probe_function_name":"probe","alarm_names":[]}}
         lifecycle.validate_outputs(o)
         for patch in ({"cloudfront_domain_name":"attacker.example"},
                       {"api_origin":"https://other.cloudfront.net"},

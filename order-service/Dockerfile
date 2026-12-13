@@ -12,6 +12,16 @@ RUN apt-get update \
     && groupadd --gid 10001 app \
     && useradd --uid 10001 --gid 10001 --create-home --no-log-init app
 WORKDIR /app
+ARG ADOT_VERSION
+ARG ADOT_SHA256
+RUN if [ -n "${ADOT_VERSION}${ADOT_SHA256}" ]; then \
+      test -n "$ADOT_VERSION" && test -n "$ADOT_SHA256" \
+      && mkdir -p /opt/otel \
+      && curl -fsSL --retry 2 --connect-timeout 10 -o /opt/otel/aws-opentelemetry-agent.jar \
+         "https://github.com/aws-observability/aws-otel-java-instrumentation/releases/download/v$ADOT_VERSION/aws-opentelemetry-agent.jar" \
+      && echo "$ADOT_SHA256  /opt/otel/aws-opentelemetry-agent.jar" | sha256sum -c - \
+      && chmod 0444 /opt/otel/aws-opentelemetry-agent.jar; \
+    fi
 COPY --from=build /app/target/*.jar /app/app.jar
 ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=60.0 -XX:+ExitOnOutOfMemoryError"
 USER 10001:10001
