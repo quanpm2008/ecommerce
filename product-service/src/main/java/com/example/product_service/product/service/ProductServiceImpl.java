@@ -95,7 +95,9 @@ public class ProductServiceImpl implements ProductService {
         Category category = categoryRepository.findById(p.getCategoryId())
                 .orElse(Category.builder().categoryId(p.getCategoryId()).categoryName("Danh mục").build());
 
-        Map<UUID, Integer> availabilityMap = orderInventoryClientAdapter.getAvailabilityMap(List.of(productId));
+        Map<UUID, Integer> availabilityMap = orderInventoryClientAdapter.isDetailCacheEnabled()
+                ? orderInventoryClientAdapter.getCachedAvailabilityMap(List.of(productId))
+                : orderInventoryClientAdapter.getAvailabilityMap(List.of(productId));
         int availableQty = availabilityMap.getOrDefault(productId, 0);
 
         ReviewSummaryDto reviewSummary = reviewService.getProductReviewSummary(productId);

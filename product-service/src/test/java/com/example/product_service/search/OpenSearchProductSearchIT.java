@@ -96,7 +96,7 @@ class OpenSearchProductSearchIT {
         indexManager.ensureReady();
 
         OrderInventoryClientAdapter inventoryMock = mock(OrderInventoryClientAdapter.class);
-        when(inventoryMock.getAvailabilityMap(anyList())).thenAnswer(inv -> Map.of(
+        when(inventoryMock.getCachedAvailabilityMap(anyList())).thenAnswer(inv -> Map.of(
                 PHONE_HIGH_ID, 0,
                 PHONE_MID_ID, 5,
                 PHONE_OUT_BAND_CHEAP_ID, 8,

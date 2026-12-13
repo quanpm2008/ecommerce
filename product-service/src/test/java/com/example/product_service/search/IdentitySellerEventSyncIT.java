@@ -106,7 +106,7 @@ class IdentitySellerEventSyncIT {
 
         when(identityClientAdapter.requireSellableMap(anyList())).thenReturn(Map.of(sellerId, true));
         when(identityClientAdapter.getSellerNames(anyList())).thenReturn(Map.of(sellerId, "Shop Loa"));
-        when(orderInventoryClientAdapter.getAvailabilityMap(anyList())).thenReturn(Map.of(product.getProductId(), 10));
+        when(orderInventoryClientAdapter.getCachedAvailabilityMap(anyList())).thenReturn(Map.of(product.getProductId(), 10));
 
         indexer.indexProduct(product.getProductId(), 1L);
         awaitSearchTotal("loa bluetooth", 1L);

@@ -105,7 +105,7 @@ public class PublicProductSupport {
         }
 
         List<UUID> eligibleIds = eligible.stream().map(Product::getProductId).toList();
-        Map<UUID, Integer> availabilityMap = orderInventoryClientAdapter.getAvailabilityMap(eligibleIds);
+        Map<UUID, Integer> availabilityMap = orderInventoryClientAdapter.getCachedAvailabilityMap(eligibleIds);
         List<Product> selected = eligible.stream()
                 .filter(p -> availabilityMap.getOrDefault(p.getProductId(), 0) > 0)
                 .limit(limit)
@@ -127,7 +127,7 @@ public class PublicProductSupport {
         List<UUID> sellerIds = products.stream().map(Product::getSellerId).filter(Objects::nonNull).distinct().toList();
 
         CompletableFuture<Map<UUID, Integer>> availabilityFuture = RequestContextAsync.supplyAsync(
-                () -> orderInventoryClientAdapter.getAvailabilityMap(productIds));
+                () -> orderInventoryClientAdapter.getCachedAvailabilityMap(productIds));
         CompletableFuture<Map<UUID, String>> sellerNamesFuture = RequestContextAsync.supplyAsync(
                 () -> identityClientAdapter.getSellerNames(sellerIds));
         Map<UUID, ReviewSummaryDto> reviewSummaries = reviewService.getProductReviewSummaries(productIds);

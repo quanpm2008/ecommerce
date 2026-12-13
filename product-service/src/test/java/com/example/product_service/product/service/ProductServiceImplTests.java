@@ -140,7 +140,7 @@ class ProductServiceImplTests {
         when(identityClientAdapter.getSellableMap(List.of(sellerId))).thenReturn(Map.of(sellerId, true));
         when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(p1, p2), PageRequest.of(0, 20), 2));
-        when(orderInventoryClientAdapter.getAvailabilityMap(List.of(p1Id, p2Id)))
+        when(orderInventoryClientAdapter.getCachedAvailabilityMap(List.of(p1Id, p2Id)))
                 .thenReturn(Map.of(p1Id, 5, p2Id, 0));
         when(identityClientAdapter.getSellerNames(List.of(sellerId)))
                 .thenReturn(Map.of(sellerId, "Shop Batch"));
@@ -195,6 +195,8 @@ class ProductServiceImplTests {
         var detail = service.getProductDetail(productId);
         assertEquals(99, detail.getMaxPerOrder());
         assertEquals(150, detail.getAvailableQuantity());
+        verify(orderInventoryClientAdapter).getAvailabilityMap(List.of(productId));
+        verify(orderInventoryClientAdapter, never()).getCachedAvailabilityMap(anyList());
     }
 
     @Test
@@ -267,7 +269,7 @@ class ProductServiceImplTests {
                 .thenReturn(List.of(inBand, outOfStock));
         when(productRepository.findAll(any(Specification.class), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(outOfStock, inBand)));
-        when(orderInventoryClientAdapter.getAvailabilityMap(anyList()))
+        when(orderInventoryClientAdapter.getCachedAvailabilityMap(anyList()))
                 .thenReturn(Map.of(altInBandId, 3, altOutOfStockId, 0));
         when(identityClientAdapter.getSellerNames(List.of(sellerId))).thenReturn(Map.of(sellerId, "Shop Audio"));
         when(reviewService.getProductReviewSummaries(anyList())).thenReturn(Map.of());

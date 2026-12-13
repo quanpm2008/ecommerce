@@ -107,7 +107,7 @@ class ProductSearchReindexIT {
 
         when(identityClientAdapter.requireSellableMap(anyList())).thenReturn(Map.of(sellerId, true));
         when(identityClientAdapter.getSellerNames(anyList())).thenReturn(Map.of(sellerId, "Shop Gia Dụng"));
-        when(orderInventoryClientAdapter.getAvailabilityMap(anyList())).thenReturn(Map.of(visibleProduct.getProductId(), 5));
+        when(orderInventoryClientAdapter.getCachedAvailabilityMap(anyList())).thenReturn(Map.of(visibleProduct.getProductId(), 5));
 
         mvc.perform(post("/internal/v1/products/search/reindex")
                         .header("X-Service-Token", "search-reindex-secret")

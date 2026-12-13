@@ -186,7 +186,7 @@ public class OpenSearchProductSearchGateway implements ProductSearchGateway {
         }
 
         List<UUID> candidateIds = docs.stream().map(ProductSearchDocument::productId).toList();
-        Map<UUID, Integer> availabilityMap = orderInventoryClientAdapter.getAvailabilityMap(candidateIds);
+        Map<UUID, Integer> availabilityMap = orderInventoryClientAdapter.getCachedAvailabilityMap(candidateIds);
         List<ProductSearchDocument> inStockDocs = docs.stream()
                 .filter(d -> availabilityMap.getOrDefault(d.productId(), 0) > 0)
                 .limit(fetchLimit)
@@ -326,7 +326,7 @@ public class OpenSearchProductSearchGateway implements ProductSearchGateway {
             return Collections.emptyList();
         }
         List<UUID> productIds = docs.stream().map(ProductSearchDocument::productId).toList();
-        Map<UUID, Integer> availabilityMap = orderInventoryClientAdapter.getAvailabilityMap(productIds);
+        Map<UUID, Integer> availabilityMap = orderInventoryClientAdapter.getCachedAvailabilityMap(productIds);
         return docs.stream()
                 .map(doc -> toCardResponse(doc, availabilityMap.getOrDefault(doc.productId(), 0)))
                 .toList();

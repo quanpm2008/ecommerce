@@ -142,7 +142,7 @@ class ProductSearchOutboxKafkaIT {
         when(orderInventoryClientAdapter.getDetailMap(anyList()))
                 .thenReturn(Map.of(saved.getProductId(), InventoryDetailDto.builder()
                         .productId(saved.getProductId()).onHandQuantity(20).reservedQuantity(0).availableQuantity(20).build()));
-        when(orderInventoryClientAdapter.getAvailabilityMap(anyList()))
+        when(orderInventoryClientAdapter.getCachedAvailabilityMap(anyList()))
                 .thenReturn(Map.of(saved.getProductId(), 20));
         when(orderInventoryClientAdapter.checkReviewEligibility(any(), any()))
                 .thenReturn(ReviewEligibilityDto.builder().eligible(true).productId(saved.getProductId()).build());
