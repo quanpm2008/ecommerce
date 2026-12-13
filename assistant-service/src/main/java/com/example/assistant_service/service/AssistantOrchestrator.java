@@ -127,7 +127,11 @@ public class AssistantOrchestrator {
 						parsed.query(), parsed.categoryId(), null,
 						parsed.minPriceVnd(), parsed.maxPriceVnd(), 8, parsed.sort(),
 						principal.bearerToken(), requestId);
-				List<ProductCard> inStock = results.stream().filter(ProductCard::isInStock).limit(5).toList();
+				List<ProductCard> inStock = results.stream()
+						.filter(ProductCard::isInStock)
+						.filter(card -> !PostCheckValidator.violatesPrice(card, parsed))
+						.limit(5)
+						.toList();
 				if (inStock.isEmpty()) {
 					String emptyReply = buildEmptySearchReply(parsed);
 					return finishTurn(session, message, emptyReply, "TIER_2_RULE",

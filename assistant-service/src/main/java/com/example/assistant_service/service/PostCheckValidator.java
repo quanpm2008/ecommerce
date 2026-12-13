@@ -27,7 +27,7 @@ public class PostCheckValidator {
 	private static final int MAX_CITATIONS = 3;
 
 	private static final Pattern HARDWARE_SPEC = Pattern.compile(
-			"\\b\\d+(?:[.,]\\d+)?\\s*(?:gb|tb|mb|mah|wh|w|hz|inch|kg|g|cm|mm|vnd|trieu|tr|nghin|ngan|k|d)\\b");
+			"\\b(?:\\d+(?:[.,]\\d+)?\\s*(?:gb|tb|mb|mah|wh|w|hz|inch|kg|g|cm|mm|vnd|trieu|tr|nghin|ngan|k|d)|(?:pin|su dung|thoi luong(?: pin)?)\\s+\\d+(?:[.,]\\d+)?\\s*gio)\\b");
 
 	private static final Pattern POLICY_MENTION = Pattern.compile(
 			"\\b(huy don|hoan tien|doi tra|tra hang|thanh toan|bao hanh|hoa hong|rut tien|dia chi|mat khau|tai khoan|gio hang|mua ngay|thong bao|banned|disabled|delivered|confirmed|packing)\\b");
@@ -104,7 +104,7 @@ public class PostCheckValidator {
 		return new ValidationOutcome(true, false, null, null, sanitizedText, verifiedProducts, verifiedCitations);
 	}
 
-	private static boolean violatesPrice(ProductCard card, ParsedQuery parsedHints) {
+	public static boolean violatesPrice(ProductCard card, ParsedQuery parsedHints) {
 		if (card.priceVnd() == null || parsedHints == null) {
 			return false;
 		}

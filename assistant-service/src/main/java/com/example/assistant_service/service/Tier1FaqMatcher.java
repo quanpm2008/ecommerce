@@ -17,7 +17,7 @@ import org.springframework.stereotype.Component;
 public class Tier1FaqMatcher {
 
 	private static final Pattern MULTI_INTENT_OR_COMPLEX = Pattern.compile(
-			"\\b(tim|mua|laptop|dien thoai|tai nghe|chuot|ban phim|san pham|duoi\\s+\\d|tren\\s+\\d|so sanh|nen chon|tu van|goi y|goi\\s+y|tai sao|cua toi|ban than|banned|muon\\s+tinh|tinh giup)\\b");
+			"\\b(tim|mua(?!\\s+ngay)|laptop|dien thoai|tai nghe|chuot|ban phim|duoi\\s+\\d|tren\\s+\\d|so sanh|nen chon|tu van|goi y|tai sao|cua toi|ban than|banned|muon\\s+tinh|tinh giup)\\b");
 
 	private final KnowledgeLoader loader;
 
@@ -54,7 +54,7 @@ public class Tier1FaqMatcher {
 	}
 
 	private static boolean containsPriceOrProductCue(String norm) {
-		return norm.matches(".*\\b(tim|mua|laptop|dien thoai|tai nghe|chuot|ban phim|duoi\\s+\\d|tren\\s+\\d|so sanh|nen chon|tu van|goi y|cua toi)\\b.*");
+		return norm.matches(".*\\b(tim|mua(?!\\s+ngay)|laptop|dien thoai|tai nghe|chuot|ban phim|duoi\\s+\\d|tren\\s+\\d|so sanh|nen chon|tu van|goi y|cua toi)\\b.*");
 	}
 
 	public record MatchResult(String answer, PolicyCitation citation) {}

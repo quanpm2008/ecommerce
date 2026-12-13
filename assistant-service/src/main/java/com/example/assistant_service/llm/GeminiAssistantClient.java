@@ -207,10 +207,8 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 				String sort = call.args().path("sort").asString("createdAt,desc");
 
 				// Hard price constraints from the user's message override model args (REQ-AST-005).
-				Long effectiveMin = request.parsedHints().minPriceVnd() == null ? argMin
-						: (argMin == null ? request.parsedHints().minPriceVnd() : Math.max(argMin, request.parsedHints().minPriceVnd()));
-				Long effectiveMax = request.parsedHints().maxPriceVnd() == null ? argMax
-						: (argMax == null ? request.parsedHints().maxPriceVnd() : Math.min(argMax, request.parsedHints().maxPriceVnd()));
+				Long effectiveMin = clampMin(argMin, request.parsedHints().minPriceVnd());
+				Long effectiveMax = clampMax(argMax, request.parsedHints().maxPriceVnd());
 
 				UUID categoryId = resolveCategoryId(catName, request.categories());
 				try {
@@ -344,6 +342,20 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 		}
 		contents.add(Map.of("role", "user", "parts", List.of(Map.of("text", currentTurn.toString()))));
 		return contents;
+	}
+
+	private static Long clampMin(Long requested, Long hardMin) {
+		if (hardMin == null) {
+			return requested;
+		}
+		return requested == null ? hardMin : Math.max(requested, hardMin);
+	}
+
+	private static Long clampMax(Long requested, Long hardMax) {
+		if (hardMax == null) {
+			return requested;
+		}
+		return requested == null ? hardMax : Math.min(requested, hardMax);
 	}
 
 	private static List<Map<String, Object>> toolDeclarations(List<CategorySummary> categories) {

@@ -19,7 +19,7 @@ public class PolicyBm25Index {
 
 	private static final double K1 = 1.2;
 	private static final double B = 0.75;
-	private static final double CANONICAL_BOOST = 1.5;
+	private static final double CANONICAL_BOOST = 2.0;
 
 	private final List<IndexedChunk> documents;
 	private final Map<String, Integer> docFrequencies;

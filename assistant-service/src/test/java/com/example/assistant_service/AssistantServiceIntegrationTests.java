@@ -1,0 +1,398 @@
+package com.example.assistant_service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.example.assistant_service.repository.AssistantStore;
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
+import io.micrometer.core.instrument.MeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+@SpringBootTest(
+		webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+		properties = {
+				"eureka.client.enabled=false",
+				"spring.cloud.discovery.enabled=false",
+				"assistant.internal.service-token=assistant-service-test-token-0123456789abcd",
+				"assistant.llm.api-key=test-gemini-key",
+				"assistant.llm.model=gemini-3.5-flash-lite",
+				"assistant.limits.rate-per-minute=25",
+				"assistant.limits.daily-llm-quota=5",
+				"assistant.limits.config-cache-ttl=PT0S"
+		})
+@Import(AssistantServiceIntegrationTests.DatabaseInfra.class)
+class AssistantServiceIntegrationTests {
+
+	private static final UUID CUSTOMER_A = UUID.fromString("11000000-0000-4000-8000-000000000001");
+	private static final UUID CUSTOMER_B = UUID.fromString("11000000-0000-4000-8000-000000000002");
+	private static final UUID SELLER_1 = UUID.fromString("22000000-0000-4000-8000-000000000001");
+	private static final UUID ADMIN_1 = UUID.fromString("33000000-0000-4000-8000-000000000001");
+	private static final UUID PROD_IN_STOCK = UUID.fromString("44000000-0000-4000-8000-000000000001");
+	private static final UUID PROD_OUT_OF_STOCK = UUID.fromString("44000000-0000-4000-8000-000000000002");
+	private static final UUID PROD_OVER_BUDGET = UUID.fromString("44000000-0000-4000-8000-000000000003");
+	private static final UUID CAT_ELECTRONICS = UUID.fromString("55000000-0000-4000-8000-000000000003");
+
+	private static final Map<String, String> SESSIONS = new ConcurrentHashMap<>();
+	private static final AtomicReference<String> LAST_PRODUCT_AUTH = new AtomicReference<>();
+	private static final AtomicReference<String> LAST_PRODUCT_QUERY = new AtomicReference<>();
+	private static final AtomicReference<String> LAST_GEMINI_PAYLOAD = new AtomicReference<>();
+	private static final AtomicReference<String> GEMINI_OVERRIDE_REPLY = new AtomicReference<>();
+
+	private static final HttpServer IDENTITY_STUB = startIdentityStub();
+	private static final HttpServer PRODUCT_STUB = startProductStub();
+	private static final HttpServer GEMINI_STUB = startGeminiStub();
+	private static final HttpClient HTTP = HttpClient.newHttpClient();
+
+	@LocalServerPort
+	int port;
+
+	@Autowired
+	JdbcTemplate jdbc;
+
+	@Autowired
+	AssistantStore store;
+
+	@Autowired
+	MeterRegistry meterRegistry;
+
+	@Autowired
+	JsonMapper json;
+
+	@DynamicPropertySource
+	static void registerProperties(DynamicPropertyRegistry registry) {
+		registry.add("assistant.clients.identity-url", () -> "http://127.0.0.1:" + IDENTITY_STUB.getAddress().getPort());
+		registry.add("assistant.clients.product-url", () -> "http://127.0.0.1:" + PRODUCT_STUB.getAddress().getPort());
+		registry.add("assistant.llm.base-url", () -> "http://127.0.0.1:" + GEMINI_STUB.getAddress().getPort());
+	}
+
+	@BeforeEach
+	void reset() {
+		jdbc.update("DELETE FROM chat_turns");
+		jdbc.update("DELETE FROM chat_sessions");
+		jdbc.update("DELETE FROM user_rate_limit_buckets");
+		jdbc.update("DELETE FROM assistant_daily_quota");
+		store.setLlmEnabled(true);
+		SESSIONS.clear();
+		LAST_PRODUCT_AUTH.set(null);
+		LAST_PRODUCT_QUERY.set(null);
+		LAST_GEMINI_PAYLOAD.set(null);
+		GEMINI_OVERRIDE_REPLY.set(null);
+
+		registerSession("cust-a", CUSTOMER_A, "CUSTOMER", "ACTIVE", "ACTIVE", true);
+		registerSession("cust-b", CUSTOMER_B, "CUSTOMER", "ACTIVE", "ACTIVE", true);
+		registerSession("seller-1", SELLER_1, "SELLER", "ACTIVE", "ACTIVE", true);
+		registerSession("admin-1", ADMIN_1, "ADMIN", "ACTIVE", "ACTIVE", true);
+		registerSession("disabled-u", UUID.randomUUID(), "CUSTOMER", "DISABLED", "DISABLED", false);
+		registerSession("revoked-u", UUID.randomUUID(), "CUSTOMER", "ACTIVE", "ACTIVE", false);
+	}
+
+	@Test
+	void enforcesAuthRolesAndSessionOwnershipBoundaries() throws Exception {
+		// 1. Missing bearer token -> 401 UNAUTHENTICATED
+		var unauth = postChat(null, "{\"message\":\"laptop dưới 20 triệu\"}");
+		assertThat(unauth.statusCode()).isEqualTo(401);
+		assertThat(json.readTree(unauth.body()).at("/error/code").asString()).isEqualTo("UNAUTHENTICATED");
+
+		// 2. Revoked session -> 401; Disabled user -> 403 ACCOUNT_DISABLED; Admin -> 403 FORBIDDEN
+		assertThat(postChat("revoked-u", "{\"message\":\"laptop\"}").statusCode()).isEqualTo(401);
+		var disabled = postChat("disabled-u", "{\"message\":\"laptop\"}");
+		assertThat(disabled.statusCode()).isEqualTo(403);
+		assertThat(json.readTree(disabled.body()).at("/error/code").asString()).isEqualTo("ACCOUNT_DISABLED");
+
+		var adminResp = postChat("admin-1", "{\"message\":\"laptop dưới 20 triệu\"}");
+		assertThat(adminResp.statusCode()).isEqualTo(403);
+		assertThat(json.readTree(adminResp.body()).at("/error/code").asString()).isEqualTo("FORBIDDEN");
+
+		// 3. Cross-session IDOR: Customer B cannot access or continue Customer A's session
+		var createdA = postChat("cust-a", "{\"message\":\"chờ thanh toán bao lâu?\"}");
+		assertThat(createdA.statusCode()).isEqualTo(200);
+		String sessionA = json.readTree(createdA.body()).at("/data/sessionId").asString();
+
+		var crossRead = send("GET", "/api/v1/assistant/sessions/" + sessionA, "cust-b", null);
+		assertThat(crossRead.statusCode()).isEqualTo(404);
+
+		var crossPost = postChat("cust-b", "{\"sessionId\":\"" + sessionA + "\",\"message\":\"tiếp tục\"}");
+		assertThat(crossPost.statusCode()).isEqualTo(404);
+
+		var ownRead = send("GET", "/api/v1/assistant/sessions/" + sessionA, "cust-a", null);
+		assertThat(ownRead.statusCode()).isEqualTo(200);
+		assertThat(json.readTree(ownRead.body()).at("/data/turns").size()).isEqualTo(2);
+	}
+
+	@Test
+	void customerCannotAccessSellerPolicyWhileSellerGetsCommissionPolicy() throws Exception {
+		// Customer asking about seller commission must NOT hit Tier 1 SELLER FAQ or leak SELLER policy chunk
+		var custResp = postChat("cust-a", "{\"message\":\"sàn thu hoa hồng bao nhiêu phần trăm?\"}");
+		assertThat(custResp.statusCode()).isEqualTo(200);
+		JsonNode custData = json.readTree(custResp.body()).path("data");
+		assertThat(custData.path("tier").asString()).isEqualTo("TIER_3_LLM");
+		for (JsonNode cite : custData.path("citations")) {
+			assertThat(cite.path("policyId").asString()).doesNotStartWith("06-quy-dinh-nguoi-ban");
+		}
+		assertThat(LAST_GEMINI_PAYLOAD.get()).doesNotContain("06-quy-dinh-nguoi-ban");
+
+		// Seller asking same question hits Tier 1 SELLER FAQ immediately
+		var sellerResp = postChat("seller-1", "{\"message\":\"sàn thu hoa hồng bao nhiêu phần trăm?\"}");
+		assertThat(sellerResp.statusCode()).isEqualTo(200);
+		JsonNode sellerData = json.readTree(sellerResp.body()).path("data");
+		assertThat(sellerData.path("tier").asString()).isEqualTo("TIER_1_POLICY");
+		assertThat(sellerData.at("/citations/0/policyId").asString()).isEqualTo("06-quy-dinh-nguoi-ban#muc-3");
+	}
+
+	@Test
+	void tier2ForwardsUserTokenAndHandlesEmptyCatalogWithoutLlm() throws Exception {
+		var ok = postChat("cust-a", "{\"message\":\"laptop để viết code dưới 20 triệu\"}");
+		assertThat(ok.statusCode()).isEqualTo(200);
+		JsonNode data = json.readTree(ok.body()).path("data");
+		assertThat(data.path("tier").asString()).isEqualTo("TIER_2_RULE");
+		assertThat(data.path("fallback").asBoolean()).isFalse();
+		assertThat(data.path("products").size()).isEqualTo(1);
+		assertThat(data.at("/products/0/productId").asString()).isEqualTo(PROD_IN_STOCK.toString());
+		assertThat(LAST_PRODUCT_AUTH.get()).isEqualTo("Bearer cust-a");
+		assertThat(LAST_PRODUCT_QUERY.get()).contains("maxPriceVnd=20000000");
+
+		// Empty result stays at Tier 2 without hitting Gemini
+		var empty = postChat("cust-a", "{\"message\":\"laptop giá dưới 100 nghìn\"}");
+		assertThat(empty.statusCode()).isEqualTo(200);
+		JsonNode emptyData = json.readTree(empty.body()).path("data");
+		assertThat(emptyData.path("tier").asString()).isEqualTo("TIER_2_RULE");
+		assertThat(emptyData.path("products").size()).isZero();
+		assertThat(LAST_GEMINI_PAYLOAD.get()).isNull();
+	}
+
+	@Test
+	void tier3EnforcesGroundingRedactsPiiAndSupportsKillSwitchAndPrometheus() throws Exception {
+		// Gemini tries to suggest 1 valid + 1 out-of-stock + 1 over-budget + 1 hallucinated ID
+		UUID fakeId = UUID.randomUUID();
+		GEMINI_OVERRIDE_REPLY.set("""
+				{"candidates":[{"finishReason":"STOP","content":{"parts":[
+				  {"functionCall":{"name":"answer","args":{"text":"Gợi ý **Laptop Dell 14** phù hợp dưới 15 triệu.",
+				    "productIds":["%s","%s","%s","%s"],
+				    "policyIds":["fake-policy#muc-1"]}}}
+				]}}],"usageMetadata":{"promptTokenCount":150,"candidatesTokenCount":40}}
+				""".formatted(PROD_IN_STOCK, PROD_OUT_OF_STOCK, PROD_OVER_BUDGET, fakeId));
+
+		var t3 = postChat("cust-a",
+				"{\"message\":\"tư vấn laptop sinh viên IT dưới 15 triệu, số tôi 0912345678 mail a@b.vn\"}");
+		assertThat(t3.statusCode()).isEqualTo(200);
+		JsonNode data = json.readTree(t3.body()).path("data");
+		assertThat(data.path("tier").asString()).isEqualTo("TIER_3_LLM");
+		assertThat(data.path("fallback").asBoolean()).isFalse();
+		assertThat(data.path("products").size()).isEqualTo(1);
+		assertThat(data.at("/products/0/productId").asString()).isEqualTo(PROD_IN_STOCK.toString());
+		assertThat(data.path("citations").size()).isZero();
+
+		// PII redacted before reaching Gemini
+		assertThat(LAST_GEMINI_PAYLOAD.get()).doesNotContain("0912345678").doesNotContain("a@b.vn");
+		assertThat(LAST_GEMINI_PAYLOAD.get()).contains("[PHONE_REDACTED]").contains("[EMAIL_REDACTED]");
+
+		// Kill-switch off: Tier 2 still works, Tier 3 returns LLM_DISABLED fallback
+		store.setLlmEnabled(false);
+		assertThat(json.readTree(postChat("cust-a", "{\"message\":\"laptop dell dưới 20 triệu\"}").body())
+				.at("/data/tier").asString()).isEqualTo("TIER_2_RULE");
+		JsonNode disabledT3 = json.readTree(postChat("cust-a", "{\"message\":\"so sánh giúp tôi\"}").body()).path("data");
+		assertThat(disabledT3.path("fallback").asBoolean()).isTrue();
+		assertThat(disabledT3.path("fallbackReason").asString()).isEqualTo("LLM_DISABLED");
+
+		// Micrometer metrics recorded accurately (Prometheus registry exported at runtime)
+		assertThat(meterRegistry.find("assistant_requests_total").counters()).isNotEmpty();
+		assertThat(meterRegistry.find("assistant_dropped_ids_total").tag("type", "product").counter().count())
+				.isGreaterThanOrEqualTo(3.0);
+		assertThat(meterRegistry.find("assistant_dropped_ids_total").tag("type", "policy").counter().count())
+				.isGreaterThanOrEqualTo(1.0);
+		assertThat(meterRegistry.find("assistant_llm_tokens_total").counters()).isNotEmpty();
+		assertThat(meterRegistry.find("assistant_fallbacks_total").tag("reason", "LLM_DISABLED").counter().count())
+				.isGreaterThanOrEqualTo(1.0);
+
+		var health = HTTP.send(
+				HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/actuator/health")).GET().build(),
+				HttpResponse.BodyHandlers.ofString());
+		assertThat(health.statusCode()).isEqualTo(200);
+	}
+
+	@Test
+	void enforcesDailyLlmQuotaAndPerUserRateLimit() throws Exception {
+		// Daily LLM quota = 5 for cust-b
+		for (int i = 0; i < 5; i++) {
+			var resp = postChat("cust-b", "{\"message\":\"so sánh giúp tôi lượt " + i + "\"}");
+			assertThat(resp.statusCode()).isEqualTo(200);
+			assertThat(json.readTree(resp.body()).at("/data/fallback").asBoolean()).isFalse();
+		}
+		var quotaExceeded = postChat("cust-b", "{\"message\":\"so sánh thêm lần 6\"}");
+		assertThat(quotaExceeded.statusCode()).isEqualTo(200);
+		assertThat(json.readTree(quotaExceeded.body()).at("/data/fallback").asBoolean()).isTrue();
+		assertThat(json.readTree(quotaExceeded.body()).at("/data/fallbackReason").asString())
+				.isEqualTo("QUOTA_EXCEEDED");
+
+		// Rate limit per minute = 25 (already sent 6 above, send 19 more -> 25th succeeds, 26th gets 429)
+		for (int i = 0; i < 19; i++) {
+			assertThat(postChat("cust-b", "{\"message\":\"chờ thanh toán bao lâu?\"}").statusCode()).isEqualTo(200);
+		}
+		var rateLimited = postChat("cust-b", "{\"message\":\"chờ thanh toán bao lâu?\"}");
+		assertThat(rateLimited.statusCode()).isEqualTo(429);
+		assertThat(json.readTree(rateLimited.body()).at("/error/code").asString()).isEqualTo("RATE_LIMITED");
+	}
+
+	private HttpResponse<String> postChat(String token, String jsonBody) throws Exception {
+		return send("POST", "/api/v1/assistant/chat", token, jsonBody);
+	}
+
+	private HttpResponse<String> send(String method, String path, String token, String body) throws Exception {
+		HttpRequest.Builder req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+				.header("Content-Type", "application/json")
+				.header("X-Request-Id", "it-req-1");
+		if (token != null) {
+			req.header("Authorization", "Bearer " + token);
+		}
+		HttpRequest.BodyPublisher pub = body == null ? HttpRequest.BodyPublishers.noBody()
+				: HttpRequest.BodyPublishers.ofString(body);
+		req.method(method, pub);
+		return HTTP.send(req.build(), HttpResponse.BodyHandlers.ofString());
+	}
+
+	private static void registerSession(
+			String token, UUID userId, String accountType, String accountStatus, String userStatus, boolean active) {
+		SESSIONS.put("Bearer " + token, """
+				{"data":{"userId":"%s","accountType":"%s","accountStatus":"%s","userStatus":"%s",
+				"accessMode":"FULL","authzVersion":1,"roles":["%s"],"permissions":[],"sessionActive":%s}}
+				""".formatted(userId, accountType, accountStatus, userStatus, accountType, active));
+	}
+
+	private static HttpServer startIdentityStub() {
+		try {
+			HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+			server.createContext("/internal/v1/identity/auth/authorization-context", exchange -> {
+				int status = 200;
+				String body;
+				if (!"assistant-service-test-token-0123456789abcd"
+						.equals(exchange.getRequestHeaders().getFirst("X-Service-Token"))) {
+					status = 401;
+					body = "{\"error\":{\"code\":\"UNAUTHENTICATED\"}}";
+				}
+				else {
+					body = SESSIONS.get(exchange.getRequestHeaders().getFirst("Authorization"));
+					if (body == null) {
+						status = 401;
+						body = "{\"error\":{\"code\":\"UNAUTHENTICATED\"}}";
+					}
+				}
+				replyJson(exchange, status, body);
+			});
+			server.start();
+			Runtime.getRuntime().addShutdownHook(new Thread(() -> server.stop(0)));
+			return server;
+		}
+		catch (IOException ex) {
+			throw new ExceptionInInitializerError(ex);
+		}
+	}
+
+	private static HttpServer startProductStub() {
+		try {
+			HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+			server.createContext("/categories", exchange -> {
+				LAST_PRODUCT_AUTH.set(exchange.getRequestHeaders().getFirst("Authorization"));
+				String body = """
+						{"data":[{"categoryId":"%s","categoryName":"Máy tính & Thiết bị điện tử","status":"VISIBLE"}]}
+						""".formatted(CAT_ELECTRONICS);
+				replyJson(exchange, 200, body);
+			});
+			server.createContext("/products", exchange -> {
+				LAST_PRODUCT_AUTH.set(exchange.getRequestHeaders().getFirst("Authorization"));
+				String query = exchange.getRequestURI().getRawQuery();
+				LAST_PRODUCT_QUERY.set(query);
+				String path = exchange.getRequestURI().getPath();
+				if (path.equals("/products/" + PROD_IN_STOCK)) {
+					replyJson(exchange, 200, """
+							{"data":{"productId":"%s","productName":"Laptop Dell 14","priceVnd":14500000,"stockStatus":"IN_STOCK","availableQuantity":5,"seller":{"sellerId":"%s","sellerName":"TechShop"}}}
+							""".formatted(PROD_IN_STOCK, SELLER_1));
+					return;
+				}
+				if (query != null && query.contains("maxPriceVnd=100000")) {
+					replyJson(exchange, 200, "{\"data\":[],\"meta\":{}}");
+					return;
+				}
+				String body = """
+						{"data":[
+						  {"productId":"%s","productName":"Laptop Dell 14","priceVnd":14500000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop"},
+						  {"productId":"%s","productName":"Laptop Hết Hàng","priceVnd":12000000,"stockStatus":"OUT_OF_STOCK","sellerId":"%s","sellerName":"TechShop"},
+						  {"productId":"%s","productName":"Laptop 30tr","priceVnd":30000000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop"}
+						],"meta":{}}
+						""".formatted(PROD_IN_STOCK, SELLER_1, PROD_OUT_OF_STOCK, SELLER_1, PROD_OVER_BUDGET, SELLER_1);
+				replyJson(exchange, 200, body);
+			});
+			server.start();
+			Runtime.getRuntime().addShutdownHook(new Thread(() -> server.stop(0)));
+			return server;
+		}
+		catch (IOException ex) {
+			throw new ExceptionInInitializerError(ex);
+		}
+	}
+
+	private static HttpServer startGeminiStub() {
+		try {
+			HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+			server.createContext("/v1beta/models/", exchange -> {
+				LAST_GEMINI_PAYLOAD.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+				String override = GEMINI_OVERRIDE_REPLY.get();
+				String body = override != null ? override : """
+						{"candidates":[{"finishReason":"STOP","content":{"parts":[
+						  {"functionCall":{"name":"answer","args":{"text":"Tôi chưa tìm thấy thông tin chính sách phù hợp cho câu hỏi này.","productIds":[],"policyIds":[]}}}
+						]}}],"usageMetadata":{"promptTokenCount":80,"candidatesTokenCount":20}}
+						""";
+				replyJson(exchange, 200, body);
+			});
+			server.start();
+			Runtime.getRuntime().addShutdownHook(new Thread(() -> server.stop(0)));
+			return server;
+		}
+		catch (IOException ex) {
+			throw new ExceptionInInitializerError(ex);
+		}
+	}
+
+	private static void replyJson(com.sun.net.httpserver.HttpExchange exchange, int status, String body)
+			throws IOException {
+		byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+		exchange.getResponseHeaders().set("Content-Type", "application/json");
+		exchange.sendResponseHeaders(status, bytes.length);
+		try (var out = exchange.getResponseBody()) {
+			out.write(bytes);
+		}
+		exchange.close();
+	}
+
+	@TestConfiguration(proxyBeanMethods = false)
+	static class DatabaseInfra {
+		@Bean
+		@ServiceConnection
+		PostgreSQLContainer postgres() {
+			return new PostgreSQLContainer("postgres:16-alpine");
+		}
+	}
+}
