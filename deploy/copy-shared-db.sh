@@ -7,7 +7,7 @@
 # stack's eight database-backed services fill it within a minute, locking out every developer until the stack stops.
 #
 # Usage: deploy/copy-shared-db.sh <docker compose arguments that select the smoke stack>
-#   e.g. deploy/copy-shared-db.sh -p smoke --env-file ci.env -f compose.yaml -f compose.prod.yaml --profile local-db
+#   e.g. deploy/copy-shared-db.sh -p smoke --env-file smoke.env -f compose.yaml -f compose.prod.yaml --profile local-db
 # Source: SMOKE_DB_URL, postgresql://<user>:<password>@<host>:<port>/<db>?sslmode=require (percent-encode any special
 # character in the password). The "database" service must be running and empty, on the source's PostgreSQL major
 # version (POSTGRES_IMAGE), since pg_dump runs inside it.

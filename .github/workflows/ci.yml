@@ -1,4 +1,5 @@
-# CI for pull requests: tests and image check for each service the PR touches, then one Discord message with the result.
+# CI for pull requests: tests and image check for each service the PR touches, a whole-stack smoke test when the PR can
+# break starting the stack, then one Discord message with the result.
 # ci-sandbox: a branch for trying the pipeline without touching main (docs/plans/active/cicd-pipeline.md); drop it from
 # the list once the pipeline is accepted.
 name: CI
@@ -28,6 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       services: ${{ steps.pick.outputs.services }}
+      smoke: ${{ steps.filter.outputs.smoke }}
     steps:
       - uses: dorny/paths-filter@v3
         id: filter
@@ -47,6 +49,15 @@ jobs:
             pipeline:
               - '.github/**'
               - 'deploy/**'
+            # What can stop the stack from starting even when every service's tests pass (the smoke job).
+            smoke:
+              - 'compose*.yaml'
+              - '.env.prod.example'
+              - 'deploy/**'
+              - '.github/**'
+              - '*/Dockerfile'
+              - '*/pom.xml'
+              - '*/src/main/resources/**'
       - name: Pick the services to test
         id: pick
         env:
@@ -149,9 +160,90 @@ jobs:
           path: results/
           retention-days: 7
 
+  # The whole stack started from this PR's images and checked through the gateway (deploy/smoke.sh, the same run
+  # build.yml does after the merge), so a PR that breaks starting the stack fails here instead of after it is merged:
+  # compose or deploy/ (main 6b565a0 moved payment-simulator's port; compose.prod.yaml still published it elsewhere),
+  # a migration on the shared data (pg_trgm), a Dockerfile, a dependency, a service's config. Only for a PR touching
+  # those files (changes.smoke); skipped otherwise, which a required status check counts as passed.
+  smoke:
+    name: smoke test
+    needs: changes
+    if: needs.changes.outputs.smoke == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # Images built here and loaded into this runner's Docker only (nothing is pushed for a PR).
+      IMAGE_REGISTRY: smoke
+      IMAGE_TAG: pr-${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      # One bake target per service (the list deploy/smoke.sh starts): target prod as in build.yml, the Actions layer
+      # cache the image checks above and build.yml write (only what this PR changed is rebuilt), the Maven mirror.
+      - name: List the images to build
+        run: |
+          python3 - > smoke-bake.json <<'EOF'
+          import json, os, subprocess, sys
+          apps = subprocess.run(["bash", "deploy/smoke.sh", "apps"], check=True, capture_output=True, text=True).stdout.split()
+          registry, tag = os.environ["IMAGE_REGISTRY"], os.environ["IMAGE_TAG"]
+          targets = {app: {"context": app, "target": "prod", "tags": [f"{registry}/{app}:{tag}"],
+                           "args": {"MAVEN_MIRROR": os.environ["MAVEN_MIRROR"]},
+                           "cache-from": [f"type=gha,scope={app}"]} for app in apps}
+          json.dump({"group": {"default": {"targets": apps}}, "target": targets}, sys.stdout, indent=1)
+          EOF
+
+      - name: Build the images
+        id: build
+        uses: docker/bake-action@v6
+        with:
+          source: .
+          files: smoke-bake.json
+          load: true
+
+      - name: Start the stack from the PR's images
+        id: start
+        env:
+          SMOKE_DB_URL: ${{ secrets.SMOKE_DB_URL }}
+        run: bash deploy/smoke.sh up "$IMAGE_TAG"
+
+      - name: Smoke test through the gateway
+        id: smoke
+        run: bash deploy/smoke.sh test
+
+      - name: Collect logs
+        if: failure()
+        run: bash deploy/smoke.sh logs
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: smoke-logs
+          path: smoke-logs/
+          retention-days: 7
+
+      - name: Summarise
+        if: always()
+        run: |
+          outcome="${{ steps.smoke.outcome }}"
+          if [ "${{ steps.build.outcome }}" = "failure" ] || [ "${{ steps.start.outcome }}" = "failure" ]; then outcome=failure; fi
+          python3 .github/scripts/job_result.py smoke "$outcome"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-smoke
+          path: results/
+          retention-days: 7
+
+      - name: Stop
+        if: always()
+        run: bash deploy/smoke.sh down
+
   notify:
     name: discord
-    needs: [changes, test]
+    needs: [changes, test, smoke]
     if: always()
     runs-on: ubuntu-latest
     steps:

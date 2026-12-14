@@ -132,9 +132,7 @@ services:
     image: ${IMAGE_REGISTRY}/payment-service:${IMAGE_TAG}
     build: !reset null
     volumes: !reset []
-    # payment-simulator shares this container's network, so its payment page is published here.
-    ports: !override
-      - "${PAYMENT_PAGE_PUBLIC_PORT:-8089}:8089"
+    ports: !reset []
     restart: unless-stopped
     stop_grace_period: 30s
     environment:
@@ -146,6 +144,10 @@ services:
   payment-simulator:
     image: ${IMAGE_REGISTRY}/payment-simulator:${IMAGE_TAG}
     build: !reset null
+    # Its own container network since main 6b565a0 (before, it shared payment-service's, which published this port):
+    # the payment page customers are sent to (PUBLIC_PAYMENT_ORIGIN).
+    ports: !override
+      - "${PAYMENT_PAGE_PUBLIC_PORT:-8089}:8089"
     environment:
       JAVA_OPTS: ${SIMULATOR_JAVA_OPTS:--Xms32m -Xmx128m -XX:+UseSerialGC}
       SIMULATOR_DB_POOL_SIZE: ${SIMULATOR_DB_POOL_SIZE:-2}

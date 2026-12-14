@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Smoke test of a running stack through its public API (the gateway): health, public reads from two services, an admin
-# sign-in and an authenticated call. Used by CI (build.yml) and, later, after every deploy.
+# sign-in and an authenticated call. Used by deploy/smoke.sh (ci.yml and build.yml) and, later, after every deploy.
 #
 # Usage: deploy/smoke-test.sh <api-origin> <env-file>
 #   api-origin  e.g. http://localhost:8081 or https://api.example.com

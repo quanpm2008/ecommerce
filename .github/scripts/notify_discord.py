@@ -169,8 +169,18 @@ def run_url():
     return f"{env('GITHUB_SERVER_URL', 'https://github.com')}/{env('GITHUB_REPOSITORY')}/actions/runs/{env('GITHUB_RUN_ID')}"
 
 
+def add_smoke_field(embed, smoke, skipped_reason):
+    if smoke:
+        add_field(embed, "Smoke test", f"{ICONS.get(smoke.get('status'), '❔')} "
+                  + {"success": "hệ thống khởi động và trả lời API đúng",
+                     "failure": "lỗi, xem log và artifact `smoke-logs`",
+                     "skipped": skipped_reason}.get(smoke.get("status"), smoke.get("status", "")))
+
+
 def pr_embed(pr, files, commits, results, needs, prefix=""):
     status = overall_status(needs, results)
+    smoke = next((r for r in results if r.get("name") == "smoke"), None)
+    results = [r for r in results if r.get("name") != "smoke"]
     word = {"success": "CI PASSED", "failure": "CI FAILED", "cancelled": "CI CANCELLED"}[status]
     draft = " (draft)" if pr.get("draft") else ""
     embed = {
@@ -188,6 +198,8 @@ def pr_embed(pr, files, commits, results, needs, prefix=""):
         add_field(embed, "Kết quả", results_value(results))
     else:
         add_field(embed, "Kết quả", "Không có phần nào cần test (chỉ sửa tài liệu hoặc file ngoài các service).")
+    # No smoke result: the PR touches nothing that can stop the stack from starting (ci.yml changes.smoke).
+    add_smoke_field(embed, smoke, "không chạy")
     migrations = new_migrations(files)
     if migrations:
         add_field(embed, "⚠️ Migration mới (không tự hoàn tác khi rollback)",
@@ -247,11 +259,7 @@ def build_embed(commit, results, needs):
         failed = [r["name"] for r in images if r.get("status") != "success"]
         add_field(embed, f"Image ({ok}/{len(images)})",
                   "Tất cả đã đẩy lên GHCR" if not failed else "Lỗi: " + ", ".join(f"`{n}`" for n in failed))
-    if smoke:
-        add_field(embed, "Smoke test", f"{ICONS.get(smoke.get('status'), '❔')} "
-                  + {"success": "hệ thống khởi động và trả lời API đúng",
-                     "failure": "lỗi, xem log và artifact `smoke-logs`",
-                     "skipped": "không chạy (build lỗi)"}.get(smoke.get("status"), smoke.get("status", "")))
+    add_smoke_field(embed, smoke, "không chạy (build lỗi)")
     if status == "success":
         add_field(embed, "Tag để deploy", f"`sha-{sha}`")
     return embed
