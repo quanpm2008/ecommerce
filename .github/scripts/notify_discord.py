@@ -197,8 +197,10 @@ def pr_embed(pr, files, commits, results, needs, prefix=""):
     return embed
 
 
-def commits_table(commits, pr_url=None, last=8, msg_width=32, author_width=16):
-    """The PR's last commits as a fixed-width table in a code block: Discord embeds render no Markdown tables."""
+def commits_table(commits, pr_url=None, last=8, width=48, author_width=12):
+    """The PR's last commits as a fixed-width table in a code block: Discord embeds render no Markdown tables.
+    A code block in an embed field wraps past about 50 characters on desktop, so a row is kept within `width`, and the
+    message goes last: on a narrower screen only its tail wraps, the ID and author columns stay aligned."""
     def cell(text):
         # A backtick in a commit message would close the code block early.
         return (text or "").replace("`", "'").replace("\n", " ").strip()
@@ -210,13 +212,13 @@ def commits_table(commits, pr_url=None, last=8, msg_width=32, author_width=16):
         author = (c.get("author") or {}).get("login") or (info.get("author") or {}).get("name") or "?"
         rows.append(((c.get("sha") or "")[:7], cell(message[0] if message else ""), cell(author)))
     head = ("ID", "Commit message", "Người commit")
-    mw = min(max(len(head[1]), *(len(r[1]) for r in rows)), msg_width)
     aw = min(max(len(head[2]), *(len(r[2]) for r in rows)), author_width)
+    mw = min(max(len(head[1]), *(len(r[1]) for r in rows)), width - 7 - 2 - aw - 2)
 
     def line(sha, message, author):
-        return f"{sha:<7}  {clip(message, mw):<{mw}}  {clip(author, aw)}".rstrip()
+        return f"{sha:<7}  {clip(author, aw):<{aw}}  {clip(message, mw)}".rstrip()
 
-    lines = [line(*head), f"{'─' * 7}  {'─' * mw}  {'─' * aw}"] + [line(*r) for r in rows]
+    lines = [line(head[0], head[1], head[2]), f"{'─' * 7}  {'─' * aw}  {'─' * mw}"] + [line(*r) for r in rows]
     out = "```\n" + "\n".join(lines) + "\n```"
     if len(commits) > last:
         out = f"… và {len(commits) - last} commit trước đó\n" + out

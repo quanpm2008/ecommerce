@@ -309,7 +309,9 @@ services:
 
   assistant-service:
     <<: *eureka-client
-    build: ./assistant-service
+    build:
+      context: ./assistant-service
+      target: dev
     volumes:
       - ./assistant-service/src:/app/src:ro
     depends_on:

@@ -55,7 +55,7 @@ giữ role, bật khi có từ 2 người.
 - Mỗi môi trường phải có `IDENTITY_TOKEN_SIGNING_KEY` cố định, nếu không mỗi lần deploy đăng xuất mọi người
   (`compose.prod.yaml` từ chối chạy khi thiếu).
 - Staging và production phải dùng database riêng.
-- RAM: mỗi môi trường khoảng 9 JVM (heap mặc định 384 MB) + Kafka; ước lượng 6–8 GB/môi trường, cần đo thực tế.
+- RAM: mỗi môi trường khoảng 11 JVM (heap mặc định 384 MB) + Kafka + OpenSearch (512 MB heap); ước lượng 6–8 GB/môi trường, cần đo thực tế.
 - Rollback: deploy lại tag trước (`IMAGE_TAG` cũ) bằng cùng `deploy.yml`.
 - **Product-service không khởi động trên database trống** (2026-12-09, thấy khi chạy smoke test): migration V1–V7 không
   tạo bảng gốc `categories`, `products`, `reviews` (trước đây do `ddl-auto=update` tạo), V7 lỗi `relation "products"
@@ -95,6 +95,13 @@ giữ role, bật khi có từ 2 người.
 - [ ] Lỗi test thật còn lại, chuyển người phụ trách: payment `PaymentCollectionPostgresTests` không xoá
       `payment_paid_checkout` khi dọn dữ liệu (lỗi khoá ngoại nếu chạy sau `OrderRefundPostgresTests`);
       payment-simulator `SimulatorServerTests.paymentConfirmDispatches...` (gửi lại request cũ nhận 409 thay vì 200).
+- [x] Sau khi merge `main` (2026-12-14): thêm `assistant-service` vào `ci.yml`, ma trận và smoke test của `build.yml`,
+      `compose.prod.yaml`; Dockerfile của nó theo 3 target như các service khác (bỏ `Dockerfile.prod` không ai dùng);
+      `compose.yaml` build target `dev`. `opensearch` (mới từ `main`) vào `compose.prod.yaml` (không tên cố định, không
+      mở cổng) và danh sách smoke test. Token mới vào `.env.prod.example`; `ci-env.sh` sinh ngẫu nhiên cả token có
+      `TOKEN` giữa tên (`IDENTITY_INTERNAL_TOKEN_*`, trước đây rơi về token dev mặc định).
+- [x] Build image tự thử lại 1 lần (`ci.yml`, `build.yml`): PR #14 lần 3, discovery lỗi ở `dependency:go-offline`
+      (lỗi tải Maven, cùng Dockerfile đã build được ở 2 lần trước; chạy lại trên máy với `.m2` trống thì thành công).
 - [ ] Chạy thử trên GitHub: Draft PR `ci/deploy-prep` → `ci-sandbox`, rồi merge vào `ci-sandbox`.
 - [ ] Bỏ `ci-sandbox` khỏi trigger, merge vào `main`.
 - [ ] Product-service: baseline migration cho bảng gốc (Risks).
@@ -126,7 +133,10 @@ giữ role, bật khi có từ 2 người.
   order 106 (1 skip), product 40 (1 skip) đạt; payment 44/50, 6 lỗi do test dọn dữ liệu thiếu bảng (chạy riêng class
   đó thì đạt).
 - Workflow: kiểm tra cấu trúc bằng script (YAML, `needs`/`steps` tham chiếu đúng, file được gọi tồn tại);
-  chưa chạy actionlint, chưa chạy trên GitHub.
+  chưa chạy actionlint. `ci.yml` đã chạy trên GitHub (PR #14, 3 lần); `build.yml` chưa.
+- Sau khi thêm assistant (2026-12-14): `compose.yaml` + `compose.prod.yaml` với env từ `ci-env.sh` render được; 11
+  service Java chạy từ image GHCR, không còn `build`/bind mount; `opensearch` không tên cố định, không cổng; 26 token
+  ngẫu nhiên, không còn token dev mặc định; token assistant↔identity khớp. `compose.yaml` build assistant target `dev`.
 - `docker build` target `prod` cho cả 9 service và payment-simulator (2026-12-09): đều đạt, image ~0,5–0,7 GB (image
   dev 1,09 GB); chạy bằng user `app`. discovery-service chạy thử: `/actuator/health` = UP.
 - Nối thẳng Supabase (2026-12-09): 12/13 container healthy, identity-service lỗi `EMAXCONNSESSION` (pool 15 đã đầy);

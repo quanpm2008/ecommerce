@@ -31,12 +31,13 @@ echo "IDENTITY_BOOTSTRAP_ADMIN_EMAIL=smoke-admin@example.test"
 echo "IDENTITY_BOOTSTRAP_ADMIN_PASSWORD=Smoke1$(rand | cut -c1-12)"
 key=$(openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 2>/dev/null)
 printf 'IDENTITY_TOKEN_SIGNING_KEY="%s"\n' "$key"
-# A runner has 2-4 CPUs for 9 JVMs: smaller heaps, C1 only (faster start), and a longer grace before "unhealthy".
+# A runner has 2-4 CPUs for 11 JVMs and OpenSearch: smaller heaps, C1 only (faster start), and a longer grace before "unhealthy".
 echo "JAVA_OPTS=-Xms32m -Xmx256m -XX:+UseSerialGC -XX:TieredStopAtLevel=1"
 echo "HEALTH_START_PERIOD=300s"
 
 # Every service-to-service token listed in .env.prod.example gets a random value (compose hands each to both ends).
-grep -oE '^[A-Z0-9_]*TOKEN=' .env.prod.example | while read -r name; do
+# TOKEN may sit anywhere in the name (IDENTITY_INTERNAL_TOKEN_CART); the signing key above is not a token.
+grep -oE '^[A-Z0-9_]*TOKEN[A-Z0-9_]*=' .env.prod.example | grep -v '^IDENTITY_TOKEN_SIGNING_KEY=' | while read -r name; do
   echo "${name}$(rand)"
 done
 echo "ORDER_CHECKOUT_QUOTE_KEY=$(rand)"

@@ -20,7 +20,7 @@ x-health: &health
   start_period: ${HEALTH_START_PERIOD:-120s}
 
 x-jvm: &jvm
-  # No container memory limit is set, so size the heap explicitly (9 JVMs share the VM).
+  # No container memory limit is set, so size the heap explicitly (11 JVMs and OpenSearch share the VM).
   JAVA_OPTS: ${JAVA_OPTS:--Xms64m -Xmx384m -XX:+UseSerialGC}
   # Connections per service. Every service shares one PostgreSQL, whose connection limit is small on a hosted plan
   # (NFR-PERF-09: 5-15 per service), and Hikari's own default keeps 10 open per service even when idle.
@@ -166,10 +166,29 @@ services:
       test: ["CMD", "curl", "-fsS", "http://localhost:8087/actuator/health"]
       <<: *health
 
+  assistant-service:
+    image: ${IMAGE_REGISTRY}/assistant-service:${IMAGE_TAG}
+    build: !reset null
+    volumes: !reset []
+    ports: !reset []
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      <<: *jvm
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8088/actuator/health"]
+      <<: *health
+
   object-storage:
     # Browsers upload to and read from presigned URLs, so storage is public (PUBLIC_MEDIA_ORIGIN points here).
     ports: !override
       - "${MEDIA_PUBLIC_PORT:-8333}:8333"
+    restart: unless-stopped
+
+  # Search index for product-service: internal only, and no fixed name so two environments can share a VM.
+  opensearch:
+    container_name: !reset null
+    ports: !reset []
     restart: unless-stopped
 
   kafka:

@@ -26,6 +26,7 @@ jobs:
         id: filter
         with:
           filters: |
+            assistant-service: 'assistant-service/**'
             cart-service: 'cart-service/**'
             discovery-service: 'discovery-service/**'
             finance-service: 'finance-service/**'
@@ -46,7 +47,7 @@ jobs:
         run: |
           python3 - <<'EOF'
           import json, os
-          all_services = ["cart-service", "discovery-service", "finance-service", "gateway-service", "identity-service",
+          all_services = ["assistant-service", "cart-service", "discovery-service", "finance-service", "gateway-service", "identity-service",
                           "notification-service", "order-service", "payment-service", "payment-simulator", "product-service"]
           changed = json.loads(os.environ.get("CHANGED") or "[]")
           # A change to the pipeline itself is checked against every service.
@@ -91,9 +92,23 @@ jobs:
       - uses: docker/setup-buildx-action@v3
         if: steps.test.outcome == 'success'
 
+      # The image downloads every Maven dependency again (the test step's ~/.m2 is not in the build context), so a
+      # Maven Central hiccup can fail it (PR #14: discovery-service, dependency:go-offline). One retry; a second failure
+      # is real.
       - name: Check the production image builds
         id: image
         if: steps.test.outcome == 'success'
+        continue-on-error: true
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.service }}
+          push: false
+          provenance: false
+          cache-from: type=gha,scope=${{ matrix.service }}
+
+      - name: Check the production image builds (retry)
+        id: image_retry
+        if: steps.image.outcome == 'failure'
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.service }}
@@ -106,7 +121,7 @@ jobs:
         run: >-
           python3 .github/scripts/job_result.py "${{ matrix.service }}"
           "${{ steps.deps.outcome == 'failure' && 'failure' || steps.test.outcome }}"
-          "${{ matrix.service }}" "${{ steps.image.outcome }}"
+          "${{ matrix.service }}" "${{ steps.image.outcome == 'failure' && steps.image_retry.outcome || steps.image.outcome }}"
 
       - uses: actions/upload-artifact@v4
         if: always()

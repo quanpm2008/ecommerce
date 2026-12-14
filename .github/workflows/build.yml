@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        service: [cart-service, discovery-service, finance-service, gateway-service, identity-service,
+        service: [assistant-service, cart-service, discovery-service, finance-service, gateway-service, identity-service,
                   notification-service, order-service, payment-service, payment-simulator, product-service]
     steps:
       - uses: actions/checkout@v4
@@ -49,8 +49,26 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
+      # One retry for a network hiccup while Maven downloads dependencies (see ci.yml); a second failure is real.
       - name: Build and push
         id: push
+        continue-on-error: true
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.service }}
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,scope=${{ matrix.service }},mode=max
+
+      - name: Build and push (retry)
+        id: push_retry
+        if: steps.push.outcome == 'failure'
         uses: docker/build-push-action@v6
         with:
           context: ${{ matrix.service }}
@@ -66,7 +84,9 @@ jobs:
 
       - name: Summarise
         if: always()
-        run: python3 .github/scripts/job_result.py "${{ matrix.service }}" "${{ steps.push.outcome }}"
+        run: >-
+          python3 .github/scripts/job_result.py "${{ matrix.service }}"
+          "${{ steps.push.outcome == 'failure' && steps.push_retry.outcome || steps.push.outcome }}"
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -83,7 +103,8 @@ jobs:
     env:
       SERVICES: >-
         discovery-service cart-service gateway-service finance-service identity-service notification-service
-        order-service payment-service payment-simulator product-service object-storage kafka sqs database
+        order-service payment-service payment-simulator product-service assistant-service
+        object-storage opensearch kafka sqs database
     steps:
       - uses: actions/checkout@v4
 
