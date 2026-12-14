@@ -108,6 +108,13 @@ giữ role, bật khi có từ 2 người.
       `MAVEN_ARGS` với `aether.connector.http.retryHandler.count=6`, `interval=10000` (thử lại 429/503); `ci.yml` đặt
       cùng biến cho bước test và ghi cache layer image (`cache-to`), để lần chạy lại của PR không tải lại từ Maven
       Central khi `pom.xml` không đổi.
+- [x] Merge PR #14 vào `ci-sandbox` (run 49255173137): finance-service lỗi `dependency:go-offline` cả 2 lần, mỗi lần
+      ~3,5 phút (hết số lần thử lại 429). Khác CI của PR (finance qua): `build.yml` không có bước test nên 11 image
+      cùng tải từ Maven Central một lúc, và cache của PR không dùng được trên nhánh khác. Sửa: CI tải từ bản sao Maven
+      Central của Google (`MAVEN_MIRROR` trong `ci.yml`/`build.yml`, truyền vào Dockerfile qua `build-arg`; bước test
+      của `ci.yml` ghi `~/.m2/settings.xml`). Không truyền (compose, `up.sh`) thì vẫn tải từ Maven Central. Kiểm tra:
+      finance `go-offline` với `.m2` trống qua mirror, Maven 3.9.16 và 3.10: BUILD SUCCESS, không request nào tới
+      `repo.maven.apache.org`.
 - [ ] Chạy thử trên GitHub: Draft PR `ci/deploy-prep` → `ci-sandbox`, rồi merge vào `ci-sandbox`.
 - [ ] Bỏ `ci-sandbox` khỏi trigger, merge vào `main`.
 - [ ] Product-service: baseline migration cho bảng gốc (Risks).
