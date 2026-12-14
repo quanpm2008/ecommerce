@@ -201,6 +201,23 @@ class ProviderHttpContractTests {
         }
     }
 
+    @Test
+    void enforcesHttpsUnlessLoopbackOrExplicitInternalHttpOptIn() {
+        var internalHttp = URI.create("http://payment-simulator:8089");
+        assertThatThrownBy(() -> new ProviderHttpGateway(internalHttp, ProviderMockFixture.CREDENTIAL_HEADER,
+                ProviderMockFixture.CREDENTIAL, Duration.ofSeconds(2)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("HTTPS");
+
+        assertThatThrownBy(() -> new ProviderHttpGateway(URI.create("ftp://payment-simulator:8089"),
+                ProviderMockFixture.CREDENTIAL_HEADER, ProviderMockFixture.CREDENTIAL, Duration.ofSeconds(2), true))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        var optedIn = new ProviderHttpGateway(internalHttp, ProviderMockFixture.CREDENTIAL_HEADER,
+                ProviderMockFixture.CREDENTIAL, Duration.ofSeconds(2), true);
+        assertThat(optedIn).isNotNull();
+    }
+
     private static PaymentGateway gateway(ProviderMockFixture fixture) {
         return new ProviderHttpGateway(fixture.origin(), ProviderMockFixture.CREDENTIAL_HEADER,
                 ProviderMockFixture.CREDENTIAL, Duration.ofSeconds(2));

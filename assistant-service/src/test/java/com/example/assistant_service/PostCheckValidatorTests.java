@@ -1,0 +1,95 @@
+package com.example.assistant_service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.example.assistant_service.client.ProductCatalogClient.ProductCard;
+import com.example.assistant_service.config.AssistantMetrics;
+import com.example.assistant_service.knowledge.KnowledgeLoader.PolicyChunk;
+import com.example.assistant_service.llm.AssistantLlmClient.LlmResult;
+import com.example.assistant_service.service.PostCheckValidator;
+import com.example.assistant_service.service.PostCheckValidator.ValidationOutcome;
+import com.example.assistant_service.service.Tier2RuleParser.ParsedQuery;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.Test;
+
+class PostCheckValidatorTests {
+
+	private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+	private final AssistantMetrics metrics = new AssistantMetrics(registry);
+	private final PostCheckValidator validator = new PostCheckValidator(metrics);
+
+	@Test
+	void dropsHallucinatedOutOfStockAndOverBudgetProducts() {
+		UUID validId = UUID.randomUUID();
+		UUID outOfStockId = UUID.randomUUID();
+		UUID overPriceId = UUID.randomUUID();
+		UUID hallucinatedId = UUID.randomUUID();
+
+		Map<UUID, ProductCard> seenProducts = Map.of(
+				validId, new ProductCard(validId, "Laptop Dell 14", 14_000_000L, null, 4.8, 10L, "IN_STOCK", UUID.randomUUID(), "Shop A"),
+				outOfStockId, new ProductCard(outOfStockId, "Laptop Hết Hàng", 12_000_000L, null, 4.5, 5L, "OUT_OF_STOCK", UUID.randomUUID(), "Shop A"),
+				overPriceId, new ProductCard(overPriceId, "Laptop 30tr", 30_000_000L, null, 4.9, 8L, "IN_STOCK", UUID.randomUUID(), "Shop B"));
+
+		LlmResult llm = new LlmResult(
+				true, false, false, false, null,
+				"Gợi ý **Laptop Dell 14** phù hợp dưới 15 triệu (pin 10 giờ, RAM 16GB).",
+				List.of(validId, outOfStockId, overPriceId, hallucinatedId),
+				List.of("hallucinated#muc-99"),
+				seenProducts, Map.of(), 100, 40, false);
+
+		ParsedQuery hints = new ParsedQuery("laptop", null, null, null, 15_000_000L, "createdAt,desc", true, true);
+		ValidationOutcome outcome = validator.validate(llm, hints);
+
+		assertThat(outcome.passed()).isTrue();
+		assertThat(outcome.products()).extracting(ProductCard::productId).containsExactly(validId);
+		assertThat(outcome.citations()).isEmpty();
+		assertThat(registry.get("assistant_dropped_ids_total").tag("type", "product").counter().count()).isEqualTo(3.0);
+		assertThat(registry.get("assistant_dropped_ids_total").tag("type", "policy").counter().count()).isEqualTo(1.0);
+	}
+
+	@Test
+	void rejectsUngroundedPolicyClaimsAndAllowsNegatedRefusal() {
+		PolicyChunk noReturnChunk = new PolicyChunk(
+				"04-thanh-toan-giao-nhan-huy-don#muc-5",
+				"04-thanh-toan-giao-nhan-huy-don",
+				"Chính sách Thanh toán & Hủy đơn",
+				"Chính sách Đổi trả sau khi giao hàng",
+				"PUBLIC",
+				"canonical",
+				"/chinh-sach/04-thanh-toan-giao-nhan-huy-don#muc-5",
+				"Ở phiên bản hiện tại (MVP), nền tảng chưa hỗ trợ hủy đơn, đổi hàng hoặc trả hàng/hoàn tiền sau khi đơn hàng đã chuyển sang trạng thái DELIVERED hoặc CONFIRMED.");
+
+		// 1. Policy claim without calling get_policy -> needsRetry
+		LlmResult ungrounded = new LlmResult(true, false, false, false, null,
+				"Bạn có thể đổi trả trong 30 ngày.", List.of(), List.of(), Map.of(), Map.of(), 50, 20, false);
+		ValidationOutcome res1 = validator.validate(ungrounded, null);
+		assertThat(res1.passed()).isFalse();
+		assertThat(res1.needsRetry()).isTrue();
+
+		// 2. Affirmative fabricated timeframe even with policy loaded -> needsRetry
+		LlmResult wrongClaim = new LlmResult(true, false, false, false, null,
+				"Bạn được đổi trả miễn phí trong 30 ngày sau khi nhận hàng.",
+				List.of(), List.of(noReturnChunk.policyId()), Map.of(), Map.of(noReturnChunk.policyId(), noReturnChunk), 50, 20, true);
+		ValidationOutcome res2 = validator.validate(wrongClaim, null);
+		assertThat(res2.passed()).isFalse();
+		assertThat(res2.needsRetry()).isTrue();
+
+		// 3. Explicit negated refusal referencing user's 30 days -> passes
+		LlmResult correctRefusal = new LlmResult(true, false, false, false, null,
+				"Hiện tại nền tảng **chưa hỗ trợ đổi trả miễn phí trong 30 ngày** sau khi đơn đã giao (`DELIVERED` hoặc `CONFIRMED`).",
+				List.of(), List.of(noReturnChunk.policyId()), Map.of(), Map.of(noReturnChunk.policyId(), noReturnChunk), 50, 20, true);
+		ValidationOutcome res3 = validator.validate(correctRefusal, null);
+		assertThat(res3.passed()).isTrue();
+	}
+
+	@Test
+	void rejectsTruncatedAndSafetyRefusalOutputs() {
+		LlmResult truncated = LlmResult.failure("POSTCHECK_REJECTED", false, true, false, Map.of(), Map.of(), 50, 700);
+		ValidationOutcome outcome = validator.validate(truncated, null);
+		assertThat(outcome.passed()).isFalse();
+		assertThat(outcome.failureReason()).isEqualTo("POSTCHECK_REJECTED");
+	}
+}

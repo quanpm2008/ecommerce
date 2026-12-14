@@ -55,8 +55,16 @@ public interface SellerRepository extends JpaRepository<Seller, UUID> {
 				RoleCode.SELLER, Pageable.unpaged()).stream().findFirst();
 	}
 
-	@Query("""
-			select s from Seller s join s.user u
+	@Query(value = """
+			select s from Seller s join fetch s.user u
+			where (:sellerId is null or s.sellerId = :sellerId)
+			  and u.status = :userStatus and s.approvalStatus = :approvalStatus and s.status = :sellerStatus
+			  and exists (select 1 from UserRole ur where ur.id.userId = s.sellerId and ur.role.code = :role
+			              and ur.revokedAt is null)
+			  and cast(function('search_key', u.fullName) as String)
+			      like cast(function('search_key', :namePattern) as String) escape '\\'""",
+			countQuery = """
+			select count(s) from Seller s join s.user u
 			where (:sellerId is null or s.sellerId = :sellerId)
 			  and u.status = :userStatus and s.approvalStatus = :approvalStatus and s.status = :sellerStatus
 			  and exists (select 1 from UserRole ur where ur.id.userId = s.sellerId and ur.role.code = :role

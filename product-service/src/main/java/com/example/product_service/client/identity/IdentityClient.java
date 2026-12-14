@@ -1,6 +1,7 @@
 package com.example.product_service.client.identity;
 
 import com.example.product_service.client.config.FeignConfig;
+import com.example.product_service.client.identity.dto.SellerPublicSummaryDto;
 import com.example.product_service.client.identity.dto.SellerStatusDto;
 import com.example.product_service.common.response.ApiResponse;
 import com.example.product_service.product.dto.SellerPublicDto;
@@ -18,6 +19,9 @@ public interface IdentityClient {
 
     @GetMapping("/internal/v1/identity/sellers/status")
     ApiResponse<List<SellerStatusDto>> getSellerStatuses(@RequestParam("ids") List<UUID> sellerIds);
+
+    @GetMapping("/internal/v1/identity/sellers/public")
+    ApiResponse<List<SellerPublicSummaryDto>> getSellerPublicSummaries(@RequestParam("ids") List<UUID> sellerIds);
 
     @GetMapping("/api/v1/identity/sellers/{sellerId}")
     ApiResponse<SellerPublicDto> getSellerPublic(@PathVariable("sellerId") UUID sellerId);
