@@ -102,6 +102,12 @@ giữ role, bật khi có từ 2 người.
       `TOKEN` giữa tên (`IDENTITY_INTERNAL_TOKEN_*`, trước đây rơi về token dev mặc định).
 - [x] Build image tự thử lại 1 lần (`ci.yml`, `build.yml`): PR #14 lần 3, discovery lỗi ở `dependency:go-offline`
       (lỗi tải Maven, cùng Dockerfile đã build được ở 2 lần trước; chạy lại trên máy với `.m2` trống thì thành công).
+- [x] Nguyên nhân thật (log PR #14 lần 4, discovery lỗi cả lần thử lại): Maven Central trả 429 Too Many Requests cho
+      POM cha đầu tiên; Maven 3.9 chỉ thử lại 3 lần cách 5 s rồi bỏ. Cờ `-Dmaven.wagon.http.retryHandler.count=3` trong
+      Dockerfile không có tác dụng (Maven 3.9 mặc định không dùng transport wagon). Sửa: 11 Dockerfile đặt
+      `MAVEN_ARGS` với `aether.connector.http.retryHandler.count=6`, `interval=10000` (thử lại 429/503); `ci.yml` đặt
+      cùng biến cho bước test và ghi cache layer image (`cache-to`), để lần chạy lại của PR không tải lại từ Maven
+      Central khi `pom.xml` không đổi.
 - [ ] Chạy thử trên GitHub: Draft PR `ci/deploy-prep` → `ci-sandbox`, rồi merge vào `ci-sandbox`.
 - [ ] Bỏ `ci-sandbox` khỏi trigger, merge vào `main`.
 - [ ] Product-service: baseline migration cho bảng gốc (Risks).

@@ -11,6 +11,10 @@ permissions:
   contents: read
   pull-requests: read
 
+env:
+  # Maven Central rate-limits shared runner IPs (429): retry longer than Maven's default, as the Dockerfiles do.
+  MAVEN_ARGS: -Daether.connector.http.retryHandler.count=6 -Daether.connector.http.retryHandler.interval=10000
+
 concurrency:
   group: ci-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -92,9 +96,10 @@ jobs:
       - uses: docker/setup-buildx-action@v3
         if: steps.test.outcome == 'success'
 
-      # The image downloads every Maven dependency again (the test step's ~/.m2 is not in the build context), so a
-      # Maven Central hiccup can fail it (PR #14: discovery-service, dependency:go-offline). One retry; a second failure
-      # is real.
+      # The image downloads every Maven dependency again (the test step's ~/.m2 is not in the build context), so Maven
+      # Central can refuse it (PR #14: discovery-service, 429 Too Many Requests on its first POM). The Dockerfile retries
+      # 429s; this step also keeps the dependency layer in the Actions cache (written here too, so a re-run or the
+      # next push of the PR downloads nothing when pom.xml is unchanged), and tries once more.
       - name: Check the production image builds
         id: image
         if: steps.test.outcome == 'success'
@@ -105,6 +110,7 @@ jobs:
           push: false
           provenance: false
           cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,scope=${{ matrix.service }},mode=max
 
       - name: Check the production image builds (retry)
         id: image_retry
@@ -115,6 +121,7 @@ jobs:
           push: false
           provenance: false
           cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,scope=${{ matrix.service }},mode=max
 
       - name: Summarise
         if: always()

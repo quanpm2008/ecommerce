@@ -4,15 +4,18 @@
 
 FROM maven:3.9-eclipse-temurin-21 AS dev
 WORKDIR /app
+# Maven Central answers 429 Too Many Requests when many builds share an IP (CI runners). Retry 429/503 longer than
+# Maven 3.9's default (3 tries, 5 s apart): 6 tries, 10 s apart and growing (about 3.5 min at worst).
+ENV MAVEN_ARGS="-Daether.connector.http.retryHandler.count=6 -Daether.connector.http.retryHandler.interval=10000"
 COPY pom.xml .
-RUN mvn -B -Dmaven.wagon.http.retryHandler.count=3 dependency:go-offline
+RUN mvn -B dependency:go-offline
 COPY src ./src
 EXPOSE 8084
 CMD ["mvn", "-B", "spring-boot:run"]
 
 # Tests run in CI before the image is built (they need Docker for Testcontainers).
 FROM dev AS build
-RUN mvn -B -Dmaven.wagon.http.retryHandler.count=3 -DskipTests package \
+RUN mvn -B -DskipTests package \
     && cp target/*.jar /app/app.jar
 
 FROM eclipse-temurin:21-jre AS prod
