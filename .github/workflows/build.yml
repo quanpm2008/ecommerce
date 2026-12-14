@@ -6,12 +6,11 @@
 # Secrets: DISCORD_WEBHOOK_URL; SMOKE_DB_URL (optional: the shared database, read once to copy it, see
 # deploy/copy-shared-db.sh; without it the smoke test runs on an empty database).
 # Every service is built each time so that one tag names a complete set; unchanged services come from the layer cache.
-# ci-sandbox: see ci.yml.
 name: Build images
 
 on:
   push:
-    branches: [main, ci-sandbox]
+    branches: [main]
 
 permissions:
   contents: read

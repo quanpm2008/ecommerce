@@ -4,7 +4,8 @@ Date: 2026-12-09
 
 ## Status
 
-Active. Giai đoạn 0 xong; giai đoạn 1–2 đã viết, chờ chạy thử trên GitHub (nhánh `ci/deploy-prep` → `ci-sandbox`, cả 2 repo).
+Active. Giai đoạn 0 xong; giai đoạn 1–2 của backend chạy thử xong trên `ci-sandbox` (2026-12-14), chờ merge vào `main`.
+Repo frontend: chưa chạy thử.
 Giai đoạn 3 chờ quyết định HTTPS và baseline migration của product-service (mục Decisions, Risks).
 
 ## Outcome
@@ -129,8 +130,11 @@ giữ role, bật khi có từ 2 người.
       `.env.prod.example`, `deploy/`, `.github/`, Dockerfile, `pom.xml` hoặc `src/main/resources` của service; bị skip
       (tính là đạt nếu sau này bật required check) với PR khác. Lý do: lỗi 8089 và `pg_trgm` chỉ lộ sau merge, `main`
       giữ commit hỏng đến khi có PR sửa. Không chạy smoke trên máy dev (quyết định của người phụ trách CI/CD).
-- [ ] Chạy thử trên GitHub: Draft PR `ci/deploy-prep` → `ci-sandbox`, rồi merge vào `ci-sandbox`.
-- [ ] Bỏ `ci-sandbox` khỏi trigger, merge vào `main`.
+- [x] Chạy thử trên GitHub (backend): PR #19 `ci/deploy-prep` → `ci-sandbox` (run 49269963040): smoke test của PR
+      qua (~4 phút), mọi test qua trừ payment (lỗi test đã biết ở trên). Merge vào `ci-sandbox` (run 49270801037):
+      11 image đẩy lên GHCR (~30 s mỗi image nhờ cache), smoke test qua (~4 phút), Discord báo BUILD OK.
+- [x] Bỏ `ci-sandbox` khỏi trigger của `ci.yml`, `build.yml`.
+- [ ] Merge `ci/deploy-prep` vào `main` (backend); chạy thử repo frontend.
 - [ ] Product-service: baseline migration cho bảng gốc (Risks).
 - [ ] Chốt cách bật HTTPS (Decisions).
 - [ ] Giai đoạn 3–4.

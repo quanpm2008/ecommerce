@@ -1,12 +1,10 @@
 # CI for pull requests: tests and image check for each service the PR touches, a whole-stack smoke test when the PR can
 # break starting the stack, then one Discord message with the result.
-# ci-sandbox: a branch for trying the pipeline without touching main (docs/plans/active/cicd-pipeline.md); drop it from
-# the list once the pipeline is accepted.
 name: CI
 
 on:
   pull_request:
-    branches: [main, ci-sandbox]
+    branches: [main]
 
 permissions:
   contents: read
