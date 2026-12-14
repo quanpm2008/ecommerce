@@ -17,6 +17,10 @@ permissions:
   contents: read
   packages: write
 
+env:
+  # Google's copy of Maven Central, for the images' Maven downloads (Maven Central rate-limits runner IPs: see ci.yml).
+  MAVEN_MIRROR: https://maven-central.storage-download.googleapis.com/maven2/
+
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: false
@@ -59,6 +63,7 @@ jobs:
           platforms: linux/amd64
           push: true
           provenance: false
+          build-args: MAVEN_MIRROR=${{ env.MAVEN_MIRROR }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
@@ -75,6 +80,7 @@ jobs:
           platforms: linux/amd64
           push: true
           provenance: false
+          build-args: MAVEN_MIRROR=${{ env.MAVEN_MIRROR }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
