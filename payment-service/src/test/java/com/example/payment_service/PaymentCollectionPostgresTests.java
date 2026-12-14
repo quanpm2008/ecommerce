@@ -143,6 +143,9 @@ class PaymentCollectionPostgresTests {
         jdbc.sql("DELETE FROM refunds").update();
         jdbc.sql("DELETE FROM payment_collection_observation").update();
         jdbc.sql("DELETE FROM payment_collection_work").update();
+        // V9 tables: other classes (OrderRefundPostgresTests) leave rows here that point at payments and checkout guards.
+        jdbc.sql("DELETE FROM payment_order_refund_inbox").update();
+        jdbc.sql("DELETE FROM payment_paid_checkout").update();
         payments.deleteAll();
         jdbc.sql("DELETE FROM payment_checkout_guard").update();
         CLOCK.set(START);
