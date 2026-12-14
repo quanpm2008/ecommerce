@@ -511,7 +511,7 @@ public final class PostgresStateStore implements SimulatorStore {
             ps.setObject(2, p.checkoutSessionId);
             ps.setLong(3, p.amountVnd);
             ps.setString(4, p.currency);
-            ps.setTimestamp(5, Timestamp.from(p.expiresAt));
+            ps.setTimestamp(5, Timestamp.from(p.expiresAt.truncatedTo(ChronoUnit.MICROS)));
             ps.setString(6, p.providerTransactionId);
             ps.setString(7, p.token);
             ps.setString(8, p.status.name());

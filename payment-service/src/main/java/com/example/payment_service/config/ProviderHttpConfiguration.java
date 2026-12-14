@@ -29,8 +29,9 @@ public class ProviderHttpConfiguration {
             @Value("${payment.provider.base-url}") URI baseUrl,
             @Value("${payment.provider.credential-header:}") String credentialHeader,
             @Value("${payment.provider.credential:}") String credential,
-            @Value("${payment.provider.timeout:2s}") Duration timeout) {
-        return new ProviderHttpGateway(baseUrl, credentialHeader, credential, timeout);
+            @Value("${payment.provider.timeout:2s}") Duration timeout,
+            @Value("${payment.provider.allow-insecure-http:false}") boolean allowInsecureHttp) {
+        return new ProviderHttpGateway(baseUrl, credentialHeader, credential, timeout, allowInsecureHttp);
     }
 
     @Bean

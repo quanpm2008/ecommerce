@@ -1,9 +1,5 @@
 package com.example.product_service.product.controller;
 
-import com.example.product_service.ai.dto.AiSearchRequest;
-import com.example.product_service.ai.dto.AiSearchResponse;
-import com.example.product_service.ai.service.ProductAiSearchService;
-import com.example.product_service.ai.service.ProductRecommendationService;
 import com.example.product_service.common.response.ApiPageResponse;
 import com.example.product_service.common.response.ApiResponse;
 import com.example.product_service.product.dto.response.ProductCardResponse;
@@ -29,8 +25,6 @@ import java.util.UUID;
 public class ProductPublicController {
 
     private final ProductService productService;
-    private final ProductAiSearchService productAiSearchService;
-    private final ProductRecommendationService productRecommendationService;
 
     @Operation(summary = "Tìm kiếm và lọc sản phẩm công khai (hỗ trợ search, filter danh mục/giá/seller, pagination)")
     @GetMapping
@@ -53,24 +47,18 @@ public class ProductPublicController {
         return ResponseEntity.ok(productService.searchPublicProducts(q, categoryId, sellerId, minPriceVnd, maxPriceVnd, pageable));
     }
 
-    @Operation(summary = "Tìm kiếm thông minh bằng AI (Query-to-Filter + Hybrid RRF, tự động fallback khi AI lỗi)")
-    @PostMapping("/ai-search")
-    public ResponseEntity<ApiResponse<AiSearchResponse>> aiSearch(@Valid @RequestBody AiSearchRequest request) {
-        return ResponseEntity.ok(ApiResponse.of(productAiSearchService.aiSearch(request)));
-    }
-
     @Operation(summary = "Xem chi tiết sản phẩm công khai (kèm thông tin Seller, tồn kho khả dụng)")
     @GetMapping("/{productId}")
     public ResponseEntity<ApiResponse<ProductDetailResponse>> getProductDetail(@PathVariable UUID productId) {
         return ResponseEntity.ok(ApiResponse.of(productService.getProductDetail(productId)));
     }
 
-    @Operation(summary = "Gợi ý các sản phẩm liên quan (ưu tiên tương đồng ngữ nghĩa AI và còn hàng, fallback cùng danh mục)")
+    @Operation(summary = "Gợi ý các sản phẩm liên quan (cùng danh mục, ưu tiên còn hàng)")
     @GetMapping("/{productId}/related")
     public ResponseEntity<ApiResponse<List<ProductCardResponse>>> getRelatedProducts(
             @PathVariable UUID productId,
             @RequestParam(defaultValue = "8") Integer limit) {
-        return ResponseEntity.ok(ApiResponse.of(productRecommendationService.getRelatedProducts(productId, limit)));
+        return ResponseEntity.ok(ApiResponse.of(productService.getRelatedProducts(productId, limit)));
     }
 
     @Operation(summary = "Gợi ý sản phẩm thay thế đang còn hàng khi sản phẩm đang xem hết hàng")
@@ -78,6 +66,6 @@ public class ProductPublicController {
     public ResponseEntity<ApiResponse<List<ProductCardResponse>>> getAlternativeProducts(
             @PathVariable UUID productId,
             @RequestParam(defaultValue = "6") Integer limit) {
-        return ResponseEntity.ok(ApiResponse.of(productRecommendationService.getAlternativeProducts(productId, limit)));
+        return ResponseEntity.ok(ApiResponse.of(productService.getAlternativeProducts(productId, limit)));
     }
 }

@@ -1,0 +1,17 @@
+{
+  "doi tra": ["tra hang", "hoan hang", "doi hang", "delivered", "confirmed"],
+  "hoan tien": ["refund", "tra lai tien", "thu lai hoan tien", "full_checkout"],
+  "huy don": ["cancel", "bo don", "tu choi giao"],
+  "thanh toan": ["tra tien", "checkout", "pay", "15 phut", "gia lap"],
+  "ship": ["giao hang", "van chuyen", "delivered", "packing"],
+  "het hang": ["out_of_stock", "khong con hang", "thay the"],
+  "ban chay": ["mua nhieu", "pho bien", "500"],
+  "hoa hong": ["phi san", "chiet khau", "5%", "500 bps"],
+  "rut tien": ["vi seller", "so du kha dung", "so du cho", "quyet toan"],
+  "dia chi": ["tinh thanh", "phuong xa", "quan huyen", "3 dia chi"],
+  "mat khau": ["quen mat khau", "reset", "doi mat khau", "khoa tai khoan"],
+  "tai khoan": ["ban", "cam", "banned", "disabled", "dang nhap", "google"],
+  "gio hang": ["cart", "mua ngay", "buy_now", "99", "50"],
+  "danh gia": ["review", "binh luan", "sao", "video"],
+  "thong bao": ["in-app", "email", "50 thong bao", "30 ngay"]
+}

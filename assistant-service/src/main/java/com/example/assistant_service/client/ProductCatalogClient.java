@@ -1,0 +1,232 @@
+package com.example.assistant_service.client;
+
+import com.example.assistant_service.common.error.ApiException;
+import com.example.assistant_service.common.error.ErrorCode;
+import com.example.assistant_service.config.AssistantProperties;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.util.UriBuilder;
+
+/**
+ * Read-only HTTP client to product-service public catalog APIs (G-06 + P-37 enforced at source).
+ * Always forwards the authenticated caller's Bearer token (ADR 0005).
+ */
+@Component
+public class ProductCatalogClient {
+
+	private static final Duration CATEGORY_CACHE_TTL = Duration.ofSeconds(60);
+
+	private final RestClient client;
+	private final Clock clock;
+	private final AtomicReference<CachedCategories> categoryCache = new AtomicReference<>();
+
+	public ProductCatalogClient(
+			RestClient.Builder directBuilder,
+			@Qualifier("loadBalancedRestClientBuilder") RestClient.Builder loadBalancedBuilder,
+			AssistantProperties properties,
+			Clock clock) {
+		this.clock = clock;
+		SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+		factory.setConnectTimeout(properties.clients().connectTimeoutMs());
+		factory.setReadTimeout(properties.clients().productReadTimeoutMs());
+		String configuredUrl = properties.clients().productUrl();
+		boolean hasDirectUrl = configuredUrl != null && !configuredUrl.isBlank();
+		RestClient.Builder builder = hasDirectUrl ? directBuilder : loadBalancedBuilder;
+		String baseUrl = hasDirectUrl ? configuredUrl.strip() : "http://product-service";
+		this.client = builder.baseUrl(baseUrl).requestFactory(factory).build();
+	}
+
+	public List<CategorySummary> categories(String bearerToken, String requestId) {
+		Instant now = clock.instant();
+		CachedCategories cached = categoryCache.get();
+		if (cached != null && cached.expiresAt().isAfter(now)) {
+			return cached.categories();
+		}
+		try {
+			ApiData<List<CategorySummary>> response = client.get()
+					.uri("/categories")
+					.headers(h -> applyHeaders(h, bearerToken, requestId))
+					.retrieve()
+					.body(new ParameterizedTypeReference<>() {});
+			List<CategorySummary> items = response == null || response.data() == null ? List.of() : response.data();
+			List<CategorySummary> visible = items.stream()
+					.filter(c -> c.status() == null || "VISIBLE".equalsIgnoreCase(c.status()))
+					.toList();
+			categoryCache.set(new CachedCategories(visible, now.plus(CATEGORY_CACHE_TTL)));
+			return visible;
+		}
+		catch (RestClientException ex) {
+			if (cached != null) {
+				return cached.categories();
+			}
+			throw new ApiException(ErrorCode.SERVICE_UNAVAILABLE, "Catalog categories unavailable");
+		}
+	}
+
+	public List<ProductCard> searchProducts(
+			String query,
+			UUID categoryId,
+			UUID sellerId,
+			Long minPriceVnd,
+			Long maxPriceVnd,
+			int size,
+			String sort,
+			String bearerToken,
+			String requestId) {
+		if (minPriceVnd != null && maxPriceVnd != null && minPriceVnd > maxPriceVnd) {
+			return List.of();
+		}
+		try {
+			ApiPageData<ProductCard> response = client.get()
+					.uri(uriBuilder -> buildSearchUri(
+							uriBuilder, query, categoryId, sellerId, minPriceVnd, maxPriceVnd, size, sort))
+					.headers(h -> applyHeaders(h, bearerToken, requestId))
+					.retrieve()
+					.body(new ParameterizedTypeReference<>() {});
+			return response == null || response.data() == null ? List.of() : response.data();
+		}
+		catch (RestClientException ex) {
+			throw new ApiException(ErrorCode.SERVICE_UNAVAILABLE, "Catalog search unavailable");
+		}
+	}
+
+	private static java.net.URI buildSearchUri(
+			UriBuilder uri,
+			String query,
+			UUID categoryId,
+			UUID sellerId,
+			Long minPriceVnd,
+			Long maxPriceVnd,
+			int size,
+			String sort) {
+		uri.path("/products")
+				.queryParam("page", 1)
+				.queryParam("size", Math.max(1, Math.min(size, 20)))
+				.queryParam("sort", (sort == null || sort.isBlank()) ? "createdAt,desc" : sort);
+		if (query != null && !query.isBlank()) {
+			uri.queryParam("q", query.strip());
+		}
+		if (categoryId != null) {
+			uri.queryParam("categoryId", categoryId);
+		}
+		if (sellerId != null) {
+			uri.queryParam("sellerId", sellerId);
+		}
+		if (minPriceVnd != null && minPriceVnd > 0) {
+			uri.queryParam("minPriceVnd", minPriceVnd);
+		}
+		if (maxPriceVnd != null && maxPriceVnd > 0) {
+			uri.queryParam("maxPriceVnd", maxPriceVnd);
+		}
+		return uri.build();
+	}
+
+	public ProductDetail getProductDetail(UUID productId, String bearerToken, String requestId) {
+		try {
+			ApiData<ProductDetail> response = client.get()
+					.uri("/products/{productId}", productId)
+					.headers(h -> applyHeaders(h, bearerToken, requestId))
+					.retrieve()
+					.body(new ParameterizedTypeReference<>() {});
+			return response == null ? null : response.data();
+		}
+		catch (RestClientException ex) {
+			return null;
+		}
+	}
+
+	public List<ProductCard> getAlternatives(UUID productId, int limit, String bearerToken, String requestId) {
+		try {
+			ApiData<List<ProductCard>> response = client.get()
+					.uri("/products/{productId}/alternatives?limit={limit}", productId, Math.max(1, Math.min(limit, 6)))
+					.headers(h -> applyHeaders(h, bearerToken, requestId))
+					.retrieve()
+					.body(new ParameterizedTypeReference<>() {});
+			return response == null || response.data() == null ? List.of() : response.data();
+		}
+		catch (RestClientException ex) {
+			return List.of();
+		}
+	}
+
+	private static void applyHeaders(HttpHeaders headers, String bearerToken, String requestId) {
+		if (bearerToken != null && !bearerToken.isBlank()) {
+			headers.setBearerAuth(bearerToken);
+		}
+		if (requestId != null && !requestId.isBlank()) {
+			headers.set("X-Request-Id", requestId);
+		}
+	}
+
+	public record CategorySummary(UUID categoryId, String categoryName, String status) {}
+
+	public record ProductCard(
+			UUID productId,
+			String productName,
+			Long priceVnd,
+			String coverImageUrl,
+			Double ratingAverage,
+			Long ratingCount,
+			String stockStatus,
+			UUID sellerId,
+			String sellerName) {
+
+		public boolean isInStock() {
+			return stockStatus == null || !"OUT_OF_STOCK".equalsIgnoreCase(stockStatus);
+		}
+	}
+
+	public record ProductDetail(
+			UUID productId,
+			String productName,
+			Long priceVnd,
+			String coverImageUrl,
+			Double ratingAverage,
+			Long ratingCount,
+			String stockStatus,
+			String description,
+			CategoryRef category,
+			Integer availableQuantity,
+			Integer maxPerOrder,
+			SellerRef seller) {
+
+		public boolean isInStock() {
+			boolean available = availableQuantity == null || availableQuantity > 0;
+			return available && (stockStatus == null || !"OUT_OF_STOCK".equalsIgnoreCase(stockStatus));
+		}
+
+		public ProductCard toCard() {
+			return new ProductCard(
+					productId,
+					productName,
+					priceVnd,
+					coverImageUrl,
+					ratingAverage,
+					ratingCount,
+					stockStatus,
+					seller == null ? null : seller.sellerId(),
+					seller == null ? null : seller.sellerName());
+		}
+	}
+
+	public record CategoryRef(UUID categoryId, String categoryName) {}
+
+	public record SellerRef(UUID sellerId, String sellerName) {}
+
+	record ApiData<T>(T data) {}
+
+	record ApiPageData<T>(List<T> data, Object meta) {}
+
+	record CachedCategories(List<CategorySummary> categories, Instant expiresAt) {}
+}

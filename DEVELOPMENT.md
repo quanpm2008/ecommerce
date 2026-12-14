@@ -57,7 +57,7 @@ Each service's own port still works for direct calls in dev; that is a dev short
 ### Rebuild one service after a code change
 
 ```bash
-docker build --network=host -t ecommerce-identity-service identity-service
+docker build --network=host --target dev -t ecommerce-identity-service identity-service
 docker compose -p ecommerce up -d --no-build identity-service
 ```
 
@@ -116,6 +116,17 @@ mvn test
 ```
 
 identity-service tests start their own throwaway PostgreSQL container (Testcontainers), so Docker must be running, but the compose stack doesn't need to be.
+
+finance-service, order-service, payment-service and product-service tests instead expect PostgreSQL 16 (with pgvector), Kafka and, for order, ElasticMQ to be running already, and read where from environment variables. CI starts them with `.github/scripts/test-deps.sh`, which you can run the same way from the repository root (Git Bash on Windows: prefix `MSYS_NO_PATHCONV=1`):
+
+```bash
+.github/scripts/test-deps.sh order-service > test.env   # starts the containers, prints the variables the tests read
+set -a; . ./test.env; set +a
+cd order-service && ./mvnw verify
+cd .. && .github/scripts/test-deps.sh down
+```
+
+It publishes ports 5432, 9092 and 9324, so stop a local `database` container first.
 
 You can also skip Docker for Eureka entirely by running it with `sh mvnw spring-boot:run` inside `discovery-service/`.
 
@@ -327,6 +338,17 @@ docker exec ecommerce-database-1 psql -U ecommerce -d ecommerce \
 ```
 
 Other services verify tokens with the public key from `http://localhost:8083/.well-known/jwks.json` (`http://identity-service:8083/.well-known/jwks.json` inside Docker), issuer `ecommerce-identity`, audience `ecommerce-api`.
+
+## Production images (staging / production)
+
+Each Java service's Dockerfile has two targets. `dev` (used by `compose.yaml` and `up.sh`) runs `mvn spring-boot:run` on the mounted source. `prod`, the default, builds the jar and runs it on a slim JRE as a non-root user (NFR-PERF-07); CI builds this target.
+
+`compose.prod.yaml` is an overlay that runs those images by tag instead of building them: no source mounts, only the public ports (SPA, API, media, payment page) published, and a healthcheck on every service. Copy `.env.prod.example` to one env file per environment. The plan and the remaining CI/CD steps are in `docs/plans/active/cicd-pipeline.md`.
+
+```bash
+docker compose -p ecommerce-staging --env-file staging.env -f compose.yaml -f compose.prod.yaml pull
+docker compose -p ecommerce-staging --env-file staging.env -f compose.yaml -f compose.prod.yaml up -d --no-build
+```
 
 ## Stopping
 

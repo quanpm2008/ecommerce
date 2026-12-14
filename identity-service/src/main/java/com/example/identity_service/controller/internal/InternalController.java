@@ -57,7 +57,7 @@ public class InternalController {
 	@PostMapping("/auth/authorization-context")
 	@PreAuthorize("hasAnyAuthority('service:gateway-service', 'service:cart-service', 'service:order-service', "
 			+ "'service:payment-service', 'service:finance-service', 'service:notification-service', "
-			+ "'service:product-service')")
+			+ "'service:product-service', 'service:assistant-service')")
 	ApiResponse<AuthorizationContextService.AuthorizationContext> authorizationContext(
 			@Parameter(hidden = true) @RequestHeader(name = HttpHeaders.AUTHORIZATION, required = false)
 			String authorization) {
@@ -72,10 +72,23 @@ public class InternalController {
 	@PreAuthorize("hasAnyAuthority('service:product-service', 'service:cart-service', 'service:order-service', "
 			+ "'service:finance-service')")
 	ApiResponse<List<InternalQueries.SellerStatusView>> sellerStatuses(@RequestParam List<UUID> ids) {
+		validateSellerIds(ids);
+		return ApiResponse.of(queries.sellerStatuses(ids));
+	}
+
+	@Operation(summary = "Public seller names", description = "1–100 ids, comma-separated. One entry per known id in "
+			+ "request order with shop name only; unknown ids are left out.")
+	@GetMapping("/sellers/public")
+	@PreAuthorize("hasAuthority('service:product-service')")
+	ApiResponse<List<InternalQueries.SellerPublicSummary>> sellerPublicSummaries(@RequestParam List<UUID> ids) {
+		validateSellerIds(ids);
+		return ApiResponse.of(queries.sellerPublicSummaries(ids));
+	}
+
+	private static void validateSellerIds(List<UUID> ids) {
 		if (ids.isEmpty() || ids.size() > MAX_SELLER_IDS) {
 			throw ApiException.forField(ErrorCode.VALIDATION_ERROR, "ids", "SIZE");
 		}
-		return ApiResponse.of(queries.sellerStatuses(ids));
 	}
 
 	@Operation(summary = "Can this customer check out?", description = "`canCheckout` = ACTIVE account with the "
