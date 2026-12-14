@@ -23,16 +23,30 @@ schemas=(identity public cart orders payment_service payment_simulator finance n
 schema_args=()
 for s in "${schemas[@]}"; do schema_args+=(-n "$s"); done
 
+# With -n, pg_dump leaves out every extension not named here, and what uses one then fails to restore: product V7's
+# vector columns, the pg_trgm indexes of product V8 and identity V14 (build.yml run 49261235296: "operator class
+# public.gin_trgm_ops does not exist"). Add an extension here when a migration starts using one.
+extensions=(vector pg_trgm)
+for e in "${extensions[@]}"; do schema_args+=(-e "$e"); done
+
 dump=$(mktemp)
-trap 'rm -f "$dump"' EXIT
+errors=$(mktemp)
+trap 'rm -f "$dump" "$errors"' EXIT
 
 # The URL goes in as an environment variable, not on the docker command line.
 dc "${compose_args[@]}" exec -T -e SMOKE_DB_URL database \
   sh -c 'exec pg_dump --no-owner --no-privileges --no-publications --no-subscriptions --no-comments "$@" -d "$SMOKE_DB_URL"' \
-  pg_dump "${schema_args[@]}" -e vector > "$dump"
+  pg_dump "${schema_args[@]}" > "$dump"
 echo "Dumped $(grep -c '^COPY ' "$dump") tables ($(wc -c < "$dump") bytes)"
 
 # The dump creates schema public itself.
 dc "${compose_args[@]}" exec -T database psql -v ON_ERROR_STOP=1 -q -U ecommerce -d ecommerce -c 'DROP SCHEMA public CASCADE'
-dc "${compose_args[@]}" exec -T database psql -v ON_ERROR_STOP=1 -q -U ecommerce -d ecommerce < "$dump" > /dev/null
+# Not ON_ERROR_STOP: run the whole dump and list every statement that failed, not only the first, so one run shows
+# all that needs fixing. Any failure still fails the smoke test.
+dc "${compose_args[@]}" exec -T database psql -q -U ecommerce -d ecommerce < "$dump" > /dev/null 2> "$errors" || true
+if grep -q 'ERROR:' "$errors"; then
+  echo "::error::Restoring the shared database copy failed: $(grep -c 'ERROR:' "$errors") statements" >&2
+  grep -v '^NOTICE:' "$errors" >&2
+  exit 1
+fi
 echo "Restored into the throwaway database"

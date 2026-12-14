@@ -115,6 +115,10 @@ giữ role, bật khi có từ 2 người.
       của `ci.yml` ghi `~/.m2/settings.xml`). Không truyền (compose, `up.sh`) thì vẫn tải từ Maven Central. Kiểm tra:
       finance `go-offline` với `.m2` trống qua mirror, Maven 3.9.16 và 3.10: BUILD SUCCESS, không request nào tới
       `repo.maven.apache.org`.
+- [x] Merge PR #17 (run 49261235296): 11 image qua, smoke lỗi khi nạp bản sao database dùng chung (`operator class
+      public.gin_trgm_ops does not exist`): `copy-shared-db.sh` dump theo schema (`-n`) nên bỏ mọi extension không
+      ghi bằng `-e`, mà index của product V8 và identity V14 cần `pg_trgm`. Sửa: dump cả `vector` và `pg_trgm`; bước
+      nạp chạy hết bản dump rồi liệt kê mọi câu lỗi (không dừng ở câu đầu), vẫn làm smoke test lỗi nếu có.
 - [ ] Chạy thử trên GitHub: Draft PR `ci/deploy-prep` → `ci-sandbox`, rồi merge vào `ci-sandbox`.
 - [ ] Bỏ `ci-sandbox` khỏi trigger, merge vào `main`.
 - [ ] Product-service: baseline migration cho bảng gốc (Risks).
