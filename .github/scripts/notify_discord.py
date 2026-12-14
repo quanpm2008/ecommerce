@@ -192,11 +192,37 @@ def pr_embed(pr, files, commits, results, needs, prefix=""):
     if migrations:
         add_field(embed, "⚠️ Migration mới (không tự hoàn tác khi rollback)",
                   "\n".join(f"`{clip(m, 120)}`" for m in migrations))
-    lines = [f"• {clip(c['commit']['message'].splitlines()[0], 90)}" for c in commits[-8:]]
-    if len(commits) > 8:
-        lines.insert(0, f"… và {len(commits) - 8} commit trước đó")
-    add_field(embed, "Commit", "\n".join(lines))
+    if commits:
+        add_field(embed, f"Commit ({len(commits)})", commits_table(commits, pr.get("html_url")))
     return embed
+
+
+def commits_table(commits, pr_url=None, last=8, msg_width=32, author_width=16):
+    """The PR's last commits as a fixed-width table in a code block: Discord embeds render no Markdown tables."""
+    def cell(text):
+        # A backtick in a commit message would close the code block early.
+        return (text or "").replace("`", "'").replace("\n", " ").strip()
+
+    rows = []
+    for c in commits[-last:]:
+        info = c.get("commit") or {}
+        message = (info.get("message") or "").splitlines()
+        author = (c.get("author") or {}).get("login") or (info.get("author") or {}).get("name") or "?"
+        rows.append(((c.get("sha") or "")[:7], cell(message[0] if message else ""), cell(author)))
+    head = ("ID", "Commit message", "Người commit")
+    mw = min(max(len(head[1]), *(len(r[1]) for r in rows)), msg_width)
+    aw = min(max(len(head[2]), *(len(r[2]) for r in rows)), author_width)
+
+    def line(sha, message, author):
+        return f"{sha:<7}  {clip(message, mw):<{mw}}  {clip(author, aw)}".rstrip()
+
+    lines = [line(*head), f"{'─' * 7}  {'─' * mw}  {'─' * aw}"] + [line(*r) for r in rows]
+    out = "```\n" + "\n".join(lines) + "\n```"
+    if len(commits) > last:
+        out = f"… và {len(commits) - last} commit trước đó\n" + out
+    if pr_url:
+        out += f"\n[Xem tất cả commit]({pr_url}/commits)"
+    return out
 
 
 def build_embed(commit, results, needs):
