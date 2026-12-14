@@ -93,9 +93,14 @@ giữ role, bật khi có từ 2 người.
       `ecommerce`; không có thì smoke test chạy trên database trống.
 - [x] CI dựng PostgreSQL 16/Kafka/ElasticMQ cho test finance, order, payment, product (`.github/scripts/test-deps.sh`):
       PR #14 lần 1 lỗi hàng loạt vì các test này cần hạ tầng chạy sẵn; tin Discord không cắt mất service nữa.
-- [ ] Lỗi test thật còn lại, chuyển người phụ trách: payment `PaymentCollectionPostgresTests` không xoá
-      `payment_paid_checkout` khi dọn dữ liệu (lỗi khoá ngoại nếu chạy sau `OrderRefundPostgresTests`);
-      payment-simulator `SimulatorServerTests.paymentConfirmDispatches...` (gửi lại request cũ nhận 409 thay vì 200).
+- [x] Payment `PaymentCollectionPostgresTests` không xoá 2 bảng của V9 (`payment_paid_checkout`,
+      `payment_order_refund_inbox`) khi dọn dữ liệu: lỗi khoá ngoại khi chạy sau `OrderRefundPostgresTests`. Maven chạy
+      các lớp test theo thứ tự file trên đĩa nên CI lúc đỏ (PR #19) lúc xanh (PR #20) với cùng code. Sửa: xoá thêm 2
+      bảng đó trước `payments.deleteAll()`. Kiểm tra (PostgreSQL/Kafka của `test-deps.sh`, Java 21): trước khi sửa,
+      `OrderRefundPostgresTests` rồi `PaymentCollectionPostgresTests` thì 6/6 lỗi; sau khi sửa, cả 51 test qua với
+      `-Dsurefire.runOrder=alphabetical` và `reversealphabetical`.
+- [ ] Payment-simulator `SimulatorServerTests.paymentConfirmDispatches...` (gửi lại request cũ nhận 409 thay vì 200):
+      chưa thấy lại, PR #19 và #20 đều qua.
 - [x] Sau khi merge `main` (2026-12-14): thêm `assistant-service` vào `ci.yml`, ma trận và smoke test của `build.yml`,
       `compose.prod.yaml`; Dockerfile của nó theo 3 target như các service khác (bỏ `Dockerfile.prod` không ai dùng);
       `compose.yaml` build target `dev`. `opensearch` (mới từ `main`) vào `compose.prod.yaml` (không tên cố định, không

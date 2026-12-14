@@ -52,7 +52,7 @@ wait_for() {
     sleep 2
   done
   echo "$what did not start" >&2
-  docker logs --tail 50 "${names[@]}" 2>&1 || true
+  for n in "${names[@]}"; do docker logs --tail 50 "$n" 2>&1 || true; done  # docker logs takes one container
   return 1
 }
 psql() { docker exec -i ci-deps psql -v ON_ERROR_STOP=1 -q -U ecommerce "$@"; }
