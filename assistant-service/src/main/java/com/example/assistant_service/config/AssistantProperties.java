@@ -1,0 +1,55 @@
+package com.example.assistant_service.config;
+
+import java.time.Duration;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+@ConfigurationProperties("assistant")
+public record AssistantProperties(
+		Clients clients,
+		Internal internal,
+		Llm llm,
+		Limits limits,
+		Knowledge knowledge) {
+
+	public AssistantProperties {
+		clients = clients == null ? new Clients("", "", 1000, 1500, 2000) : clients;
+		internal = internal == null ? new Internal("") : internal;
+		llm = llm == null ? new Llm("gemini", true, "gemini-3.5-flash-lite", "", "https://generativelanguage.googleapis.com", "minimal", -1, 700, 12000, 2, 16) : llm;
+		limits = limits == null ? new Limits(500, 6, 1000, 10, 10, 30, Duration.ofHours(6), Duration.ofSeconds(5)) : limits;
+		knowledge = knowledge == null ? new Knowledge("") : knowledge;
+	}
+
+	public record Clients(
+			String identityUrl,
+			String productUrl,
+			int connectTimeoutMs,
+			int productReadTimeoutMs,
+			int identityReadTimeoutMs) {}
+
+	public record Internal(String serviceToken) {}
+
+	public record Llm(
+			String provider,
+			boolean enabled,
+			String model,
+			String apiKey,
+			String baseUrl,
+			String thinkingLevel,
+			int thinkingBudget,
+			int maxOutputTokens,
+			long turnTimeoutMs,
+			int maxToolRounds,
+			int maxConcurrent) {}
+
+	public record Limits(
+			int maxMessageChars,
+			int maxHistoryTurns,
+			int maxTurnChars,
+			int maxShownProductIds,
+			int ratePerMinute,
+			int dailyLlmQuota,
+			Duration sessionTtl,
+			Duration configCacheTtl) {}
+
+	public record Knowledge(String basePath) {}
+}

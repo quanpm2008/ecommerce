@@ -24,7 +24,8 @@ public enum ServiceRoute {
 	ORDER("order-service", false, "/api/v1/orders/**"),
 	PAYMENT("payment-service", false, "/api/v1/payments/**"),
 	FINANCE("finance-service", false, "/api/v1/finance/**"),
-	NOTIFICATION("notification-service", false, "/api/v1/notifications/**");
+	NOTIFICATION("notification-service", false, "/api/v1/notifications/**"),
+	ASSISTANT("assistant-service", false, "/api/v1/assistant/**");
 
 	/** The public base path (API §3.1); every path above starts with it. */
 	public static final String BASE_PATH = "/api/v1";
