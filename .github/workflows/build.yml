@@ -101,16 +101,12 @@ jobs:
           path: results/
           retention-days: 7
 
+  # deploy/smoke.sh holds the commands; ci.yml runs the same script on a pull request, with images built from the PR.
   smoke:
     name: smoke test
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      SERVICES: >-
-        discovery-service cart-service gateway-service finance-service identity-service notification-service
-        order-service payment-service payment-simulator product-service assistant-service
-        object-storage opensearch kafka sqs database
     steps:
       - uses: actions/checkout@v4
 
@@ -120,9 +116,6 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: Throwaway environment
-        run: bash deploy/ci-env.sh "ghcr.io/${GITHUB_REPOSITORY,,}" "sha-${GITHUB_SHA::7}" > ci.env
-
       # The services never connect to the shared database: with the SMOKE_DB_URL secret set, a copy of it is loaded into
       # the throwaway one (deploy/copy-shared-db.sh says why), so this commit's migrations are tried on the team's real
       # data before anyone runs them on the shared database.
@@ -130,35 +123,15 @@ jobs:
         id: start
         env:
           SMOKE_DB_URL: ${{ secrets.SMOKE_DB_URL }}
-        run: |
-          args=(-p smoke --env-file ci.env -f compose.yaml -f compose.prod.yaml --profile local-db)
-          dc() { docker compose "${args[@]}" "$@"; }
-          dc pull --quiet $SERVICES
-          dc up -d --wait database
-          if [ -n "$SMOKE_DB_URL" ]; then
-            bash deploy/copy-shared-db.sh "${args[@]}"
-          else
-            echo "::warning::SMOKE_DB_URL secret not set: smoke test on an empty database"
-            # WORKAROUND: product-service's migrations do not create its base tables (categories, products, reviews;
-            # they came from the old ddl-auto=update), so it cannot start on an empty database. Create them as its tests
-            # do, until product-service gets a baseline migration (docs/plans/active/cicd-pipeline.md).
-            dc exec -T database psql -v ON_ERROR_STOP=1 -q -U ecommerce -d ecommerce < product-service/src/test/resources/test-base-schema.sql
-          fi
-          dc up -d --wait --wait-timeout 900 $SERVICES
-          dc ps
+        run: bash deploy/smoke.sh up "sha-${GITHUB_SHA::7}"
 
       - name: Smoke test through the gateway
         id: smoke
-        run: bash deploy/smoke-test.sh http://localhost:8081 ci.env
+        run: bash deploy/smoke.sh test
 
       - name: Collect logs
         if: failure()
-        run: |
-          mkdir -p smoke-logs
-          docker compose -p smoke --env-file ci.env -f compose.yaml -f compose.prod.yaml --profile local-db ps -a > smoke-logs/ps.txt
-          for s in $SERVICES; do
-            docker compose -p smoke --env-file ci.env -f compose.yaml -f compose.prod.yaml --profile local-db logs --no-color --tail 300 "$s" > "smoke-logs/$s.log" 2>&1 || true
-          done
+        run: bash deploy/smoke.sh logs
 
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -183,7 +156,7 @@ jobs:
 
       - name: Stop
         if: always()
-        run: docker compose -p smoke --env-file ci.env -f compose.yaml -f compose.prod.yaml --profile local-db down -v
+        run: bash deploy/smoke.sh down
 
   notify:
     name: discord

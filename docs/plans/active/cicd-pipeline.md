@@ -119,6 +119,16 @@ giữ role, bật khi có từ 2 người.
       public.gin_trgm_ops does not exist`): `copy-shared-db.sh` dump theo schema (`-n`) nên bỏ mọi extension không
       ghi bằng `-e`, mà index của product V8 và identity V14 cần `pg_trgm`. Sửa: dump cả `vector` và `pg_trgm`; bước
       nạp chạy hết bản dump rồi liệt kê mọi câu lỗi (không dừng ở câu đầu), vẫn làm smoke test lỗi nếu có.
+- [x] Smoke lần sau: `Bind for 0.0.0.0:8089 failed: port is already allocated`. `main` 6b565a0 tách network của
+      payment-simulator khỏi payment-service (simulator tự mở 8089 trong `compose.yaml`), còn `compose.prod.yaml` vẫn
+      mở 8089 trên payment-service. Sửa: payment-service `ports: !reset []`, payment-simulator mở
+      `PAYMENT_PAGE_PUBLIC_PORT`. Render compose prod với env CI: không cổng nào trùng.
+- [x] Smoke test tách ra `deploy/smoke.sh` (`up <tag>`, `test`, `logs`, `down`, `apps`), dùng chung cho hai nơi:
+      `build.yml` sau merge (image trên GHCR, như trước) và job `smoke` mới của `ci.yml` trên PR (image build ngay trên
+      runner bằng `docker/bake-action`, dùng cache layer của Actions, không push). Job PR chỉ chạy khi PR sửa compose,
+      `.env.prod.example`, `deploy/`, `.github/`, Dockerfile, `pom.xml` hoặc `src/main/resources` của service; bị skip
+      (tính là đạt nếu sau này bật required check) với PR khác. Lý do: lỗi 8089 và `pg_trgm` chỉ lộ sau merge, `main`
+      giữ commit hỏng đến khi có PR sửa. Không chạy smoke trên máy dev (quyết định của người phụ trách CI/CD).
 - [ ] Chạy thử trên GitHub: Draft PR `ci/deploy-prep` → `ci-sandbox`, rồi merge vào `ci-sandbox`.
 - [ ] Bỏ `ci-sandbox` khỏi trigger, merge vào `main`.
 - [ ] Product-service: baseline migration cho bảng gốc (Risks).

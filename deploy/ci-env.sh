@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Writes a throwaway env file for compose.prod.yaml to stdout: the CI smoke test (build.yml) runs the whole stack on the
-# runner with it. Every secret it makes up is random and lives only for that run; nothing here is fit for a real
+# Writes a throwaway env file for compose.prod.yaml to stdout: the smoke test (deploy/smoke.sh, ci.yml and build.yml) runs
+# the whole stack with it. Every secret it makes up is random and lives only for that run; nothing here is fit for a real
 # environment (use .env.prod.example).
 #
 # Usage: deploy/ci-env.sh <image-registry> <image-tag> > ci.env
