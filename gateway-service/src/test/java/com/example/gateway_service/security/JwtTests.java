@@ -136,7 +136,8 @@ class JwtTests {
 			"GET, /api/v1/payments/p1",
 			"GET, /api/v1/finance/wallet",
 			"GET, /api/v1/notifications",
-			"POST, /api/v1/assistant/chat" })
+			"POST, /api/v1/assistant/chat",
+			"GET, /api/v1/assistant/sessions" })
 	void protectedRoutesNeedAToken(String method, String target) throws Exception {
 		HttpResponse<String> response = anonymous.send(method, target, method.equals("GET") ? null : "{}",
 				"Content-Type", "application/json", "X-Request-Id", "req-401");

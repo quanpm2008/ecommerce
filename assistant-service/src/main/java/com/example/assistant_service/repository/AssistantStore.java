@@ -1,12 +1,17 @@
 package com.example.assistant_service.repository;
 
+import com.example.assistant_service.client.ProductCatalogClient.ProductCard;
 import com.example.assistant_service.common.error.ApiException;
 import com.example.assistant_service.common.error.ErrorCode;
 import com.example.assistant_service.config.AssistantProperties;
+import com.example.assistant_service.dto.AssistantDtos.PolicyCitation;
+import com.example.assistant_service.dto.AssistantDtos.SessionSummaryResponse;
 import com.example.assistant_service.dto.AssistantDtos.TurnView;
 import java.sql.Date;
 import java.sql.Timestamp;
+import java.sql.Types;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -16,6 +21,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.SqlParameterValue;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.type.TypeReference;
@@ -25,6 +31,13 @@ import tools.jackson.databind.json.JsonMapper;
 public class AssistantStore {
 
 	private static final ZoneId GMT_PLUS_7 = ZoneId.of("Asia/Ho_Chi_Minh");
+
+	private static final int MAX_TITLE_CHARS = 80;
+	private static final int MAX_PREVIEW_CHARS = 120;
+	private static final int MAX_STORED_CHAR_PER_TURN = 8000;
+	private static final TypeReference<List<UUID>> UUID_LIST_TYPE = new TypeReference<>() {};
+	private static final TypeReference<List<ProductCard>> PRODUCT_LIST_TYPE = new TypeReference<>() {};
+	private static final TypeReference<List<PolicyCitation>> CITATION_LIST_TYPE = new TypeReference<>() {};
 
 	private final JdbcTemplate jdbc;
 	private final Clock clock;
@@ -99,14 +112,17 @@ public class AssistantStore {
 	@Transactional
 	public SessionState loadOrCreateSession(UUID requestedSessionId, UUID ownerUserId, String accountType) {
 		Instant now = clock.instant();
-		Instant expiresAt = now.plus(properties.limits().sessionTtl());
 		if (requestedSessionId == null) {
+			evictExcessSessions(ownerUserId);
 			UUID newId = UUID.randomUUID();
+			Instant expiresAt = resolveExpiry(now);
 			jdbc.update("""
 					INSERT INTO chat_sessions (session_id, owner_user_id, account_type, shown_product_ids, created_at, updated_at, expires_at)
 					VALUES (?, ?, ?, '[]', ?, ?, ?)
-					""", newId, ownerUserId, accountType, Timestamp.from(now), Timestamp.from(now), Timestamp.from(expiresAt));
-			return new SessionState(newId, ownerUserId, accountType, List.of(), expiresAt, List.of());
+					""",
+					newId, ownerUserId, accountType,
+					Timestamp.from(now), Timestamp.from(now), nullableTimestamp(expiresAt));
+			return new SessionState(newId, ownerUserId, null, accountType, List.of(), now, now, expiresAt, List.of());
 		}
 
 		SessionState existing = findOwnedSession(requestedSessionId, ownerUserId, now);
@@ -122,6 +138,56 @@ public class AssistantStore {
 			throw new ApiException(ErrorCode.NOT_FOUND, "Chat session not found");
 		}
 		return existing;
+	}
+
+	public SessionPage listSessions(UUID ownerUserId, String accountType, int page, int size) {
+		Instant now = clock.instant();
+		SqlParameterValue nowParam = new SqlParameterValue(Types.TIMESTAMP, Timestamp.from(now));
+		Long totalObj = jdbc.queryForObject("""
+				SELECT COUNT(*)
+				FROM chat_sessions s
+				WHERE s.owner_user_id = ?
+				  AND s.account_type = ?
+				  AND (s.expires_at IS NULL OR s.expires_at > ?)
+				  AND EXISTS (SELECT 1 FROM chat_turns t WHERE t.session_id = s.session_id)
+				""", Long.class, ownerUserId, accountType, nowParam);
+		long totalItems = totalObj == null ? 0L : totalObj;
+		if (totalItems == 0L) {
+			return new SessionPage(List.of(), 0L);
+		}
+
+		int offset = (page - 1) * size;
+		List<SessionSummaryResponse> items = jdbc.query("""
+				SELECT s.session_id,
+				       s.title,
+				       s.account_type,
+				       s.created_at,
+				       s.updated_at,
+				       s.expires_at,
+				       COALESCE((SELECT COUNT(*) FROM chat_turns t WHERE t.session_id = s.session_id AND t.role = 'USER'), 0) AS turn_count,
+				       (SELECT t.content FROM chat_turns t WHERE t.session_id = s.session_id ORDER BY t.turn_index DESC LIMIT 1) AS last_content
+				FROM chat_sessions s
+				WHERE s.owner_user_id = ?
+				  AND s.account_type = ?
+				  AND (s.expires_at IS NULL OR s.expires_at > ?)
+				  AND EXISTS (SELECT 1 FROM chat_turns t WHERE t.session_id = s.session_id)
+				ORDER BY s.updated_at DESC
+				LIMIT ? OFFSET ?
+				""",
+				(rs, rowNum) -> {
+					Timestamp exp = rs.getTimestamp("expires_at");
+					return new SessionSummaryResponse(
+							UUID.fromString(rs.getString("session_id")),
+							rs.getString("title"),
+							rs.getString("account_type"),
+							summarizeText(rs.getString("last_content"), MAX_PREVIEW_CHARS),
+							rs.getInt("turn_count"),
+							rs.getTimestamp("created_at").toInstant(),
+							rs.getTimestamp("updated_at").toInstant(),
+							exp == null ? null : exp.toInstant());
+				},
+				ownerUserId, accountType, nowParam, size, offset);
+		return new SessionPage(List.copyOf(items), totalItems);
 	}
 
 	@Transactional
@@ -142,35 +208,51 @@ public class AssistantStore {
 			String assistantMessage,
 			String tier,
 			boolean fallback,
+			String fallbackReason,
+			List<ProductCard> products,
+			List<PolicyCitation> citations,
 			List<UUID> updatedShownProductIds) {
 		Instant now = clock.instant();
-		Instant newExpiry = now.plus(properties.limits().sessionTtl());
+		Instant newExpiry = resolveExpiry(now);
+		List<Integer> locked = jdbc.query(
+				"SELECT 1 FROM chat_sessions WHERE session_id = ? AND owner_user_id = ? FOR UPDATE",
+				(rs, rowNum) -> rs.getInt(1),
+				sessionId, ownerUserId);
+		if (locked.isEmpty()) {
+			throw new ApiException(ErrorCode.NOT_FOUND, "Chat session not found");
+		}
 		Integer maxIndex = jdbc.queryForObject(
 				"SELECT COALESCE(MAX(turn_index), 0) FROM chat_turns WHERE session_id = ?",
 				Integer.class, sessionId);
 		int nextIdx = (maxIndex == null ? 0 : maxIndex) + 1;
-		int maxTurnChars = properties.limits().maxTurnChars();
+		String productsJson = writeJson(products == null ? List.of() : products);
+		String citationsJson = writeJson(citations == null ? List.of() : citations);
 
 		jdbc.update("""
-				INSERT INTO chat_turns (turn_id, session_id, turn_index, role, content, tier, fallback, created_at)
-				VALUES (?, ?, ?, 'USER', ?, NULL, FALSE, ?)
-				""", UUID.randomUUID(), sessionId, nextIdx, truncate(userMessage, maxTurnChars), Timestamp.from(now));
+				INSERT INTO chat_turns (turn_id, session_id, turn_index, role, content, tier, fallback, fallback_reason, products_json, citations_json, created_at)
+				VALUES (?, ?, ?, 'USER', ?, NULL, FALSE, NULL, '[]', '[]', ?)
+				""", UUID.randomUUID(), sessionId, nextIdx, truncate(userMessage, MAX_STORED_CHAR_PER_TURN), Timestamp.from(now));
 
 		jdbc.update("""
-				INSERT INTO chat_turns (turn_id, session_id, turn_index, role, content, tier, fallback, created_at)
-				VALUES (?, ?, ?, 'ASSISTANT', ?, ?, ?, ?)
-				""", UUID.randomUUID(), sessionId, nextIdx + 1, truncate(assistantMessage, maxTurnChars), tier, fallback, Timestamp.from(now));
+				INSERT INTO chat_turns (turn_id, session_id, turn_index, role, content, tier, fallback, fallback_reason, products_json, citations_json, created_at)
+				VALUES (?, ?, ?, 'ASSISTANT', ?, ?, ?, ?, ?, ?, ?)
+				""", UUID.randomUUID(), sessionId, nextIdx + 1, truncate(assistantMessage, MAX_STORED_CHAR_PER_TURN),
+				tier, fallback, fallbackReason, productsJson, citationsJson, Timestamp.from(now));
 
 		List<UUID> cappedShown = updatedShownProductIds == null ? List.of()
 				: updatedShownProductIds.stream().distinct().limit(properties.limits().maxShownProductIds()).toList();
-		String shownJson = writeUuids(cappedShown);
+		String shownJson = writeJson(cappedShown);
+		String derivedTitle = summarizeText(userMessage, MAX_TITLE_CHARS);
 		jdbc.update("""
 				UPDATE chat_sessions
-				SET shown_product_ids = ?, updated_at = ?, expires_at = ?
+				SET title = COALESCE(NULLIF(title, ''), ?),
+				    shown_product_ids = ?,
+				    updated_at = ?,
+				    expires_at = ?
 				WHERE session_id = ? AND owner_user_id = ?
-				""", shownJson, Timestamp.from(now), Timestamp.from(newExpiry), sessionId, ownerUserId);
+				""", derivedTitle, shownJson, Timestamp.from(now), nullableTimestamp(newExpiry), sessionId, ownerUserId);
 
-		int keepMessages = Math.max(2, properties.limits().maxHistoryTurns() * 2);
+		int keepMessages = Math.max(2, properties.limits().maxStoredMessagesPerSession());
 		jdbc.update("""
 				DELETE FROM chat_turns
 				WHERE session_id = ?
@@ -180,25 +262,59 @@ public class AssistantStore {
 				""", sessionId, sessionId, keepMessages);
 	}
 
+	private void evictExcessSessions(UUID ownerUserId) {
+		int maxSessions = properties.limits().maxSessionsPerUser();
+		if (maxSessions <= 0) {
+			return;
+		}
+		jdbc.update("""
+				DELETE FROM chat_sessions
+				WHERE owner_user_id = ?
+				  AND session_id NOT IN (
+				      SELECT session_id FROM chat_sessions
+				      WHERE owner_user_id = ?
+				      ORDER BY updated_at DESC
+				      LIMIT ?
+				  )
+				""", ownerUserId, ownerUserId, Math.max(0, maxSessions - 1));
+	}
+
+	private Instant resolveExpiry(Instant now) {
+		Duration ttl = properties.limits().sessionTtl();
+		if (ttl == null || ttl.isZero() || ttl.isNegative()) {
+			return null;
+		}
+		return now.plus(ttl);
+	}
+
+	private static SqlParameterValue nullableTimestamp(Instant instant) {
+		return new SqlParameterValue(Types.TIMESTAMP, instant == null ? null : Timestamp.from(instant));
+	}
+
 	private SessionState findOwnedSession(UUID sessionId, UUID ownerUserId, Instant now) {
 		List<SessionRow> rows = jdbc.query("""
-				SELECT session_id, owner_user_id, account_type, shown_product_ids, expires_at
+				SELECT session_id, owner_user_id, title, account_type, shown_product_ids, created_at, updated_at, expires_at
 				FROM chat_sessions
-				WHERE session_id = ? AND owner_user_id = ? AND expires_at > ?
-				""", (rs, rowNum) -> new SessionRow(
-				UUID.fromString(rs.getString("session_id")),
-				UUID.fromString(rs.getString("owner_user_id")),
-				rs.getString("account_type"),
-				rs.getString("shown_product_ids"),
-				rs.getTimestamp("expires_at").toInstant()),
-				sessionId, ownerUserId, Timestamp.from(now));
+				WHERE session_id = ? AND owner_user_id = ? AND (expires_at IS NULL OR expires_at > ?)
+				""", (rs, rowNum) -> {
+			Timestamp exp = rs.getTimestamp("expires_at");
+			return new SessionRow(
+					UUID.fromString(rs.getString("session_id")),
+					UUID.fromString(rs.getString("owner_user_id")),
+					rs.getString("title"),
+					rs.getString("account_type"),
+					rs.getString("shown_product_ids"),
+					rs.getTimestamp("created_at").toInstant(),
+					rs.getTimestamp("updated_at").toInstant(),
+					exp == null ? null : exp.toInstant());
+		}, sessionId, ownerUserId, Timestamp.from(now));
 		if (rows.isEmpty()) {
 			return null;
 		}
 		SessionRow row = rows.getFirst();
-		int maxMessages = Math.max(2, properties.limits().maxHistoryTurns() * 2);
+		int maxMessages = Math.max(2, properties.limits().maxStoredMessagesPerSession());
 		List<TurnView> turnsDesc = jdbc.query("""
-				SELECT role, content, tier, fallback, created_at
+				SELECT role, content, tier, fallback, fallback_reason, products_json, citations_json, created_at
 				FROM chat_turns
 				WHERE session_id = ?
 				ORDER BY turn_index DESC
@@ -208,6 +324,9 @@ public class AssistantStore {
 				rs.getString("content"),
 				rs.getString("tier"),
 				rs.getBoolean("fallback"),
+				rs.getString("fallback_reason"),
+				readJsonList(rs.getString("products_json"), PRODUCT_LIST_TYPE),
+				readJsonList(rs.getString("citations_json"), CITATION_LIST_TYPE),
 				rs.getTimestamp("created_at").toInstant()),
 				sessionId, maxMessages);
 		List<TurnView> chronological = new ArrayList<>(turnsDesc);
@@ -215,31 +334,49 @@ public class AssistantStore {
 		return new SessionState(
 				row.sessionId(),
 				row.ownerUserId(),
+				row.title(),
 				row.accountType(),
-				readUuids(row.shownProductIdsJson()),
+				readJsonList(row.shownProductIdsJson(), UUID_LIST_TYPE),
+				row.createdAt(),
+				row.updatedAt(),
 				row.expiresAt(),
 				List.copyOf(chronological));
 	}
 
-	private List<UUID> readUuids(String raw) {
+	private <T> List<T> readJsonList(String raw, TypeReference<List<T>> typeRef) {
 		if (raw == null || raw.isBlank()) {
 			return List.of();
 		}
 		try {
-			return json.readValue(raw, new TypeReference<>() {});
+			List<T> parsed = json.readValue(raw, typeRef);
+			return parsed == null ? List.of() : List.copyOf(parsed);
 		}
 		catch (RuntimeException ex) {
 			return List.of();
 		}
 	}
 
-	private String writeUuids(List<UUID> ids) {
+	private String writeJson(Object value) {
 		try {
-			return json.writeValueAsString(ids);
+			return json.writeValueAsString(value);
 		}
 		catch (RuntimeException ex) {
 			return "[]";
 		}
+	}
+
+	private static String summarizeText(String text, int maxChars) {
+		if (text == null) {
+			return null;
+		}
+		String singleLine = text.replaceAll("\\s+", " ").trim();
+		if (singleLine.isEmpty()) {
+			return "";
+		}
+		if (singleLine.length() <= maxChars) {
+			return singleLine;
+		}
+		return maxChars <= 3 ? singleLine.substring(0, maxChars) : singleLine.substring(0, maxChars - 3).trim() + "...";
 	}
 
 	private static String truncate(String text, int maxChars) {
@@ -252,16 +389,24 @@ public class AssistantStore {
 	public record SessionState(
 			UUID sessionId,
 			UUID ownerUserId,
+			String title,
 			String accountType,
 			List<UUID> shownProductIds,
+			Instant createdAt,
+			Instant updatedAt,
 			Instant expiresAt,
 			List<TurnView> turns) {}
+
+	public record SessionPage(List<SessionSummaryResponse> items, long totalItems) {}
 
 	private record SessionRow(
 			UUID sessionId,
 			UUID ownerUserId,
+			String title,
 			String accountType,
 			String shownProductIdsJson,
+			Instant createdAt,
+			Instant updatedAt,
 			Instant expiresAt) {}
 
 	private record CachedConfigFlag(boolean enabled, Instant expiresAt) {}

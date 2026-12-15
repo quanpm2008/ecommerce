@@ -6,12 +6,14 @@ import com.example.assistant_service.client.ProductCatalogClient.ProductCard;
 import com.example.assistant_service.client.ProductCatalogClient.ProductDetail;
 import com.example.assistant_service.common.error.ApiException;
 import com.example.assistant_service.common.error.ErrorCode;
+import com.example.assistant_service.common.web.ApiResponse.PageMeta;
 import com.example.assistant_service.config.AssistantMetrics;
 import com.example.assistant_service.config.AssistantProperties;
 import com.example.assistant_service.dto.AssistantDtos.ChatRequest;
 import com.example.assistant_service.dto.AssistantDtos.ChatResponse;
 import com.example.assistant_service.dto.AssistantDtos.PolicyCitation;
 import com.example.assistant_service.dto.AssistantDtos.SessionDetailResponse;
+import com.example.assistant_service.dto.AssistantDtos.SessionSummaryResponse;
 import com.example.assistant_service.dto.AssistantDtos.TurnView;
 import com.example.assistant_service.knowledge.KnowledgeLoader.PolicyChunk;
 import com.example.assistant_service.knowledge.PolicyBm25Index;
@@ -132,6 +134,11 @@ public class AssistantOrchestrator {
 						"TIER_2_RULE", true, "CATALOG_ERROR", List.of(), List.of(), startNanos);
 			}
 			try {
+				if (Tier2RuleParser.isShopOnlyRequest(parsed)) {
+					return finishTurn(session, message,
+							"Hiện công cụ tìm kiếm công khai chưa hỗ trợ tìm kiếm hoặc xếp hạng danh sách cửa hàng (shop); bạn có thể tìm sản phẩm cụ thể để xem thông tin và đánh giá của từng shop bán.",
+							"TIER_2_RULE", false, null, List.of(), List.of(), startNanos);
+				}
 				if (Tier2RuleParser.isBestsellerOnlyRequest(message, parsed)) {
 					List<ProductCard> topRated = searchTier2WithSort(parsed, "ratingAverage,desc", principal.bearerToken(), requestId);
 					if (topRated.isEmpty()) {
@@ -191,15 +198,30 @@ public class AssistantOrchestrator {
 		}
 	}
 
+	public SessionPageResult listSessions(AssistantPrincipal principal, int page, int size) {
+		if (page < 1) {
+			throw ApiException.forField(ErrorCode.VALIDATION_ERROR, "page", "INVALID_PAGE", "page must be >= 1");
+		}
+		if (size < 1 || size > 100) {
+			throw ApiException.forField(ErrorCode.VALIDATION_ERROR, "size", "INVALID_SIZE", "size must be between 1 and 100");
+		}
+		AssistantStore.SessionPage result = store.listSessions(principal.userId(), principal.accountType(), page, size);
+		int totalPages = result.totalItems() == 0L ? 0 : (int) Math.ceil((double) result.totalItems() / size);
+		return new SessionPageResult(result.items(), new PageMeta(page, size, result.totalItems(), totalPages));
+	}
+
 	public SessionDetailResponse getSession(AssistantPrincipal principal, UUID sessionId) {
 		SessionState state = store.getSession(sessionId, principal.userId());
 		return new SessionDetailResponse(
-				state.sessionId(), state.accountType(), state.shownProductIds(), state.expiresAt(), state.turns());
+				state.sessionId(), state.title(), state.accountType(), state.shownProductIds(),
+				state.createdAt(), state.updatedAt(), state.expiresAt(), state.turns());
 	}
 
 	public void deleteSession(AssistantPrincipal principal, UUID sessionId) {
 		store.deleteSession(sessionId, principal.userId());
 	}
+
+	public record SessionPageResult(List<SessionSummaryResponse> items, PageMeta meta) {}
 
 	private ChatResponse executeTier3(
 			AssistantPrincipal principal,
@@ -235,10 +257,21 @@ public class AssistantOrchestrator {
 				.map(ScoredChunk::chunk)
 				.toList();
 
-		// Redact PII on user message and history before invoking Gemini
+		// Redact PII and keep only recent context window turns before invoking Gemini (NFR-AST-003)
 		String redactedMessage = VietnameseText.redactPii(message);
-		List<TurnView> redactedHistory = session.turns().stream()
-				.map(t -> new TurnView(t.role(), VietnameseText.redactPii(t.content()), t.tier(), t.fallback(), t.createdAt()))
+		int maxContextMessages = Math.max(2, properties.limits().maxHistoryTurns() * 2);
+		int maxTurnChars = properties.limits().maxTurnChars();
+		List<TurnView> recentTurns = sliceRecentTurns(session.turns(), maxContextMessages);
+		List<TurnView> redactedHistory = recentTurns.stream()
+				.map(t -> new TurnView(
+						t.role(),
+						truncateTurn(VietnameseText.redactPii(t.content()), maxTurnChars),
+						t.tier(),
+						t.fallback(),
+						t.fallbackReason(),
+						List.of(),
+						List.of(),
+						t.createdAt()))
 				.toList();
 
 		LlmRequest llmReq = new LlmRequest(
@@ -376,13 +409,30 @@ public class AssistantOrchestrator {
 		List<UUID> updatedShown = products.isEmpty()
 				? session.shownProductIds()
 				: products.stream().map(ProductCard::productId).toList();
-		store.appendTurnPair(session.sessionId(), session.ownerUserId(), userMessage, answer, tier, fallback, updatedShown);
+		store.appendTurnPair(
+				session.sessionId(), session.ownerUserId(),
+				userMessage, answer, tier, fallback, fallbackReason,
+				products, citations, updatedShown);
 		long elapsedNanos = System.nanoTime() - startNanos;
 		metrics.recordRequest(tier, elapsedNanos);
 		log.info("assistant.turn tier={} fallback={} reason={} products={} citations={} ms={}",
 				tier, fallback, fallbackReason == null ? "-" : fallbackReason,
 				products.size(), citations.size(), Math.round(elapsedNanos / 1_000_000.0));
 		return new ChatResponse(session.sessionId(), tier, fallback, fallbackReason, answer, products, citations);
+	}
+
+	private static List<TurnView> sliceRecentTurns(List<TurnView> turns, int maxMessages) {
+		if (turns == null || turns.size() <= maxMessages) {
+			return turns == null ? List.of() : turns;
+		}
+		return turns.subList(turns.size() - maxMessages, turns.size());
+	}
+
+	private static String truncateTurn(String text, int maxChars) {
+		if (text == null || maxChars <= 0 || text.length() <= maxChars) {
+			return text == null ? "" : text;
+		}
+		return text.substring(0, maxChars);
 	}
 
 	private static String buildEmptySearchReply(ParsedQuery parsed) {

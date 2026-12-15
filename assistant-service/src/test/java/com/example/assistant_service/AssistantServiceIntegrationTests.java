@@ -12,6 +12,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -117,6 +118,7 @@ class AssistantServiceIntegrationTests {
 		DETAIL_MAX_CONCURRENT.set(0);
 
 		registerSession("cust-a", CUSTOMER_A, "CUSTOMER", "ACTIVE", "ACTIVE", true);
+		registerSession("cust-hist", UUID.randomUUID(), "CUSTOMER", "ACTIVE", "ACTIVE", true);
 		registerSession("cust-b", CUSTOMER_B, "CUSTOMER", "ACTIVE", "ACTIVE", true);
 		registerSession("seller-1", SELLER_1, "SELLER", "ACTIVE", "ACTIVE", true);
 		registerSession("admin-1", ADMIN_1, "ADMIN", "ACTIVE", "ACTIVE", true);
@@ -359,6 +361,136 @@ class AssistantServiceIntegrationTests {
 		var invalidBounds = productCatalogClient.searchProducts("dien thoai", null, null, 3_000_000L, 1_000_000L, 5, "priceVnd,desc", "cust-a", "it-req-inv");
 		assertThat(invalidBounds).isEmpty();
 		assertThat(LAST_PRODUCT_QUERY.get()).isNull();
+	}
+
+	@Test
+	void listsSessionsRestoresSnapshotsPreservesFullHistoryAndCaps50Sessions() throws Exception {
+		// Create session 1 with Tier 2 products + Tier 1 policy citation
+		var s1Turn1 = postChat("cust-a", "{\"message\":\"laptop dưới 20 triệu\"}");
+		assertThat(s1Turn1.statusCode()).isEqualTo(200);
+		String s1 = json.readTree(s1Turn1.body()).at("/data/sessionId").asString();
+
+		var s1Turn2 = postChat("cust-a", "{\"sessionId\":\"" + s1 + "\",\"message\":\"chờ thanh toán bao lâu?\"}");
+		assertThat(s1Turn2.statusCode()).isEqualTo(200);
+
+		// Create session 2 so s2 is initially newer than s1
+		var s2Turn1 = postChat("cust-a", "{\"message\":\"nhận hàng xong có được đổi trả không?\"}");
+		assertThat(s2Turn1.statusCode()).isEqualTo(200);
+		String s2 = json.readTree(s2Turn1.body()).at("/data/sessionId").asString();
+
+		var listA = send("GET", "/api/v1/assistant/sessions", "cust-a", null);
+		assertThat(listA.statusCode()).isEqualTo(200);
+		JsonNode listJson = json.readTree(listA.body());
+		assertThat(listJson.at("/data").size()).isEqualTo(2);
+		assertThat(listJson.at("/meta/totalItems").asLong()).isEqualTo(2L);
+		assertThat(listJson.at("/data/0/sessionId").asString()).isEqualTo(s2);
+		assertThat(listJson.at("/data/0/title").asString()).isEqualTo("nhận hàng xong có được đổi trả không?");
+		assertThat(listJson.at("/data/0/turnCount").asInt()).isEqualTo(1);
+		assertThat(listJson.at("/data/0/expiresAt").isNull()).isTrue();
+		assertThat(listJson.at("/data/1/sessionId").asString()).isEqualTo(s1);
+		assertThat(listJson.at("/data/1/turnCount").asInt()).isEqualTo(2);
+
+		// Resume old session s1 -> moves back to top of updatedAt DESC list
+		var s1Resumed = postChat("cust-a", "{\"sessionId\":\"" + s1 + "\",\"message\":\"số địa chỉ lưu tối đa bao nhiêu?\"}");
+		assertThat(s1Resumed.statusCode()).isEqualTo(200);
+		var listAAfter = send("GET", "/api/v1/assistant/sessions", "cust-a", null);
+		assertThat(json.readTree(listAAfter.body()).at("/data/0/sessionId").asString()).isEqualTo(s1);
+
+		// Detail restores full turn snapshots including products[] and citations[]
+		var s1Detail = send("GET", "/api/v1/assistant/sessions/" + s1, "cust-a", null);
+		assertThat(s1Detail.statusCode()).isEqualTo(200);
+		JsonNode detailData = json.readTree(s1Detail.body()).path("data");
+		assertThat(detailData.path("title").asString()).isEqualTo("laptop dưới 20 triệu");
+		assertThat(detailData.path("turns").size()).isEqualTo(6);
+		assertThat(detailData.at("/turns/1/products/0/productId").asString()).isEqualTo(PROD_IN_STOCK.toString());
+		assertThat(detailData.at("/turns/3/citations/0/policyId").asString())
+				.isEqualTo("04-thanh-toan-giao-nhan-huy-don#muc-2");
+
+		// Pagination validation & cross-user isolation
+		assertThat(send("GET", "/api/v1/assistant/sessions?page=0", "cust-a", null).statusCode()).isEqualTo(400);
+		var listB = send("GET", "/api/v1/assistant/sessions", "cust-b", null);
+		assertThat(listB.statusCode()).isEqualTo(200);
+		assertThat(json.readTree(listB.body()).at("/data").size()).isEqualTo(0);
+
+		// Store >6 turn pairs for viewing while slicing LLM prompt history to maxHistoryTurns=6 (12 messages)
+		var firstHistResp = postChat("cust-hist", "{\"message\":\"chờ thanh toán bao lâu?\"}");
+		assertThat(firstHistResp.statusCode()).isEqualTo(200);
+		String longSessionId = json.readTree(firstHistResp.body()).at("/data/sessionId").asString();
+		for (int i = 0; i < 6; i++) {
+			assertThat(postChat("cust-hist", "{\"sessionId\":\"" + longSessionId + "\",\"message\":\"laptop dưới 20 triệu\"}")
+					.statusCode()).isEqualTo(200);
+		}
+		var tier3Turn = postChat("cust-hist", "{\"sessionId\":\"" + longSessionId + "\",\"message\":\"nên chọn máy nào phù hợp sinh viên?\"}");
+		assertThat(tier3Turn.statusCode()).isEqualTo(200);
+		JsonNode geminiPayload = json.readTree(LAST_GEMINI_PAYLOAD.get());
+		assertThat(geminiPayload.path("contents").size()).isEqualTo(13); // 12 history msgs (6 pairs) + 1 current turn
+
+		var fullDetail = send("GET", "/api/v1/assistant/sessions/" + longSessionId, "cust-hist", null);
+		assertThat(fullDetail.statusCode()).isEqualTo(200);
+		assertThat(json.readTree(fullDetail.body()).at("/data/turns").size()).isEqualTo(16); // All 8 pairs kept in DB
+
+		// 50-session cap per user evicts oldest session automatically
+		UUID user50 = UUID.randomUUID();
+		UUID oldestId = null;
+		for (int i = 0; i < 51; i++) {
+			var st = store.loadOrCreateSession(null, user50, "CUSTOMER");
+			store.appendTurnPair(st.sessionId(), user50, "chat " + i, "reply " + i, "TIER_1_POLICY", false, null, List.of(), List.of(), List.of());
+			if (i == 0) {
+				oldestId = st.sessionId();
+				Thread.sleep(5);
+			}
+		}
+		var page = store.listSessions(user50, "CUSTOMER", 1, 100);
+		assertThat(page.totalItems()).isEqualTo(50L);
+		UUID finalOldest = oldestId;
+		assertThat(page.items()).noneMatch(s -> s.sessionId().equals(finalOldest));
+	}
+
+	@Test
+	void handlesTopRatedQuestionVariationsAndShopOnlyDisambiguation() throws Exception {
+		var topRatedDang = postChat("cust-a", "{\"message\":\"top 5 sản phẩm đang được đánh giá cao nhất là gì\"}");
+		assertThat(topRatedDang.statusCode()).isEqualTo(200);
+		JsonNode dangData = json.readTree(topRatedDang.body()).path("data");
+		assertThat(dangData.path("tier").asString()).isEqualTo("TIER_2_RULE");
+		assertThat(dangData.path("products").size()).isGreaterThan(0);
+		assertThat(LAST_PRODUCT_QUERY.get()).contains("sort=ratingAverage,desc").doesNotContain("q=");
+
+		LAST_PRODUCT_QUERY.set(null);
+		var topShops = postChat("cust-a", "{\"message\":\"5 shop có đánh giá cao nhất\"}");
+		assertThat(topShops.statusCode()).isEqualTo(200);
+		JsonNode shopData = json.readTree(topShops.body()).path("data");
+		assertThat(shopData.path("tier").asString()).isEqualTo("TIER_2_RULE");
+		assertThat(shopData.path("products").size()).isZero();
+		assertThat(shopData.path("answer").asString()).contains("chưa hỗ trợ tìm kiếm hoặc xếp hạng danh sách cửa hàng");
+		assertThat(LAST_PRODUCT_QUERY.get()).isNull();
+	}
+
+	@Test
+	void serializesConcurrentAppendsToSameSessionWithoutDuplicateTurnIndex() throws Exception {
+		UUID uid = UUID.randomUUID();
+		var state = store.loadOrCreateSession(null, uid, "CUSTOMER");
+		var ready = new java.util.concurrent.CountDownLatch(2);
+		var go = new java.util.concurrent.CountDownLatch(1);
+		try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+			var f1 = pool.submit(() -> {
+				ready.countDown();
+				go.await();
+				store.appendTurnPair(state.sessionId(), uid, "câu 1", "đáp 1", "TIER_1_POLICY", false, null, List.of(), List.of(), List.of());
+				return null;
+			});
+			var f2 = pool.submit(() -> {
+				ready.countDown();
+				go.await();
+				store.appendTurnPair(state.sessionId(), uid, "câu 2", "đáp 2", "TIER_1_POLICY", false, null, List.of(), List.of(), List.of());
+				return null;
+			});
+			ready.await();
+			go.countDown();
+			f1.get();
+			f2.get();
+		}
+		var loaded = store.getSession(state.sessionId(), uid);
+		assertThat(loaded.turns()).hasSize(4);
 	}
 
 	private HttpResponse<String> postChat(String token, String jsonBody) throws Exception {

@@ -187,7 +187,7 @@ class GeminiAssistantClientTests {
 				new AssistantProperties.Internal("service-token-0123456789abcdef012345"),
 				new AssistantProperties.Llm("gemini", true, "gemini-3.5-flash-lite", "test-gemini-key",
 						geminiUrl, "minimal", -1, 700, 8000, 2, 16),
-				new AssistantProperties.Limits(500, 6, 1000, 10, 10, 30, Duration.ofHours(6), Duration.ofSeconds(5)),
+				new AssistantProperties.Limits(500, 6, 1000, 10, 10, 30, Duration.ZERO, Duration.ofSeconds(5), 50, 200),
 				new AssistantProperties.Knowledge(""));
 	}
 

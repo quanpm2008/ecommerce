@@ -207,6 +207,35 @@ class TierRoutingAndBm25Tests {
 		assertThat(beautyCategoryOnly.requiresTier3()).isFalse();
 		assertThat(beautyCategoryOnly.categoryName()).isEqualTo("Sắc đẹp & Chăm sóc cá nhân");
 		assertThat(beautyCategoryOnly.query()).isEmpty();
+
+		ParsedQuery topRatedDangLaGi = tier2.parse("top 5 sản phẩm đang được đánh giá cao nhất là gì", SAMPLE_CATEGORIES);
+		assertThat(topRatedDangLaGi.requiresTier3()).isFalse();
+		assertThat(topRatedDangLaGi.hasShoppingIntent()).isTrue();
+		assertThat(topRatedDangLaGi.sort()).isEqualTo("ratingAverage,desc");
+		assertThat(topRatedDangLaGi.query()).isEmpty();
+
+		ParsedQuery bestSellerQuestion = tier2.parse("những sản phẩm nào hiện tại đang bán chạy nhất trên sàn là những gì?", SAMPLE_CATEGORIES);
+		assertThat(bestSellerQuestion.requiresTier3()).isFalse();
+		assertThat(bestSellerQuestion.query()).isEmpty();
+		assertThat(Tier2RuleParser.isBestsellerOnlyRequest("những sản phẩm nào hiện tại đang bán chạy nhất trên sàn là những gì?", bestSellerQuestion)).isTrue();
+
+		ParsedQuery liquidCleanser = tier2.parse("tẩy trang dạng nước dưới 300k", SAMPLE_CATEGORIES);
+		assertThat(liquidCleanser.query()).isEqualTo("tay trang dang nuoc");
+
+		ParsedQuery skirt = tier2.parse("váy midi dưới 400k", SAMPLE_CATEGORIES);
+		assertThat(skirt.query()).isEqualTo("vay midi");
+
+		ParsedQuery baby = tier2.parse("đồ cho em bé dưới 300k", SAMPLE_CATEGORIES);
+		assertThat(baby.query()).contains("em be");
+
+		ParsedQuery topShops = tier2.parse("5 shop có đánh giá cao nhất", SAMPLE_CATEGORIES);
+		assertThat(topShops.requiresTier3()).isFalse();
+		assertThat(topShops.hasShoppingIntent()).isTrue();
+		assertThat(Tier2RuleParser.isShopOnlyRequest(topShops)).isTrue();
+
+		ParsedQuery shopGreeting = tier2.parse("shop ơi tìm laptop dưới 20 triệu", SAMPLE_CATEGORIES);
+		assertThat(shopGreeting.query()).isEqualTo("laptop");
+		assertThat(Tier2RuleParser.isShopOnlyRequest(shopGreeting)).isFalse();
 	}
 
 	@Test

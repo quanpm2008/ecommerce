@@ -6,4 +6,10 @@ public record ApiResponse<T>(T data, @JsonInclude(JsonInclude.Include.NON_NULL) 
 	public static <T> ApiResponse<T> of(T data) {
 		return new ApiResponse<>(data, null);
 	}
+
+	public static <T> ApiResponse<T> of(T data, Object meta) {
+		return new ApiResponse<>(data, meta);
+	}
+
+	public record PageMeta(int page, int size, long totalItems, int totalPages) {}
 }

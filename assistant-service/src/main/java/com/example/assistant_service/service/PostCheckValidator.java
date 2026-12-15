@@ -27,10 +27,10 @@ public class PostCheckValidator {
 	private static final int MAX_CITATIONS = 3;
 
 	private static final Pattern HARDWARE_SPEC = Pattern.compile(
-			"\\b(?:\\d+(?:[.,]\\d+)?\\s*(?:gb|tb|mb|mah|wh|w|hz|inch|kg|g|cm|mm|vnd|trieu|tr|nghin|ngan|k|d)|(?:pin|su dung|thoi luong(?: pin)?)\\s+\\d+(?:[.,]\\d+)?\\s*gio)\\b");
+			"\\b(?:\\d+(?:[.,]\\d+)?\\s*(?:gb|tb|mb|mah|wh|w|hz|inch|kg|g|cm|mm|vnd|trieu|tr|nghin|ngan|k|d)|(?:\\d+(?:[.,]\\d{3})+|\\d{4,}|\\d+(?:[.,]\\d+)?\\s*(?:trieu|tr|nghin|ngan))\\s*dong|(?:pin|su dung|thoi luong(?: pin)?)\\s+\\d+(?:[.,]\\d+)?\\s*gio)\\b");
 
 	private static final Pattern POLICY_MENTION = Pattern.compile(
-			"\\b(huy don|hoan tien|doi tra|tra hang|thanh toan|bao hanh|hoa hong|rut tien|dia chi|mat khau|tai khoan|gio hang|mua ngay|thong bao|banned|disabled|delivered|confirmed|packing)\\b");
+			"\\b(huy don|hoan tien|doi tra|tra hang|bao hanh|hoa hong|rut tien|dia chi|mat khau|tai khoan|thong bao|chinh sach|gioi han|banned|disabled|delivered|confirmed|packing)\\b");
 
 	private static final Pattern TIMEFRAME_OR_PCT = Pattern.compile(
 			"\\b(\\d+)\\s*(ngay|phut|gio|lan|dia chi|thong bao|dong|don vi|ky tu|tep|video|%|bps)\\b");
