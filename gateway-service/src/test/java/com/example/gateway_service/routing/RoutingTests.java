@@ -97,7 +97,8 @@ class RoutingTests {
 			"/api/v1/payments/checkout-sessions/s1, payment-service, /api/v1/payments/checkout-sessions/s1",
 			"/api/v1/finance/wallet, finance-service, /api/v1/finance/wallet",
 			"/api/v1/notifications/unread-count, notification-service, /api/v1/notifications/unread-count",
-			"/api/v1/assistant/chat, assistant-service, /api/v1/assistant/chat" })
+			"/api/v1/assistant/chat, assistant-service, /api/v1/assistant/chat",
+			"/api/v1/assistant/sessions, assistant-service, /api/v1/assistant/sessions" })
 	void eachPublicPathReachesItsService(String path, String service, String forwardedPath) {
 		HttpResponse<String> response = gateway.get(path);
 
