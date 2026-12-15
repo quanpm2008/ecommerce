@@ -31,10 +31,31 @@ public final class AssistantDtos {
 
 	public record SessionDetailResponse(
 			UUID sessionId,
+			String title,
 			String accountType,
 			List<UUID> shownProductIds,
+			Instant createdAt,
+			Instant updatedAt,
 			Instant expiresAt,
 			List<TurnView> turns) {}
 
-	public record TurnView(String role, String content, String tier, boolean fallback, Instant createdAt) {}
+	public record SessionSummaryResponse(
+			UUID sessionId,
+			String title,
+			String accountType,
+			String lastMessagePreview,
+			int turnCount,
+			Instant createdAt,
+			Instant updatedAt,
+			Instant expiresAt) {}
+
+	public record TurnView(
+			String role,
+			String content,
+			String tier,
+			boolean fallback,
+			String fallbackReason,
+			List<ProductCard> products,
+			List<PolicyCitation> citations,
+			Instant createdAt) {}
 }

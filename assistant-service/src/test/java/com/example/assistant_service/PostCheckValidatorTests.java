@@ -92,4 +92,27 @@ class PostCheckValidatorTests {
 		assertThat(outcome.passed()).isFalse();
 		assertThat(outcome.failureReason()).isEqualTo("POSTCHECK_REJECTED");
 	}
+
+	@Test
+	void allowsVndDongPriceAndUiShoppingHintWhileBlockingUngroundedCartLimits() {
+		UUID productId = UUID.randomUUID();
+		Map<UUID, ProductCard> seenProducts = Map.of(
+				productId, new ProductCard(productId, "Mật ong rừng 500ml", 389_000L, null, 5.0, 2L, "IN_STOCK", UUID.randomUUID(), "Shop A"));
+
+		LlmResult shoppingWithDongPrice = new LlmResult(
+				true, false, false, false, null,
+				"Bạn có thể chọn **Mật ong rừng 500ml** giá 389.000 đồng (hoặc mẫu 5 triệu đồng) rồi bấm Mua ngay hoặc thêm vào Giỏ hàng.",
+				List.of(productId), List.of(), seenProducts, Map.of(), 80, 30, false);
+		ValidationOutcome shoppingOutcome = validator.validate(shoppingWithDongPrice, null);
+		assertThat(shoppingOutcome.passed()).isTrue();
+		assertThat(shoppingOutcome.products()).extracting(ProductCard::productId).containsExactly(productId);
+
+		LlmResult ungroundedCartLimit = new LlmResult(
+				true, false, false, false, null,
+				"Giỏ hàng tối đa 50 dòng sản phẩm khác nhau.",
+				List.of(), List.of(), Map.of(), Map.of(), 50, 20, false);
+		ValidationOutcome cartLimitOutcome = validator.validate(ungroundedCartLimit, null);
+		assertThat(cartLimitOutcome.passed()).isFalse();
+		assertThat(cartLimitOutcome.needsRetry()).isTrue();
+	}
 }

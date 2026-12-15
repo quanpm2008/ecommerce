@@ -164,16 +164,23 @@ public class Tier2RuleParser {
 	private static String cleanKeywords(String working) {
 		String cleaned = working
 				.replaceAll("\\btop\\s+\\d+\\b", " ")
-				.replaceAll("^(?:(?:cho\\s+toi|cho\\s+minh|tim|goi\\s+y|xem)\\s+)?\\d{1,2}\\s+(?=(?:san\\s+pham|sp|mon|mau|cai|chiec|loai|laptop|dien\\s+thoai|tai\\s+nghe|chuot|ban\\s+phim|man\\s+hinh|ao|quan|vay|giay|tui|sach)\\b)", " ")
+				.replaceAll("^(?:(?:cho\\s+toi|cho\\s+minh|cho\\s+em|cho\\s+hoi|tim\\s+kiem|tim|goi\\s+y|xem|hien\\s+thi|lay)\\s+)?\\d{1,2}\\s+(?=(?:san\\s+pham|sp|mon|mau|cai|chiec|loai|shop|cua\\s+hang|laptop|dien\\s+thoai|tai\\s+nghe|chuot|ban\\s+phim|man\\s+hinh|ao|quan|vay|giay|tui|sach)\\b)", " ")
 				.replaceAll("\\b(?:cho\\s+)?(?:dan\\s+)?(?:de\\s+)?(?:(?:viet|hoc|lam)\\s+)?code(?:\\s+(?:java|python|web|js|c))?\\b", " ")
 				.replaceAll("\\b(?:cho\\s+)?dan\\s+lap\\s+trinh\\b", " ")
 				.replaceAll("\\b(?:hoc\\s+)?lap\\s+trinh\\b", " ")
 				.replaceAll("\\b(?:tim\\s+kiem|tim|mua|muon|can|co\\s+ban|hien\\s+thi|gioi\\s+thieu|tu\\s+van|goi\\s+y|kiem\\s+tra)\\b", " ")
-				.replaceAll("\\b(?:giup\\s+toi|giup\\s+minh|giup\\s+em|cho\\s+toi|cho\\s+minh|cho\\s+em|giup)\\b", " ")
-				.replaceAll("\\b(?:san\\s+pham|sp|loai\\s+nao|mau\\s+nao|cai\\s+nao|bao\\s+nhieu|nhu\\s+the\\s+nao|ra\\s+sao|duoc\\s+khong|khong\\s+a|khong\\s+nhe)\\b", " ")
+				.replaceAll("\\b(?:giup\\s+toi|giup\\s+minh|giup\\s+em|cho\\s+toi|cho\\s+minh|cho\\s+em(?!\\s+be\\b)|cho\\s+hoi|giup)\\b", " ")
+				.replaceAll("\\bhien\\s+(?:tai|co|dang|nay|con)\\b", " ")
+				.replaceAll("\\bdang\\s+(?=(?:duoc|co|ban|mo\\s+ban|chay|hot|danh\\s+gia|giam|top|noi|ua\\s+chuong)\\b)", " ")
+				.replaceAll("\\b(?:bay\\s+gio|luc\\s+nay|hom\\s+nay|tren\\s+san|cua\\s+san|o\\s+day)\\b", " ")
+				.replaceAll("\\b(?:nhung|cac)\\s+(?=(?:san\\s+pham|sp|mon|mau|loai|cai|gi|nao|shop|cua\\s+hang|laptop|dien\\s+thoai|tai\\s+nghe|chuot|ban\\s+phim|man\\s+hinh|ao|quan|vay|giay|tui|sach|do)\\b)", " ")
+				.replaceAll("\\b(?:la\\s+nhung\\s+gi|gom\\s+nhung\\s+gi|co\\s+nhung\\s+gi|la\\s+gi|gom\\s+gi|nhung\\s+gi|co\\s+gi|cai\\s+gi|mon\\s+gi)\\b", " ")
+				.replaceAll("\\b(?:san\\s+pham|sp|loai\\s+nao|mau\\s+nao|cai\\s+nao|mon\\s+nao|bao\\s+nhieu|nhu\\s+the\\s+nao|ra\\s+sao|duoc\\s+khong|khong\\s+a|khong\\s+nhe)\\b", " ")
 				.replaceAll("\\b(?:(?:co\\s+)?danh\\s+gia\\s+(?:cao|tot)(?:\\s+nhat)?|(?:co\\s+)?rating\\s+cao(?:\\s+nhat)?|(?:co\\s+)?nhieu\\s+sao(?:\\s+nhat)?|sao\\s+cao(?:\\s+nhat)?)\\b", " ")
-				.replaceAll("\\b(?:ban\\s+chay\\s+nhat|ban\\s+chay|moi\\s+nhat|gia\\s+re|re\\s+nhat|gia\\s+thap(?:\\s+nhat)?|gia\\s+cao(?:\\s+nhat)?|dat\\s+nhat|gia\\s+tot|gia\\s+mem|chat\\s+luong|tot\\s+nhat|gia)\\b", " ")
-				.replaceAll("\\b(?:toi|minh|shop|ad|oi|nhe|nha|nao|duoc|hay)\\b", " ")
+				.replaceAll("\\b(?:ban\\s+chay\\s+nhat|ban\\s+chay|moi\\s+nhat|gia\\s+re|re\\s+nhat|gia\\s+thap(?:\\s+nhat)?|gia\\s+cao(?:\\s+nhat)?|dat\\s+nhat|gia\\s+tot|gia\\s+mem|chat\\s+luong|tot\\s+nhat|ua\\s+chuong(?:\\s+nhat)?|pho\\s+bien(?:\\s+nhat)?|gia)\\b", " ")
+				.replaceAll("\\b(?:shop\\s+oi|oi\\s+shop|chao\\s+shop|cam\\s+on\\s+shop|ad\\s+oi)\\b", " ")
+				.replaceAll("^(?:shop|ad)\\s+(?=(?:co\\s+ban|tim|cho|gui|xem|giup|tu\\s+van)\\b)|\\b(?:nhe|nha|voi|a)\\s+(?:shop|ad)\\s*$", " ")
+				.replaceAll("\\b(?:toi|minh|oi|nhe|nha|nao|duoc|hay)\\b", " ")
 				.replaceAll("\\bkhong\\s*$", " ")
 				.replaceAll("^\\s*(?:co|xem|xin)\\s+|\\s+(?:co|a)\\s*$", " ")
 				.replaceAll("[^a-z0-9\\s]", " ")
@@ -192,6 +199,17 @@ public class Tier2RuleParser {
 		}
 		String norm = VietnameseText.normalize(message);
 		return norm.contains("ban chay");
+	}
+
+	/**
+	 * True when user specifically asked to search or rank shops/stores (without a product keyword).
+	 */
+	public static boolean isShopOnlyRequest(ParsedQuery parsed) {
+		if (parsed == null || parsed.categoryId() != null || parsed.query() == null) {
+			return false;
+		}
+		String q = parsed.query().trim();
+		return q.equals("shop") || q.equals("cua hang");
 	}
 
 	/**
