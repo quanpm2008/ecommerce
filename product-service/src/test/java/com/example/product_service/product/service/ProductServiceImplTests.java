@@ -90,7 +90,6 @@ class ProductServiceImplTests {
                 auditTrail,
                 s3MediaStorage,
                 new ObjectMapper(),
-                publicProductSupport,
                 postgresSearchGateway,
                 productSearchOutbox
         );
@@ -170,32 +169,37 @@ class ProductServiceImplTests {
         UUID categoryId = UUID.randomUUID();
 
         Product hidden = Product.builder().productId(productId).sellerId(sellerId).status(ProductStatus.HIDDEN).build();
-        when(productRepository.findById(productId)).thenReturn(Optional.of(hidden));
+        when(productRepository.findDetailById(productId)).thenReturn(Optional.of(hidden));
         assertThrows(ProductNotFoundException.class, () -> service.getProductDetail(productId));
 
         Product selling = Product.builder()
                 .productId(productId)
                 .sellerId(sellerId)
                 .categoryId(categoryId)
+                .category(Category.builder().categoryId(categoryId).categoryName("Tech").build())
                 .productName("Điện thoại")
                 .priceVnd(100000L)
                 .status(ProductStatus.SELLING)
                 .media(List.of(MediaItem.builder().objectKey("a.jpg").mediaType(MediaType.IMAGE).sortOrder(1).isCover(true).build()))
                 .build();
-        when(productRepository.findById(productId)).thenReturn(Optional.of(selling));
-        when(identityClientAdapter.isSellerSellable(sellerId)).thenReturn(false);
+        when(productRepository.findDetailById(productId)).thenReturn(Optional.of(selling));
+        when(identityClientAdapter.requirePublicSeller(sellerId))
+                .thenThrow(new ProductNotFoundException("Seller unavailable"))
+                .thenReturn(SellerPublicDto.builder().sellerId(sellerId).sellerName("Shop").build());
         assertThrows(ProductNotFoundException.class, () -> service.getProductDetail(productId));
 
-        when(identityClientAdapter.isSellerSellable(sellerId)).thenReturn(true);
-        when(categoryRepository.findById(categoryId)).thenReturn(Optional.of(Category.builder().categoryId(categoryId).categoryName("Tech").build()));
         when(orderInventoryClientAdapter.getAvailabilityMap(List.of(productId))).thenReturn(Map.of(productId, 150));
-        when(reviewService.getProductReviewSummary(productId)).thenReturn(ReviewSummaryDto.builder().ratingAverage(4.5).ratingCount(2L).build());
-        when(identityClientAdapter.getSellerPublic(sellerId)).thenReturn(SellerPublicDto.builder().sellerId(sellerId).sellerName("Shop").build());
+        when(reviewService.getProductReviewSummaries(List.of(productId))).thenReturn(
+                Map.of(productId, ReviewSummaryDto.builder().ratingAverage(4.5).ratingCount(2L).build()));
 
         var detail = service.getProductDetail(productId);
         assertEquals(99, detail.getMaxPerOrder());
         assertEquals(150, detail.getAvailableQuantity());
-        verify(orderInventoryClientAdapter).getAvailabilityMap(List.of(productId));
+        assertEquals(4.5, detail.getRatingAverage());
+        assertEquals(2L, detail.getRatingCount());
+        assertEquals("Tech", detail.getCategory().getCategoryName());
+        verify(identityClientAdapter, never()).isSellerSellable(sellerId);
+        verify(identityClientAdapter, never()).getSellerPublic(sellerId);
         verify(orderInventoryClientAdapter, never()).getCachedAvailabilityMap(anyList());
     }
 

@@ -12,6 +12,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.List;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
@@ -44,10 +45,29 @@ public class PermissionResolver {
 		}
 		permissions.addAll(Permissions.BASELINE);
 		permissions.addAll(userRoles.findActivePermissionCodes(user.getUserId()));
-		if (profileBanned(user)) {
+		return restrictBanned(user, profileBanned(user), permissions);
+	}
+
+	AuthorizationGrants authorizationGrants(User user, boolean profileBanned) {
+		var roles = new TreeSet<String>();
+		var permissions = new TreeSet<>(Permissions.BASELINE);
+		for (var grant : userRoles.findActiveGrants(user.getUserId())) {
+			roles.add(grant.getRoleCode().name());
+			if (grant.getPermissionCode() != null) {
+				permissions.add(grant.getPermissionCode());
+			}
+		}
+		return new AuthorizationGrants(List.copyOf(roles), List.copyOf(restrictBanned(user, profileBanned, permissions)));
+	}
+
+	private static SortedSet<String> restrictBanned(User user, boolean profileBanned, SortedSet<String> permissions) {
+		if (profileBanned) {
 			permissions.retainAll(BannedAllowlist.of(user.getAccountType(), user.getAccessMode()));
 		}
 		return permissions;
+	}
+
+	record AuthorizationGrants(List<String> roles, List<String> permissions) {
 	}
 
 	/** Whether the account's Customer or Seller profile is banned (G-14), so a denial is {@code ACCOUNT_BANNED}. */

@@ -58,6 +58,8 @@ class InternalQueriesTests extends EndpointTestSupport {
 				.andExpect(jsonPath("$.data[*].sellable", contains(false, true, false)))
 				.andExpect(jsonPath("$.data[*].sellerRoleActive", contains(false, true, true)))
 				.andExpect(jsonPath("$.data[2].status").value("BANNED"))
+				.andExpect(jsonPath("$.data[1].sellerName").isNotEmpty())
+				.andExpect(jsonPath("$.data[2].sellerName").doesNotExist())
 				.andExpect(content().string(not(containsString("@example.test"))));
 	}
 
@@ -75,13 +77,22 @@ class InternalQueriesTests extends EndpointTestSupport {
 	void checkoutEligibilityNeedsPhoneAddressAndNoBan() throws Exception {
 		Session customer = customer();
 		String path = "/customers/" + customer.userId() + "/checkout-eligibility";
+		String preview = "/customers/" + customer.userId() + "/checkout-preview-context";
 
 		internal(HttpMethod.GET, path, null, ORDER_TOKEN, null).andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.hasPhone").value(true))
 				.andExpect(jsonPath("$.data.addressCount").value(0))
 				.andExpect(jsonPath("$.data.canCheckout").value(false));
 
-		createAddress(customer);
+		internal(HttpMethod.GET, preview, null, ORDER_TOKEN, null).andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.eligibility.addressCount").value(0))
+				.andExpect(jsonPath("$.data.defaultAddress").doesNotExist());
+		String addressId = createAddress(customer);
+		internal(HttpMethod.GET, preview, null, ORDER_TOKEN, null).andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.eligibility.addressCount").value(1))
+				.andExpect(jsonPath("$.data.defaultAddress.addressId").value(addressId))
+				.andExpect(jsonPath("$.data.defaultAddress.isDefault").value(true))
+				.andExpect(jsonPath("$.data.defaultAddress.wardName").isNotEmpty());
 		internal(HttpMethod.GET, path, null, ORDER_TOKEN, null)
 				.andExpect(jsonPath("$.data.addressCount").value(1))
 				.andExpect(jsonPath("$.data.canCheckout").value(true))
@@ -93,6 +104,7 @@ class InternalQueriesTests extends EndpointTestSupport {
 				.andExpect(jsonPath("$.data.customerStatus").value("BANNED"))
 				.andExpect(jsonPath("$.data.paymentBlocked").value(true))
 				.andExpect(jsonPath("$.data.canCheckout").value(false));
+		internal(HttpMethod.GET, preview, null, ORDER_TOKEN, null).andExpect(status().isForbidden());
 
 		internal(HttpMethod.GET, "/customers/" + pendingSeller().userId() + "/checkout-eligibility", null,
 				ORDER_TOKEN, null).andExpect(status().isNotFound());

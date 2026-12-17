@@ -12,12 +12,15 @@ import com.example.order_service.security.OrderAuthorization.CurrentUser;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Optional;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.function.BiFunction;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 @Service
@@ -40,26 +43,31 @@ public class BuyNowPreviewService {
 		this.cart = cart;
 	}
 
-	public Preview preview(CurrentUser customer, String bearer, UUID productId, int quantity) {
-		var customerContext = checkoutContext(customer, bearer);
+	public Preview preview(CurrentUser customer, UUID productId, int quantity) {
+		return withCheckoutContext(customer, () -> products.getProducts(List.of(productId)),
+				(context, matches) -> buyNowPreview(customer, productId, quantity, context, matches));
+	}
+
+	private Preview buyNowPreview(CurrentUser customer, UUID productId, int quantity, CheckoutContext customerContext,
+			List<ProductBatchClient.ProductInfo> matches) {
 		var blockers = customerContext.blockers();
 
 		List<Issue> issues = new ArrayList<>();
 		if (quantity > 99) {
 			issues.add(new Issue(productId, null, "QUANTITY_LIMIT_EXCEEDED", null));
 		}
-		var matches = products.getProducts(List.of(productId));
+		var product = matches.isEmpty() ? null : matches.getFirst();
+		Seller seller = product == null || !product.sellable() ? null
+				: identity.sellableSellers(List.of(product.sellerId())).get(product.sellerId());
 		List<PreviewOrder> orders = List.of();
 		long total = 0;
 		String quote = null;
-		if (matches.isEmpty() || !matches.getFirst().sellable() || !identity.sellerIsSellable(matches.getFirst().sellerId())) {
+		if (seller == null) {
 			issues.add(new Issue(productId, null, "PRODUCT_NOT_SELLABLE", null));
 		} else {
-			var product = matches.getFirst();
 			if (product.priceVnd() <= 0 || quantity > Long.MAX_VALUE / product.priceVnd()) {
 				throw new CheckoutIdentityClient.Unavailable();
 			}
-			Seller seller = identity.seller(product.sellerId());
 			int available = stock.availability(List.of(productId)).stream().findFirst()
 					.map(InventoryStockRepository.Availability::availableQuantity).orElse(0);
 			if (quantity > available) {
@@ -75,8 +83,12 @@ public class BuyNowPreviewService {
 		return new Preview("BUY_NOW", orders, 0, total, customerContext.address(), issues, blockers, quote != null, quote, true);
 	}
 
-	public Preview previewCart(CurrentUser customer, String bearer, List<UUID> cartItemIds) {
-		var customerContext = checkoutContext(customer, bearer);
+	public Preview previewCart(CurrentUser customer, List<UUID> cartItemIds) {
+		return withCheckoutContext(customer, () -> cartCatalog(customer, cartItemIds),
+				(context, catalog) -> cartPreview(customer, context, catalog));
+	}
+
+	private CartCatalog cartCatalog(CurrentUser customer, List<UUID> cartItemIds) {
 		var snapshot = cart.read(customer.userId(), cartItemIds);
 		var quantityByProduct = new LinkedHashMap<UUID, Integer>();
 		for (Line line : snapshot.items()) {
@@ -88,20 +100,25 @@ public class BuyNowPreviewService {
 		if (catalog.size() != productIds.size()) {
 			throw new CheckoutQuote.Unavailable();
 		}
-		var availability = stock.availability(productIds).stream().collect(Collectors.toMap(
+		return new CartCatalog(snapshot, quantityByProduct, catalog);
+	}
+
+	private Preview cartPreview(CurrentUser customer, CheckoutContext customerContext, CartCatalog cartCatalog) {
+		var snapshot = cartCatalog.snapshot();
+		var catalog = cartCatalog.products();
+		var quantityByProduct = cartCatalog.quantities();
+		var availability = stock.availability(List.copyOf(quantityByProduct.keySet())).stream().collect(Collectors.toMap(
 				InventoryStockRepository.Availability::productId, InventoryStockRepository.Availability::availableQuantity));
-		var sellers = new HashMap<UUID, Optional<Seller>>();
+		var sellers = identity.sellableSellers(catalog.values().stream().filter(ProductBatchClient.ProductInfo::sellable)
+				.map(ProductBatchClient.ProductInfo::sellerId).distinct().toList());
 		var groups = new LinkedHashMap<Seller, List<Item>>();
 		var issues = new ArrayList<Issue>();
 		var quoteLines = new ArrayList<CheckoutQuote.CartLine>();
 		try {
 			for (Line line : snapshot.items()) {
 				var product = catalog.get(line.productId());
-				var seller = product.sellable()
-						? sellers.computeIfAbsent(product.sellerId(), id -> identity.sellerIsSellable(id)
-								? Optional.of(identity.seller(id)) : Optional.<Seller>empty())
-						: Optional.<Seller>empty();
-				if (seller.isEmpty()) {
+				var seller = product.sellable() ? sellers.get(product.sellerId()) : null;
+				if (seller == null) {
 					issues.add(new Issue(line.productId(), line.cartItemId(), "PRODUCT_NOT_SELLABLE", null));
 					continue;
 				}
@@ -113,7 +130,7 @@ public class BuyNowPreviewService {
 					throw new CheckoutQuote.Unavailable();
 				}
 				long lineTotal = Math.multiplyExact(product.priceVnd(), line.quantity());
-				groups.computeIfAbsent(seller.orElseThrow(), ignored -> new ArrayList<>()).add(new Item(line.productId(),
+				groups.computeIfAbsent(seller, ignored -> new ArrayList<>()).add(new Item(line.productId(),
 						product.productName(), product.coverImageUrl(), product.priceVnd(), line.quantity(), lineTotal));
 				quoteLines.add(new CheckoutQuote.CartLine(line.cartItemId(), line.productId(), line.quantity(),
 						line.rowVersion(), product.sellerId(), product.priceVnd()));
@@ -130,15 +147,36 @@ public class BuyNowPreviewService {
 		}
 	}
 
-	private CheckoutContext checkoutContext(CurrentUser customer, String bearer) {
-		var eligibility = identity.eligibility(customer.userId());
+	private <T> Preview withCheckoutContext(CurrentUser customer, Supplier<T> catalog,
+			BiFunction<CheckoutContext, T, Preview> preview) {
+		var catalogRead = new FutureTask<>(catalog::get);
+		Thread.startVirtualThread(catalogRead);
+		try {
+			var context = checkoutContext(customer);
+			return preview.apply(context, catalogRead.get());
+		} catch (InterruptedException interrupted) {
+			Thread.currentThread().interrupt();
+			throw new CheckoutQuote.Unavailable();
+		} catch (ExecutionException failed) {
+			if (failed.getCause() instanceof RuntimeException error) {
+				throw error;
+			}
+			if (failed.getCause() instanceof Error error) {
+				throw error;
+			}
+			throw new IllegalStateException(failed.getCause());
+		} finally {
+			catalogRead.cancel(true);
+		}
+	}
+
+	private CheckoutContext checkoutContext(CurrentUser customer) {
+		var identityContext = identity.previewContext(customer.userId());
+		var eligibility = identityContext.eligibility();
 		if (eligibility.authzVersion() != customer.authzVersion()) {
 			throw new CheckoutIdentityClient.Unavailable();
 		}
-		Address address = identity.defaultAddress(bearer);
-		if ((address != null) != (eligibility.addressCount() > 0)) {
-			throw new CheckoutIdentityClient.Unavailable();
-		}
+		Address address = identityContext.defaultAddress();
 		List<Blocker> blockers = new ArrayList<>();
 		if (eligibility.paymentBlocked() || !"ACTIVE".equals(eligibility.customerStatus())
 				|| !"ACTIVE".equals(eligibility.userStatus())) {
@@ -155,6 +193,9 @@ public class BuyNowPreviewService {
 	}
 
 	private record CheckoutContext(Address address, List<Blocker> blockers) {}
+
+	private record CartCatalog(CartCheckoutItemsClient.Snapshot snapshot, Map<UUID, Integer> quantities,
+			Map<UUID, ProductBatchClient.ProductInfo> products) {}
 
 	public record Preview(String source, List<PreviewOrder> orders, long shippingFeeVnd, long totalAmountVnd,
 			Address defaultAddress, List<Issue> issues, List<Blocker> blockers, boolean canPlaceOrder, String quoteToken,

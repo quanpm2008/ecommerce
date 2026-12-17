@@ -7,6 +7,7 @@ import org.springframework.http.HttpMethod;
 import java.util.UUID;
 
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -76,6 +77,25 @@ class AdminReadEndpointsTests extends EndpointTestSupport {
 				.andExpect(content().string(not(containsString("$2a$"))));
 		call(HttpMethod.GET, "/admin/customers/" + UUID.randomUUID(), null, admin.accessToken())
 				.andExpect(status().isNotFound());
+	}
+
+	@Test
+	void customerLookupKeepsAdminPermissionAndReadsNoModerationObligations() throws Exception {
+		Session admin = admin();
+		Session first = customer();
+		Session second = customer();
+		String query = """
+				{"customerIds":["%s","%s","%s"]}
+				""".formatted(first.userId(), second.userId(), UUID.randomUUID());
+		obligations.setAvailable(false);
+		call(HttpMethod.POST, "/admin/customers/lookup", query, admin.accessToken())
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[*].email", containsInAnyOrder(first.email(), second.email())))
+				.andExpect(jsonPath("$.data[0].fullName").isNotEmpty())
+				.andExpect(jsonPath("$.data[0].banImpact").doesNotExist());
+		call(HttpMethod.POST, "/admin/customers/lookup", query, first.accessToken()).andExpect(status().isForbidden());
+		call(HttpMethod.POST, "/admin/customers/lookup", "{\"customerIds\":[]}", admin.accessToken())
+				.andExpect(status().isBadRequest());
 	}
 
 	@Test

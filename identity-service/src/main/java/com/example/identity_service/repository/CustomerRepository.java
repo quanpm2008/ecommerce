@@ -9,10 +9,26 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 public interface CustomerRepository extends JpaRepository<Customer, UUID> {
+
+	@Query("select c from Customer c join fetch c.user where c.customerId = :customerId")
+	Optional<Customer> findWithUserById(UUID customerId);
+
+	interface ContactSummary {
+		UUID getUserId();
+		String getFullName();
+		String getEmail();
+	}
+
+	@Query("""
+			select u.userId as userId, u.fullName as fullName, u.email as email
+			from Customer c join c.user u where c.customerId in :customerIds
+			""")
+	List<ContactSummary> findContactSummaries(List<UUID> customerIds);
 
 	/** Serializes address-book changes of one customer, so the address limit holds under concurrent requests. */
 	@Lock(LockModeType.PESSIMISTIC_WRITE)

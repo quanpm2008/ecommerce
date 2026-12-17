@@ -184,10 +184,11 @@ public class BuyNowPayService {
 			throw new BuyNowPayRejected(503, "SERVICE_UNAVAILABLE");
 		}
 		var seller = sellers.computeIfAbsent(item.sellerId(), sellerId -> {
-			if (!identity.sellerIsSellable(sellerId)) {
+			Seller verified = identity.sellableSellers(List.of(sellerId)).get(sellerId);
+			if (verified == null) {
 				throw new BuyNowPayRejected(409, "CHECKOUT_ITEMS_INVALID");
 			}
-			return identity.seller(sellerId);
+			return verified;
 		});
 		return new Line(item.productId(), seller.sellerId(), seller.sellerName(), item.productName(), item.coverImageUrl(),
 				item.priceVnd(), quantity, sourceCartItemId);

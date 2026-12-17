@@ -18,6 +18,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Pageable;
@@ -79,6 +80,17 @@ public class AdminController {
 	@PreAuthorize("hasAuthority('operations:read:any')")
 	ApiResponse<AdminViews.CustomerAdminView> customer(@PathVariable UUID customerId) {
 		return ApiResponse.of(directory.customer(customerId));
+	}
+
+	@Operation(summary = "Look up customer contact summaries for orders",
+			description = "1–100 customer IDs. Unknown IDs are omitted. Returns only ID, full name and email.")
+	@PostMapping("/customers/lookup")
+	@PreAuthorize("hasAuthority('operations:read:any')")
+	ApiResponse<List<AdminDirectory.CustomerSummary>> customerSummaries(@Valid @RequestBody CustomerLookup request) {
+		return ApiResponse.of(directory.customerSummaries(request.customerIds()));
+	}
+
+	record CustomerLookup(@NotNull @Size(min = 1, max = 100) List<@NotNull UUID> customerIds) {
 	}
 
 	@Operation(summary = "List sellers, including applications", description = "`q` matches shop name, email or "

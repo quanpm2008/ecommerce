@@ -1,5 +1,7 @@
 package com.example.identity_service.repository;
 
+import com.example.identity_service.entity.Customer;
+import com.example.identity_service.entity.Seller;
 import com.example.identity_service.entity.User;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -15,6 +17,20 @@ public interface UserRepository extends JpaRepository<User, UUID> {
 	Optional<User> findByEmail(String email);
 
 	Optional<User> findByGoogleSubject(String googleSubject);
+
+	interface AuthorizationAccount {
+		User getAccount();
+		Customer getCustomer();
+		Seller getSeller();
+	}
+
+	@Query("""
+			select u as account, c as customer, s as seller from User u
+			left join Customer c on c.customerId = u.userId
+			left join Seller s on s.sellerId = u.userId
+			where u.userId = :userId
+			""")
+	Optional<AuthorizationAccount> findAuthorizationAccount(UUID userId);
 
 	boolean existsByEmail(String email);
 

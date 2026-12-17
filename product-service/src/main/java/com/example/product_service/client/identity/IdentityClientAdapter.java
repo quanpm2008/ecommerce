@@ -5,6 +5,7 @@ import com.example.product_service.client.identity.dto.SellerStatusDto;
 import com.example.product_service.common.response.ApiResponse;
 import com.example.product_service.media.common.MediaPurpose;
 import com.example.product_service.product.dto.SellerPublicDto;
+import com.example.product_service.product.exception.ProductNotFoundException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
@@ -189,6 +190,24 @@ public class IdentityClientAdapter {
         }
         Map<UUID, Boolean> map = getSellableMap(List.of(sellerId));
         return Boolean.TRUE.equals(map.get(sellerId));
+    }
+
+    /** Identity's public seller detail only returns sellers that currently satisfy G-06. */
+    public SellerPublicDto requirePublicSeller(UUID sellerId) {
+        try {
+            var response = identityClient.getSellerPublic(sellerId);
+            var seller = response == null ? null : response.getData();
+            if (seller == null || !sellerId.equals(seller.getSellerId())
+                    || seller.getSellerName() == null || seller.getSellerName().isBlank()) {
+                throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_UNAVAILABLE");
+            }
+            return seller;
+        } catch (FeignException failure) {
+            if (failure.status() == 404) {
+                throw new ProductNotFoundException("Sản phẩm không còn bán hoặc không tồn tại");
+            }
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "SERVICE_UNAVAILABLE", failure);
+        }
     }
 
     public SellerPublicDto getSellerPublic(UUID sellerId) {

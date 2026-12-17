@@ -33,6 +33,11 @@ class OrderReadPostgresTests extends PayHttpTestSupport {
         var admin = read(ADMIN, "/api/v1/orders/admin/orders?orderId=" + id);
         assertThat(admin.statusCode()).isEqualTo(200);
         assertThat(body(admin).path("data").get(0).path("customerName").asString()).isEqualTo("Buyer Profile");
+        int callsBefore = ADMIN_CUSTOMER_LOOKUPS.get();
+        var page = read(ADMIN, "/api/v1/orders/admin/orders?size=100");
+        assertThat(page.statusCode()).isEqualTo(200);
+        assertThat(body(page).path("data").size()).isGreaterThanOrEqualTo(2);
+        assertThat(ADMIN_CUSTOMER_LOOKUPS.get() - callsBefore).isEqualTo(1);
         var detail = body(read(ADMIN, "/api/v1/orders/admin/orders/" + id)).path("data");
         assertThat(detail.path("customer").path("customerId").asString()).isEqualTo(own.customer().toString());
         assertThat(detail.path("customer").path("email").asString()).isEqualTo("buyer@example.test");

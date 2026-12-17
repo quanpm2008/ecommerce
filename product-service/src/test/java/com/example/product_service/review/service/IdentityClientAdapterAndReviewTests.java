@@ -8,6 +8,7 @@ import com.example.product_service.client.order.dto.ReviewEligibilityDto;
 import com.example.product_service.common.response.ApiResponse;
 import com.example.product_service.media.common.MediaPurpose;
 import com.example.product_service.product.exception.ProductMediaInvalidException;
+import com.example.product_service.product.exception.ProductNotFoundException;
 import com.example.product_service.product.repository.ProductRepository;
 import com.example.product_service.review.dto.CreateReviewRequest;
 import com.example.product_service.review.dto.ReviewSummaryDto;
@@ -20,6 +21,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
+import feign.FeignException;
 
 import java.util.List;
 import java.util.Map;
@@ -31,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -123,6 +126,40 @@ class IdentityClientAdapterAndReviewTests {
         assertEquals("Shop A", names.get(firstId));
         assertEquals("Shop B", names.get(lastId));
         verify(identityClient, times(2)).getSellerPublicSummaries(anyList());
+    }
+
+    @Test
+    void publicSellerRequiresCurrentVisibilityAndDistinguishesUpstreamFailure() {
+        var adapter = new IdentityClientAdapter(identityClient);
+        var sellerId = UUID.randomUUID();
+        var missing = mock(FeignException.class);
+        var unavailable = mock(FeignException.class);
+        when(missing.status()).thenReturn(404);
+        when(unavailable.status()).thenReturn(503);
+        when(identityClient.getSellerPublic(sellerId)).thenThrow(missing).thenThrow(unavailable);
+
+        assertThrows(ProductNotFoundException.class, () -> adapter.requirePublicSeller(sellerId));
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE,
+                assertThrows(ResponseStatusException.class, () -> adapter.requirePublicSeller(sellerId)).getStatusCode());
+        verify(identityClient, never()).getSellerStatuses(anyList());
+    }
+
+    @Test
+    void ratingSummaryUsesCountsWeightedByStarAndIncludesEmptyBuckets() {
+        var reviews = new ReviewServiceImpl(reviewRepository, productRepository, orderInventoryClientAdapter, productSearchOutbox);
+        var product = UUID.randomUUID();
+        var five = mock(ReviewRepository.StarCount.class);
+        var three = mock(ReviewRepository.StarCount.class);
+        when(five.getRating()).thenReturn(5);
+        when(five.getTotal()).thenReturn(2L);
+        when(three.getRating()).thenReturn(3);
+        when(three.getTotal()).thenReturn(1L);
+        when(reviewRepository.countReviewsGroupedByStar(product)).thenReturn(List.of(five, three));
+
+        var summary = reviews.getProductReviewSummary(product);
+        assertEquals(4.3, summary.getRatingAverage());
+        assertEquals(3L, summary.getRatingCount());
+        assertEquals(Map.of("1", 0L, "2", 0L, "3", 1L, "4", 0L, "5", 2L), summary.getCountByStar());
     }
 
     @Test

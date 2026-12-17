@@ -123,24 +123,24 @@ public class ReviewServiceImpl implements ReviewService {
     @Transactional(readOnly = true)
     public ReviewSummaryDto getProductReviewSummary(UUID productId) {
 
-        Double avg = reviewRepository.calculateAverageRatingByProductId(productId);
-        long count = reviewRepository.countByProductId(productId);
-
         Map<String, Long> countByStar = new HashMap<>();
         for (int i = 1; i <= 5; i++) {
             countByStar.put(String.valueOf(i), 0L);
         }
 
-        List<Object[]> starGroups = reviewRepository.countReviewsGroupedByStar(productId);
-        for (Object[] row : starGroups) {
-            Integer s = (Integer) row[0];
-            Long c = (Long) row[1];
-            if (s != null && s >= 1 && s <= 5) {
+        long count = 0;
+        long totalStars = 0;
+        for (var group : reviewRepository.countReviewsGroupedByStar(productId)) {
+            int s = group.getRating();
+            long c = group.getTotal();
+            count += c;
+            totalStars += s * c;
+            if (s >= 1 && s <= 5) {
                 countByStar.put(String.valueOf(s), c);
             }
         }
 
-        double roundedAvg = roundOneDecimal(avg);
+        double roundedAvg = count == 0 ? 0.0 : roundOneDecimal((double) totalStars / count);
 
         return ReviewSummaryDto.builder()
                 .ratingAverage(roundedAvg)

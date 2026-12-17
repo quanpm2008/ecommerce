@@ -97,6 +97,10 @@ public class AddressService {
 	}
 
 	private Address view(CustomerAddress address, UUID defaultId) {
+		return view(address, defaultId, regions);
+	}
+
+	static Address view(CustomerAddress address, UUID defaultId, RegionCatalog regions) {
 		RegionCatalog.Names names = regions.names(address.getProvinceCode(), address.getWardCode())
 				.orElse(new RegionCatalog.Names(null, null));
 		return new Address(address.getAddressId(), address.getRecipientName(), address.getRecipientPhone(),

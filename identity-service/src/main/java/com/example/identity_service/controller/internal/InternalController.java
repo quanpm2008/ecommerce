@@ -27,6 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 import java.util.UUID;
 
+import static com.example.identity_service.exception.ErrorCode.ACCOUNT_BANNED;
 import static com.example.identity_service.exception.ErrorCode.INVALID_REGION;
 import static com.example.identity_service.exception.ErrorCode.NOT_FOUND;
 import static com.example.identity_service.exception.ErrorCode.REGION_SOURCE_UNAVAILABLE;
@@ -67,7 +68,7 @@ public class InternalController {
 	}
 
 	@Operation(summary = "Seller statuses", description = "1–100 ids, comma-separated. One entry per known id in "
-			+ "request order; `sellable` is G-06. No personal data.")
+			+ "request order; `sellable` is G-06. Includes the public shop name only for sellable shops.")
 	@GetMapping("/sellers/status")
 	@PreAuthorize("hasAnyAuthority('service:product-service', 'service:cart-service', 'service:order-service', "
 			+ "'service:finance-service')")
@@ -98,6 +99,15 @@ public class InternalController {
 	@PreAuthorize("hasAnyAuthority('service:order-service', 'service:payment-service')")
 	ApiResponse<InternalQueries.CheckoutEligibility> checkoutEligibility(@PathVariable UUID customerId) {
 		return ApiResponse.of(queries.checkoutEligibility(customerId));
+	}
+
+	@Operation(summary = "Checkout preview customer context",
+			description = "Current eligibility and the default delivery address (null for an empty address book).")
+	@ErrorCodes({ NOT_FOUND, ACCOUNT_BANNED })
+	@GetMapping("/customers/{customerId}/checkout-preview-context")
+	@PreAuthorize("hasAuthority('service:order-service')")
+	ApiResponse<InternalQueries.CheckoutPreviewContext> checkoutPreviewContext(@PathVariable UUID customerId) {
+		return ApiResponse.of(queries.checkoutPreviewContext(customerId));
 	}
 
 	@Operation(summary = "Address snapshot for an order", description = "Complete, with region names. Another "

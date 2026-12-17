@@ -118,6 +118,7 @@ abstract class PayHttpTestSupport extends OrderPostgresTestSupport {
 	static final UUID READ_ADMIN = UUID.randomUUID();
 	static final Map<UUID, Long> PRICES = new ConcurrentHashMap<>();
 	static final Map<UUID, UUID> ADDRESSES = new ConcurrentHashMap<>();
+	static final AtomicInteger ADMIN_CUSTOMER_LOOKUPS = new AtomicInteger();
 	static final AtomicReference<UUID> lastTouch = new AtomicReference<>();
 	static final AtomicReference<Boolean> touchSawCommit = new AtomicReference<>();
 	static final AtomicInteger touchStatus = new AtomicInteger(200);
@@ -229,14 +230,17 @@ abstract class PayHttpTestSupport extends OrderPostgresTestSupport {
 			var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
 			server.createContext("/.well-known/jwks.json", x -> respond(x, 200, new JWKSet(KEY.toPublicJWK()).toJSONObject()));
 			server.createContext("/internal/v1/identity/auth/authorization-context", PayHttpTestSupport::authorize);
-			server.createContext("/api/v1/identity/admin/customers/", x -> {
-				String path = x.getRequestURI().getPath();
-				data(x, Map.of("user", Map.of("userId", path.substring(path.lastIndexOf('/') + 1),
-						"fullName", "Buyer Profile", "email", "buyer@example.test")));
+			server.createContext("/api/v1/identity/admin/customers/lookup", x -> {
+				ADMIN_CUSTOMER_LOOKUPS.incrementAndGet();
+				var contacts = new ArrayList<Map<String, String>>();
+				for (var id : JSON.readTree(x.getRequestBody()).path("customerIds")) {
+					contacts.add(Map.of("userId", id.asString(), "fullName", "Buyer Profile", "email", "buyer@example.test"));
+				}
+				data(x, contacts);
 			});
 			server.createContext("/internal/v1/identity/customers/", PayHttpTestSupport::customerData);
-			server.createContext("/internal/v1/identity/sellers/status", x -> data(x, List.of(Map.of("sellerId", SELLER, "sellable", true))));
-			server.createContext("/api/v1/identity/sellers/", x -> data(x, Map.of("sellerId", SELLER, "sellerName", "Shop test")));
+			server.createContext("/internal/v1/identity/sellers/status", x -> data(x,
+					List.of(Map.of("sellerId", SELLER, "sellable", true, "sellerName", "Shop test"))));
 			server.createContext("/internal/v1/products/batch", PayHttpTestSupport::productData);
 			server.createContext("/internal/v1/identity/sellers/sale-evidence", x -> saleEvidence(x, identityEvidence));
 			server.createContext("/internal/v1/products/sale-evidence", x -> saleEvidence(x, productEvidence));
@@ -321,6 +325,18 @@ abstract class PayHttpTestSupport extends OrderPostgresTestSupport {
 		if (path[6].equals("checkout-eligibility")) {
 			data(x, Map.of("userId", customer, "userStatus", "ACTIVE", "customerStatus", "ACTIVE", "paymentBlocked", false,
 					"hasPhone", true, "addressCount", 1, "canCheckout", true, "authzVersion", 1));
+		} else if (path[6].equals("checkout-preview-context")) {
+			var address = ADDRESSES.entrySet().stream().filter(entry -> entry.getValue().equals(customer)).findFirst();
+			var eligibility = Map.of("userId", customer, "userStatus", "ACTIVE", "customerStatus", "ACTIVE",
+					"paymentBlocked", false, "hasPhone", true, "addressCount", address.isPresent() ? 1 : 0,
+					"canCheckout", address.isPresent(), "authzVersion", 1);
+			var context = new java.util.HashMap<String, Object>();
+			context.put("eligibility", eligibility);
+			address.ifPresent(entry -> context.put("defaultAddress", Map.of("addressId", entry.getKey(),
+					"recipientName", "Receiver", "recipientPhone", "0900000000", "provinceCode", "01",
+					"provinceName", "Province", "wardCode", "00001", "wardName", "Ward", "addressDetail", "Address",
+					"isDefault", true, "createdAt", "2026-11-21T00:00:00Z")));
+			data(x, context);
 		} else if (path.length == 9 && path[8].equals("touch")) {
 			UUID session = UUID.fromString(JSON.readTree(x.getRequestBody()).path("checkoutSessionId").asString());
 			lastTouch.set(session);

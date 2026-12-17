@@ -21,7 +21,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class PreviewOutboundHttpContractTests {
 	private static final JsonMapper JSON = JsonMapper.builder().build();
-	private static final String ADDRESSES = "/api/v1/identity/customers/me/addresses";
 	private static final String PRODUCT_BATCH = "/internal/v1/products/batch";
 	private final AtomicReference<Request> request = new AtomicReference<>();
 	private HttpServer server;
@@ -43,22 +42,29 @@ class PreviewOutboundHttpContractTests {
 	}
 
 	@Test
-	void readsOnlyTheDefaultFromTheCustomerAddressBook() {
+	void readsEligibilityAndDefaultAddressInOneServiceCall() {
+		UUID customer = UUID.randomUUID();
 		UUID defaultId = UUID.randomUUID();
-		reply(ADDRESSES, Map.of("data", List.of(address(UUID.randomUUID(), false), address(defaultId, true)),
-				"meta", Map.of("maxAddresses", 3)));
+		replyContext(customer, address(defaultId, true));
 
-		assertThat(identity.defaultAddress("customer-token").addressId()).isEqualTo(defaultId);
-		assertThat(request.get()).isEqualTo(new Request("GET", "Bearer customer-token", null, null));
+		assertThat(identity.previewContext(customer).defaultAddress().addressId()).isEqualTo(defaultId);
+		assertThat(request.get()).isEqualTo(new Request("GET", null, "order-to-identity", null));
 	}
 
 	@Test
-	void rejectsAmbiguousDefaultAddress() {
-		reply(ADDRESSES, Map.of("data", List.of(address(UUID.randomUUID(), true), address(UUID.randomUUID(), true)),
-				"meta", Map.of("maxAddresses", 3)));
+	void rejectsAddressNotMarkedAsDefault() {
+		UUID customer = UUID.randomUUID();
+		replyContext(customer, address(UUID.randomUUID(), false));
 
-		assertThatThrownBy(() -> identity.defaultAddress("customer-token"))
+		assertThatThrownBy(() -> identity.previewContext(customer))
 				.isInstanceOf(CheckoutIdentityClient.Unavailable.class);
+	}
+
+	private void replyContext(UUID customer, Map<String, ?> defaultAddress) {
+		var eligibility = Map.of("userId", customer, "userStatus", "ACTIVE", "customerStatus", "ACTIVE",
+				"paymentBlocked", false, "hasPhone", true, "addressCount", 2, "canCheckout", true, "authzVersion", 4);
+		reply("/internal/v1/identity/customers/" + customer + "/checkout-preview-context",
+				Map.of("data", Map.of("eligibility", eligibility, "defaultAddress", defaultAddress)));
 	}
 
 	@Test

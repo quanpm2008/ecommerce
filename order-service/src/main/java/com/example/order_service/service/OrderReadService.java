@@ -20,12 +20,13 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
@@ -70,10 +71,10 @@ public class OrderReadService {
 				items.findByOrderIdInOrderByProductId(page.getContent().stream().map(Order::getOrderId).toList()).stream()
 						.collect(Collectors.groupingBy(OrderItem::getOrderId));
 		var refunds = view == View.SELLER ? Map.<UUID, PaymentCheckoutClient.Refund>of() : refunds(page.getContent());
-		var names = view == View.ADMIN ? page.stream().map(Order::getCustomerId).distinct()
-				.collect(Collectors.toMap(Function.identity(), id -> customer(id, bearer).fullName())) : Map.<UUID, String>of();
+		var customers = view == View.ADMIN ? customers(page.stream().map(Order::getCustomerId).distinct().toList(), bearer)
+				: Map.<UUID, OrderAdminIdentityClient.User>of();
 		var data = page.stream().map(order -> summary(view, order, lines.getOrDefault(order.getOrderId(), List.of()),
-				refunds.get(order.getOrderId()), names.get(order.getCustomerId()))).toList();
+				refunds.get(order.getOrderId()), view == View.ADMIN ? customers.get(order.getCustomerId()).fullName() : null)).toList();
 		return Map.of("data", data, "meta", Map.of("page", filters.page(), "size", filters.size(),
 				"totalItems", page.getTotalElements(), "totalPages", page.getTotalPages()));
 	}
@@ -81,7 +82,7 @@ public class OrderReadService {
 	public Map<String, Object> adminDetail(UUID id, String bearer) {
 		Order order = orders.findById(id).orElseThrow(() -> new Rejected(404, "NOT_FOUND", null));
 		var session = sessions.findById(order.getCheckoutSessionId()).orElseThrow(OrderReadService::unavailable);
-		var customer = customer(order.getCustomerId(), bearer);
+		var customer = customers(List.of(order.getCustomerId()), bearer).get(order.getCustomerId());
 		var data = details.admin(order);
 		data.put("customer", new Customer(customer.userId(), customer.fullName(), customer.email()));
 		String status = session.getCloseReason() == null ? session.getStatus().name() : session.getCloseReason().name();
@@ -246,14 +247,27 @@ public class OrderReadService {
 		return result;
 	}
 
-	private OrderAdminIdentityClient.User customer(UUID id, String bearer) {
+	private Map<UUID, OrderAdminIdentityClient.User> customers(List<UUID> ids, String bearer) {
+		if (ids.isEmpty()) {
+			return Map.of();
+		}
 		try {
-			var result = identity.customer(id, bearer);
-			if (result == null || result.data() == null || result.data().user() == null
-					|| !id.equals(result.data().user().userId()) || result.data().user().fullName() == null) {
+			var result = identity.customers(new OrderAdminIdentityClient.CustomerLookup(ids), bearer);
+			if (result == null || result.data() == null) {
 				throw unavailable();
 			}
-			return result.data().user();
+			var remaining = new HashSet<>(ids);
+			var customers = new HashMap<UUID, OrderAdminIdentityClient.User>();
+			for (var user : result.data()) {
+				if (user == null || !remaining.remove(user.userId()) || user.fullName() == null || user.email() == null) {
+					throw unavailable();
+				}
+				customers.put(user.userId(), user);
+			}
+			if (!remaining.isEmpty()) {
+				throw unavailable();
+			}
+			return customers;
 		} catch (FeignException failure) {
 			throw unavailable();
 		}

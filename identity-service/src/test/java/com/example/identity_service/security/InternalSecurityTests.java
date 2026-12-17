@@ -37,6 +37,7 @@ class InternalSecurityTests extends EndpointTestSupport {
 		Session customer = customer();
 		String contact = "/users/" + customer.userId() + "/contact";
 		String eligibility = "/customers/" + customer.userId() + "/checkout-eligibility";
+		String checkoutPreview = "/customers/" + customer.userId() + "/checkout-preview-context";
 
 		internal(HttpMethod.GET, contact, null, NOTIFICATION_TOKEN, null).andExpect(status().isOk());
 		internal(HttpMethod.GET, contact, null, ORDER_TOKEN, null).andExpect(status().isForbidden())
@@ -44,6 +45,8 @@ class InternalSecurityTests extends EndpointTestSupport {
 		internal(HttpMethod.GET, contact, null, GATEWAY_TOKEN, null).andExpect(status().isForbidden());
 		internal(HttpMethod.GET, eligibility, null, ORDER_TOKEN, null).andExpect(status().isOk());
 		internal(HttpMethod.GET, eligibility, null, NOTIFICATION_TOKEN, null).andExpect(status().isForbidden());
+		internal(HttpMethod.GET, checkoutPreview, null, ORDER_TOKEN, null).andExpect(status().isOk());
+		internal(HttpMethod.GET, checkoutPreview, null, NOTIFICATION_TOKEN, null).andExpect(status().isForbidden());
 		internal(HttpMethod.GET, "/sellers/status?ids=" + UUID.randomUUID(), null, GATEWAY_TOKEN, null)
 				.andExpect(status().isForbidden());
 		internal(HttpMethod.GET, "/sellers/public?ids=" + UUID.randomUUID(), null, PRODUCT_TOKEN, null)

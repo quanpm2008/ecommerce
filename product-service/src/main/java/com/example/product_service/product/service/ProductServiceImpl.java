@@ -65,7 +65,6 @@ public class ProductServiceImpl implements ProductService {
     private final AdminAuditTrail auditTrail;
     private final S3MediaStorage s3MediaStorage;
     private final com.fasterxml.jackson.databind.ObjectMapper objectMapper;
-    private final PublicProductSupport publicProductSupport;
     private final ProductSearchGateway productSearchGateway;
     private final ProductSearchOutbox productSearchOutbox;
 
@@ -87,21 +86,20 @@ public class ProductServiceImpl implements ProductService {
     }
 
     @Override
-    @Transactional(readOnly = true)
     public ProductDetailResponse getProductDetail(UUID productId) {
 
-        Product p = publicProductSupport.requireSellablePublicProduct(productId);
+        Product p = productRepository.findDetailById(productId)
+                .filter(product -> product.getStatus() == ProductStatus.SELLING)
+                .orElseThrow(() -> new ProductNotFoundException("Sản phẩm không còn bán hoặc không tồn tại: " + productId));
 
-        Category category = categoryRepository.findById(p.getCategoryId())
-                .orElse(Category.builder().categoryId(p.getCategoryId()).categoryName("Danh mục").build());
-
-        Map<UUID, Integer> availabilityMap = orderInventoryClientAdapter.isDetailCacheEnabled()
+        var seller = RequestContextAsync.supplyAsync(() -> identityClientAdapter.requirePublicSeller(p.getSellerId()));
+        var availability = RequestContextAsync.supplyAsync(() -> orderInventoryClientAdapter.isDetailCacheEnabled()
                 ? orderInventoryClientAdapter.getCachedAvailabilityMap(List.of(productId))
-                : orderInventoryClientAdapter.getAvailabilityMap(List.of(productId));
-        int availableQty = availabilityMap.getOrDefault(productId, 0);
-
-        ReviewSummaryDto reviewSummary = reviewService.getProductReviewSummary(productId);
-        SellerPublicDto sellerPublic = identityClientAdapter.getSellerPublic(p.getSellerId());
+                : orderInventoryClientAdapter.getAvailabilityMap(List.of(productId)));
+        ReviewSummaryDto reviewSummary = reviewService.getProductReviewSummaries(List.of(productId)).get(productId);
+        SellerPublicDto sellerPublic = RequestContextAsync.await(seller);
+        int availableQty = RequestContextAsync.await(availability).getOrDefault(productId, 0);
+        Category category = p.getCategory();
 
         return ProductDetailResponse.builder()
                 .productId(p.getProductId())
@@ -113,8 +111,8 @@ public class ProductServiceImpl implements ProductService {
                 .stockStatus(availableQty > 0 ? "IN_STOCK" : "OUT_OF_STOCK")
                 .description(p.getDescription())
                 .category(CategorySummaryDto.builder()
-                        .categoryId(category.getCategoryId())
-                        .categoryName(category.getCategoryName())
+                        .categoryId(p.getCategoryId())
+                        .categoryName(category == null ? "Danh mục" : category.getCategoryName())
                         .build())
                 .media(p.getMedia())
                 .availableQuantity(availableQty)

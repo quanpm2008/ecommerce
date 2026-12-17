@@ -6,6 +6,7 @@ import org.springframework.web.context.request.RequestContextHolder;
 
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.Supplier;
@@ -18,6 +19,17 @@ public final class RequestContextAsync {
     private static final ExecutorService EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
 
     private RequestContextAsync() {
+    }
+
+    public static <T> T await(CompletableFuture<T> future) {
+        try {
+            return future.join();
+        } catch (CompletionException failed) {
+            if (failed.getCause() instanceof RuntimeException error) {
+                throw error;
+            }
+            throw failed;
+        }
     }
 
     public static <T> CompletableFuture<T> supplyAsync(Supplier<T> supplier) {

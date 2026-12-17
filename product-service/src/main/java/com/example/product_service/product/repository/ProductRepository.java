@@ -10,10 +10,14 @@ import org.springframework.data.jpa.repository.Query;
 
 import org.springframework.data.domain.Pageable;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface ProductRepository extends JpaRepository<Product, UUID>,
         JpaSpecificationExecutor<Product> {
+
+    @Query("select p from Product p left join fetch p.category where p.productId = :productId")
+    Optional<Product> findDetailById(UUID productId);
 
     // Kiểm tra danh mục có sản phẩm nào không (chặn xóa category)
     boolean existsByCategoryId(UUID categoryId);
