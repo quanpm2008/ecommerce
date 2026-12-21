@@ -107,12 +107,23 @@ Chạy `deploy/performance-payment.js` trên Docker QA với PostgreSQL cục b�
 - Từ mốc xác nhận ghi tại Simulator đến lúc Order áp dụng sự kiện mất khoảng 476–1.071 ms. Webhook trả `204` trong 12–60 ms. Sự kiện Payment chờ publish 25–1.018 ms, sau đó Order mất 16–392 ms từ lúc nhận đến lúc áp dụng. Bốn ca đều thấy trạng thái ở lượt hỏi thứ hai. Đây là bằng chứng về độ trễ của các bước bất đồng bộ và lịch hỏi trạng thái ở tải thấp. Cần chạy nhiều checkout đồng thời để kiểm tra hàng đợi, contention và p95/p99.
 - Báo cáo HTML từng ca và log tổng ở `order-service/target/k6-payment-*.html` và `order-service/target/k6-payment-qa-run.log`. Mốc DB ở `order-service/target/k6-payment-qa-timeline.txt`. Bài này chưa đo cổng thanh toán thật, hoàn tiền hoặc đối soát Finance.
 
+### Bàn giao bài so sánh tải local
+
+- `deploy/performance.js` hỗ trợ chạy số VU cố định qua `PERF_VUS`, giữ cách chạy smoke và arrival rate cũ. `deploy/performance-local.ps1` chạy lần lượt 1, 2, 10, 20, 50, 100 và 200 VUs, mặc định 60 giây mỗi mức, nghỉ 1 giây giữa các thao tác và 65 giây giữa các mức. Xem [hướng dẫn chạy và đọc kết quả](../../../deploy/performance-k6.md#so-sánh-các-mức-người-dùng-đồng-thời-trên-local).
+- Đã kiểm chứng runner với k6 v1.4.2 trên HTTP fixture local ở 1, 10 và 51 VUs, mỗi mức 5 giây. Cả ba mức trả exit 0. Ca cố ý trả 429 ghi nhận 12 lỗi trên 98 request đo nghiệp vụ và trả exit 99. Đã kiểm tra xuất HTML, JSON, log, `comparison.csv`, `comparison-by-api.csv` và tỷ lệ lỗi theo API. Đây là kiểm chứng công cụ tạo tải. Chưa có kết quả các mức tải mới trên backend thật vì Gateway local chưa sẵn sàng trong lần kiểm chứng.
+- Cấu hình Compose dev đã resolve: 8 service dùng DB có Hikari maximum pool size 1, minimum idle 0, idle timeout 10 giây; Simulator có pool 2. Runtime DB dùng Supabase Session Pooler. Cấu hình production mặc định pool 5/service, cần xác minh khả năng cấp kết nối của DB trước khi tăng. Cấu hình 20 của Product trong properties bị Compose ghi đè.
+- Gateway giới hạn 300 request/phút/IP cho API thường, 10 request/phút/IP cho nhóm auth nhạy cảm. Identity có rate limit riêng cho login, đăng ký và quên mật khẩu. Assistant giới hạn 10 lượt chat/phút/user và 16 lượt LLM đồng thời. Các biến rate limit của Gateway hiện chưa được truyền từ `.env` vào môi trường container qua Compose. Dùng cấu hình riêng cho QA nếu cần đo backend trên mức rate limit, ghi lại cấu hình của mỗi lượt. Giữ số liệu 429 tách khỏi 5xx, latency và throughput của phản hồi hợp lệ.
+- Tiếp tục chạy Catalog trên stack local có dữ liệu test, kiểm tra báo cáo theo mức VU, thu metrics Hikari pending/active/acquire, JVM, CPU, HTTP, queue theo cùng khoảng đo. Sau đó chạy các luồng xác thực và mixed. Cần fixture nhiều tài khoản, giỏ và tồn kho riêng để mở rộng `performance-payment.js` sang nhiều checkout đồng thời, kiểm chứng tranh chấp tồn kho, idempotency và Hội tụ Order/Payment. Sau khi xác nhận công cụ và tải local, chuẩn bị workload, metrics và cấu hình AWS theo NFR.
+
 ### Các việc còn mở
 
 - [x] Đo smoke công khai và xếp thứ tự từ log hiện có.
 - [x] Đối chiếu các đường đi ưu tiên ở Catalog, Admin Order, Identity, Cart, Payment, Notification và frontend Checkout. Finance và Assistant có tín hiệu cần phép đo riêng.
 - [x] Chạy test hồi quy và đo lại cùng kịch bản công khai qua Gateway. Tổng cộng 153 ca khác nhau đạt trong các bộ test đã chạy của Identity, Product, Cart và Order.
 - [x] Nạp thay đổi vào bốn service trên Docker dev. Order health trả 200 và Gateway từ chối checkout chưa đăng nhập với 401 sau lần cập nhật cuối.
+- [x] Viết và kiểm chứng runner so sánh số VU cố định trên HTTP fixture local.
+- [ ] Chạy chuỗi các mức VU trên backend local thật với cấu hình tải đã ghi nhận, lưu CSV và đối chiếu metrics.
+- [ ] Mở rộng bài checkout/Pay sang nhiều tài khoản đồng thời trên QA có dữ liệu riêng.
 - [ ] Đo các luồng xác thực trên fixture staging, gồm khách có nhiều phiên và giỏ nhiều Seller.
 - [ ] Kiểm tra Seller, Admin Finance và worker khi có nhiều dữ liệu, lỗi upstream hoặc chờ xử lý.
 - [ ] Chạy tải có metrics, đối chiếu p95/p99 và tỷ lệ lỗi theo nhóm NFR trước khi đóng kế hoạch.

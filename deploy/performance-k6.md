@@ -44,12 +44,54 @@ Remove-Item Env:PERF_ALLOW_QA_WRITES, Env:PERF_CUSTOMER_TOKEN
 
 `checkout_link_ready` đo từ lúc gửi Pay tới khi thấy link, còn `checkout_outcome_visible` đo từ lúc gửi xác nhận Simulator tới khi thấy trạng thái cuối ở Order. Hai chỉ số tính cả khoảng chờ giữa các lượt poll. Dashboard dùng cổng 5665 như bài k6 chính.
 
-Hai chế độ chạy:
+Chế độ chạy của `performance.js`:
 
 - `smoke` mặc định chạy một VU, ba vòng. Mỗi vòng đi qua tất cả case được chọn, gồm ca lỗi kỳ vọng. Script yêu cầu từng API có phản hồi hợp lệ.
 - `load` tăng dần số lượt gọi theo lịch cố định, giữ ở đỉnh rồi hạ. Mặc định đỉnh **30 lượt mỗi 10 giây**, bốn giai đoạn 60 giây và 15 giây hạ tải. Một lượt checkout tạo hai HTTP request song song. Chạy smoke trước khi tăng tải. Gateway hiện giới hạn mặc định 300 request/phút/IP cho nhóm API thường.
+- Khi đặt `PERF_VUS`, cả ba profile chạy số VU cố định. Profile `stress` mặc định 100 VUs. Xem bài so sánh local bên dưới.
 
 ## Chạy trên PowerShell và mở dashboard
+
+### So sánh các mức người dùng đồng thời trên local
+
+`performance-local.ps1` chạy từng mức VU riêng biệt với cùng tập API, dữ liệu và thời gian đo. Trong mỗi lượt, một VU gửi một thao tác, đợi phản hồi, nghỉ mặc định 1 giây rồi tiếp tục. Với checkout, thao tác gồm hai request song song. Tổng request/giây phụ thuộc vào thời gian phản hồi; VU là người dùng ảo đang hoạt động đồng thời.
+
+| Mức | VU đo lần lượt | Thời gian mỗi mức | Mục tiêu |
+| --- | --- | --- | --- |
+| Smoke | 1, 2 | 60s | Đường cơ sở, kiểm tra hợp đồng API |
+| Load | 10, 20, 50 | 60s | Đo độ trễ, throughput và lỗi khi tăng đồng thời |
+| Stress | 100, 200 | 60s | Tìm mức bắt đầu nghẽn, timeout hoặc bị giới hạn |
+
+Các mức nghỉ 65 giây giữa các lượt theo cửa sổ rate limit mặc định. Trước khi chạy, xác nhận backend sẵn sàng và dùng DB/môi trường test được phép tạo tải. Chạy Smoke truyền thống trước để kiểm tra các ca lỗi 401/404/400 kỳ vọng. Bài so sánh dùng cùng tập API thành công ở mọi mức.
+
+```powershell
+# Kiểm tra hợp đồng trước
+$env:PERF_FLOW = 'catalog'
+$env:PERF_PROFILE = 'smoke'
+k6 run .\deploy\performance.js
+
+# Thử nhanh riêng Smoke, Load, Stress hoặc toàn bộ
+.\deploy\performance-local.ps1 -Levels 1,2
+.\deploy\performance-local.ps1 -Levels 10,20,50
+.\deploy\performance-local.ps1 -Levels 50,100,200
+.\deploy\performance-local.ps1
+```
+
+Có thể thêm `-Duration 30s`, `-ThinkSeconds 1`, `-Flow mixed` (cần token và fixture như phần dưới), `-OutputDirectory .\reports\local-run-01`, hoặc `-LiveDashboard` để mở http://localhost:5665 trong lúc chạy. Đóng dashboard trước khi chuyển mức. Mặc định runner chỉ xuất HTML, tránh chờ trình duyệt khi test tự động. Mỗi lượt lưu HTML, JSON, log và cập nhật `comparison.csv`, `comparison-by-api.csv` trong thư mục được in ra (mặc định dưới TEMP). Dùng cùng `PERF_PRODUCT_ID` và `PERF_SEARCH_TERM` nếu muốn cố định sản phẩm giữa các lần chạy. Runner tiếp tục các mức khi threshold fail (exit 99), giữ báo cáo và trả 99 nếu bất kỳ mức nào fail. Lỗi khởi tạo hoặc thực thi k6 dừng chuỗi.
+
+So sánh p95/p99 của phản hồi hợp lệ theo từng API, số phản hồi hợp lệ mỗi giây, tổng request/giây, tỷ lệ lỗi (0–1), 429, 5xx và timeout. Nếu thiếu mẫu hợp lệ, latency có thể trống. `PERF_STRICT_LATENCY=1` bật ngưỡng chẩn đoán theo API. Kết quả local chưa đại diện cho thông số AWS.
+
+Gateway mặc định giới hạn 300 request/phút/IP (xấp xỉ 5 request/giây). Với nhiều VU trên một máy, 429 có thể xuất hiện từ mức thấp. Đọc `HTTP429` riêng trước khi quy lỗi cho DB hoặc service. Để đo công suất backend vượt giới hạn này, dùng stack local/QA riêng với cấu hình rate limit phù hợp và ghi lại cấu hình cho từng lần đo. Script không tự thay đổi rate limit. Các luồng xác thực dùng token fixture chung nên phản ánh tải lặp trên một tài khoản. Bài so sánh này đo đọc và checkout preview; mua hàng/Pay thực thi giao dịch trên QA bằng `performance-payment.js` với một giao dịch mỗi lượt.
+
+Chạy riêng một mức, không qua runner:
+
+```powershell
+k6 run -e PERF_FLOW=catalog -e PERF_PROFILE=load -e PERF_VUS=20 -e PERF_DURATION=60s .\deploy\performance.js
+```
+
+Khi không truyền `PERF_VUS`, `smoke` và `load` giữ cách chạy cũ. `stress` mặc định chạy 100 VUs trong 60 giây. Nên dùng `PERF_VUS` rõ ràng khi cần so sánh.
+
+### Dashboard và bài tải theo arrival rate
 
 Từ thư mục gốc backend, xác nhận k6 và Gateway hoạt động:
 

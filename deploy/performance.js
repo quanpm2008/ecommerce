@@ -103,9 +103,10 @@ const plans = {
     'cart_summary', 'cart', 'unread', 'orders', ...checkout, ...customer.filter((name) => name === 'checkout_session')],
 };
 if (!Object.hasOwn(plans, flow)) throw new Error('PERF_FLOW must be catalog, customer, checkout, admin or mixed');
-if (!['smoke', 'load'].includes(profile)) throw new Error('PERF_PROFILE must be smoke or load');
+if (!['smoke', 'load', 'stress'].includes(profile)) throw new Error('PERF_PROFILE must be smoke, load or stress');
+const fixedVus = __ENV.PERF_VUS !== undefined || profile === 'stress';
 const cases = [...plans[flow]];
-if (profile === 'smoke') {
+if (profile === 'smoke' && !fixedVus) {
   if (flow === 'catalog' || flow === 'mixed') cases.push('search_empty', 'product_not_found', 'cart_unauthenticated');
   if (flow === 'checkout' || flow === 'mixed') cases.push('invalid_preview');
 }
@@ -150,12 +151,17 @@ function positiveInt(value, fallback, key) {
 
 const target = positiveInt(__ENV.PERF_RATE_PER_10S, 30, 'PERF_RATE_PER_10S');
 const stage = __ENV.PERF_STAGE_DURATION || '60s';
+const thinkTime = Number(__ENV.PERF_THINK_SECONDS ?? 1);
+if (!Number.isFinite(thinkTime) || thinkTime < 0) throw new Error('PERF_THINK_SECONDS must be non-negative');
 export const options = {
   discardResponseBodies: true,
   systemTags: ['status', 'method', 'name', 'scenario', 'expected_response', 'error_code'],
   summaryTrendStats: ['count', 'med', 'p(95)', 'p(99)', 'max'],
   thresholds,
-  scenarios: profile === 'smoke'
+  scenarios: fixedVus
+    ? { concurrent: { executor: 'constant-vus', vus: positiveInt(__ENV.PERF_VUS, 100, 'PERF_VUS'),
+      duration: __ENV.PERF_DURATION || '60s', gracefulStop: '20s' } }
+    : profile === 'smoke'
     ? { smoke: { executor: 'shared-iterations', vus: 1,
       iterations: positiveInt(__ENV.PERF_ITERATIONS, 3, 'PERF_ITERATIONS'), maxDuration: '10m' } }
     : { ramp: {
@@ -286,8 +292,9 @@ function exercise(name, fixtures) {
 }
 
 export default function (fixtures) {
-  if (profile === 'load') {
+  if (profile === 'load' || fixedVus) {
     exercise(cases[execution.scenario.iterationInTest % cases.length], fixtures);
+    if (fixedVus) sleep(thinkTime);
     return;
   }
   for (const name of new Set(cases)) {
