@@ -19,6 +19,8 @@ CLAUDE.md
 *.tfplan
 *.tfvars
 *.tfvars.json
+# Public edge mode only; operator inputs stay private.
+!/infra/environments/cloud-course/cloudfront.tfvars.json
 crash.log
 crash.*.log
 

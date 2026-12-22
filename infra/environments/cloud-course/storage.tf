@@ -29,14 +29,30 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "encrypted" {
     apply_server_side_encryption_by_default { sse_algorithm = "AES256" }
   }
 }
+locals {
+  # Existing media OAC is independent of the API edge and survives mode changes.
+  media_distributions = {
+    "682872380618" = "EOV1ZC7UPQ6M3"
+  }
+}
 resource "aws_s3_bucket_policy" "tls" {
   for_each = local.buckets
   bucket   = each.value
-  policy = jsonencode({ Version = "2012-10-17", Statement = [{
-    Sid       = "DenyInsecureTransport", Effect = "Deny", Principal = "*", Action = "s3:*",
-    Resource  = ["arn:aws:s3:::${each.value}", "arn:aws:s3:::${each.value}/*"],
-    Condition = { Bool = { "aws:SecureTransport" = "false" } }
-  }] })
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat([{
+      Sid       = "DenyInsecureTransport", Effect = "Deny", Principal = "*", Action = "s3:*",
+      Resource  = ["arn:aws:s3:::${each.value}", "arn:aws:s3:::${each.value}/*"],
+      Condition = { Bool = { "aws:SecureTransport" = "false" } }
+      }], [for account, distribution in local.media_distributions : {
+      Sid       = "AllowCloudFrontServicePrincipal"
+      Effect    = "Allow"
+      Principal = { Service = "cloudfront.amazonaws.com" }
+      Action    = "s3:GetObject"
+      Resource  = "arn:aws:s3:::${each.value}/*"
+      Condition = { ArnLike = { "AWS:SourceArn" = "arn:aws:cloudfront::${account}:distribution/${distribution}" } }
+    } if each.key == "media" && account == var.aws_account_id])
+  })
 }
 resource "aws_s3_bucket_cors_configuration" "media" {
   bucket = aws_s3_bucket.media.id

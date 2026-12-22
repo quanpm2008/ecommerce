@@ -619,6 +619,51 @@ for December 22–27. Public opening is not part of this trial.
   ALB/public IPv4/storage/retained images and logs remain billable while compute
   is stopped; RDS automatically starts after seven stopped days.
 
+### Six-day backend startup — 2026-12-22 local
+
+- User approved six days from 2026-12-21 18:21:44Z with manual shutdown by
+  2026-12-27 18:21:44Z. Use the earlier effective lifecycle lease for stopping.
+  No AWS scheduler; renew SSO before draining. Stop on failed acceptance.
+- Private operator directory `.terraform/operator-backend.ECamf2/` under
+  `infra/environments/cloud-course`, `backend.tfvars.json` plus CloudFront
+  profile. Forecast-only Terraform apply, no resource changes. Spend USD 45.20;
+  144h at 3.75 vCPU, 21 GiB, t3.medium, db.t4g.small, ALB, one LCU and
+  ten IPv4 addresses costs about USD 71. Allow USD 19 for billing lag,
+  monitoring, traffic, storage and startup plus 10% incremental contingency:
+  USD 145 rounded, low traffic only. Check spend during the window.
+- Reuse release `74bc8122c4` after verifying manifest, maintenance and idle ECS;
+  fresh deploy required before lifecycle start. No manual marker deletion.
+- Deploy and acceptance passed. Seven migration receipts, Payment CREATE
+  revoked, immutable deployment published. Nine services 1/1/0; ten application
+  containers healthy. Verified provider receipt in browser, API 200, anonymous
+  cart 401, hostile Origin 403, private paths 404. Effective lease ends
+  2026-12-27T18:19:32Z. Manual stop still required. Nine nonessential sanitizer
+  containers stopped; Identity logged permission denied on the collector config.
+  No telemetry bypass. See runbook for shutdown and current inputs.
+
+### CloudFront API cutover — 2026-12-21
+
+- Operator approved recovery of the expired 14 December deployment, then an
+  API-only cutover under maintenance. Preserve the separate S3 media distribution
+  `EOV1ZC7UPQ6M3` and its existing GetObject grant; do not grant the API
+  distribution or artifacts bucket access. No new application window.
+- Recovery started 14:14:26Z; stop guard 17:59:26Z, deadline 18:14:26Z.
+  Lease and lock owner matched; the Product migration marker had no grant role.
+  Keep the marker until a complete deploy. Private work directory:
+  `.terraform/operator-cloudfront.Ug0LRv/`. Roll back using the saved API
+  Gateway inputs if cutover fails; never delete the media distribution.
+- Revised maintenance forecast through 28 December 00:00Z: gross USD 43.50,
+  two days billing lag allowance USD 10, seven days at USD 5/day (recent daily
+  spend with compute running, includes ALB), USD 2 CloudFront traffic and USD
+  6.50 monitoring reserve, plus 10% on incremental spend: USD 102.35 rounded
+  up to USD 103. No five-day compute run included; reforecast before starting.
+- Completed edge-only cutover at 14:37Z. Product task stopped; nine services
+  0/0/0, no active tasks, EC2 and RDS stopped. Both locks released in sequence.
+  Distribution `E3EZUGBYFRSXAZ` and private origin deployed; HTTP 301 → HTTPS
+  503 from ALB, both S3 policies unchanged. Canonical outputs and monitoring
+  expectation updated. Terraform post-apply plan clean. See the [runbook](../../aws-cloudfront-runbook.md)
+  for active inputs. Application migration and provider acceptance remain open.
+
 ### CloudFront cutover retry — approved 2026-12-11
 
 - Operator approved replacing the API Gateway endpoint with CloudFront's default

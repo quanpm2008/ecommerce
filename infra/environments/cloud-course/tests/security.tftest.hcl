@@ -376,9 +376,9 @@ run "reject_ssm_supplied_frontend_origin" {
 run "cloudfront_private_api_edge_contract" {
   command = plan
   variables {
-    access_mode = "cloudfront"
-    domain_name = null
-    frontend_origin = null
+    access_mode     = jsondecode(file("cloudfront.tfvars.json")).access_mode
+    domain_name     = jsondecode(file("cloudfront.tfvars.json")).domain_name
+    frontend_origin = jsondecode(file("cloudfront.tfvars.json")).frontend_origin
     enable_applications = true
     retain_legacy_app_hosts = false
     retain_legacy_simulator_volume = false

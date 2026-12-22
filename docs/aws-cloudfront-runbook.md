@@ -2,12 +2,14 @@
 
 ## Trạng thái và phạm vi
 
-Kế hoạch được duyệt: thay API Gateway bằng CloudFront, chạy thử tối đa bốn giờ,
-kiểm thử xong dừng compute và giữ edge. **Lần triển khai 11/12/2026 bị AWS chặn403**
-ở `CreateDistributionWithTags`: tài khoản cần được AWS Support xác minh.
-Không có distribution hoặc URL CloudFront được tạo; backend chưa được khởi động.
-Phần dưới là quy trình cho lần thử sau khi account verification được giải quyết,
-không phải xác nhận CloudFront đang phục vụ. Xem kết quả rollback ở cuối tài liệu.
+**22/12/2026: backend đã mở sau nghiệm thu API và simulator.**
+API base `https://d3ovydgp2s4zbn.cloudfront.net/api/v1` thay API Gateway.
+Lease đến **01:19 ngày 28/12/2026 giờ Việt Nam**. Không tự tắt; bắt đầu dừng
+thủ công trước 01:00 cùng ngày theo mục Dừng và sử dụng lại. Đặt
+`WORK="$PWD/infra/environments/cloud-course/.terraform/operator-backend.ECamf2"`
+từ thư mục gốc repo. Input là `backend.tfvars.json` kèm profile CloudFront.
+Không apply Terraform trong lúc phục vụ vì sẽ tạo lại rule maintenance.
+Distribution media S3 `d2ut79vw54adcw.cloudfront.net` độc lập với API.
 
 Nguồn: [kế hoạch AWS đang thực hiện](plans/active/aws-ec2-terraform.md),
 [CloudFront](../infra/environments/cloud-course/cloudfront.tf),
@@ -62,9 +64,14 @@ phần tài nguyên trước lỗi: review rollback và giữ maintenance/comput
 outputs và receipt chứa thông tin nhạy cảm, không đưa vào Git. `RELEASE_SHA` là
 clean checked-out commit SHA mới; giữ immutable manifest/proof cũ.
 
-1. Sao chép input hiện hành, giữ pinned AMI/PG/CA/ARN/data-retention flags.
-   Đổi `access_mode=cloudfront`, `domain_name=null`, `frontend_origin=null`,
-   release SHA và forecast đã kiểm chứng. Giữ digests cũ cho phase edge/desired0.
+1. Sao chép input **đang áp dụng** sang `$WORK/edge.tfvars.json`, cập nhật
+   release SHA và forecast đã kiểm chứng. Giữ AMI/PG/CA/ARN, retention flags,
+   cấu hình observability và digests hiện hành cho phase edge/desired0.
+   Không dùng lại snapshot 11/12 nếu đã có thay đổi sau rollback.
+   Nạp [profile CloudFront](../infra/environments/cloud-course/cloudfront.tfvars.json)
+   **sau** input riêng cho cả hai plan edge và images. Profile chỉ đặt
+   `access_mode=cloudfront`, `domain_name=null`, `frontend_origin=null`;
+   không thêm thông tin riêng vào file này. Terraform không tự nạp profile.
 2. Chốt UTC `T0`, `DEADLINE=min(T0+4h, project_end_at)`,
    `STOP_AT=DEADLINE-15min`. Retry không gia hạn. Giữ deadline riêng vì lease
    operator là relative và **không tự dừng AWS**.
@@ -73,7 +80,10 @@ clean checked-out commit SHA mới; giữ immutable manifest/proof cũ.
 
 ```bash
 ENV_DIR=infra/environments/cloud-course
-terraform -chdir="$ENV_DIR" plan -var-file="$WORK/edge.tfvars.json" -out="$WORK/edge.plan"
+terraform -chdir="$ENV_DIR" plan -var-file="$WORK/edge.tfvars.json" \
+  -var-file=cloudfront.tfvars.json -out="$WORK/edge.plan"
+terraform -chdir="$ENV_DIR" show "$WORK/edge.plan"
+# Chỉ sau khi duyệt plan, bao gồm việc xóa API Gateway và VPC Link cũ:
 terraform -chdir="$ENV_DIR" apply "$WORK/edge.plan"
 terraform -chdir="$ENV_DIR" output -json > "$WORK/outputs.json"
 ```
@@ -90,8 +100,14 @@ bash scripts/aws/release.sh --outputs "$WORK/outputs.json" \
 ```
 
 Tải immutable `releases/<sha>/manifest.json` từ artifacts bucket; đưa đúng10 app
-image digests và bootstrap digest vào `images.tfvars.json`, review/apply saved
-images plan như trên rồi export outputs mới. Không overwrite deployment.json cũ,
+image digests và bootstrap digest vào bản sao `images.tfvars.json` của input edge.
+Khi `enable_observability=true`, cập nhật cả `observability_image_digests` trước
+khi plan: lấy `sanitizer` từ `observability_images.sanitizer.digest` và `cwagent`
+từ `observability_images.cwagent.digest` trong **cùng manifest**. `deploy.py` sẽ
+từ chối nếu repository hoặc digest của collector không khớp Terraform outputs.
+Plan như trên với `-var-file="$WORK/images.tfvars.json" -var-file=cloudfront.tfvars.json`
+và `-out="$WORK/images.plan"`, review/apply plan mới rồi export outputs mới.
+Không overwrite deployment.json cũ,
 không rotate secrets hoặc initialize lại Kafka.
 
 ## Deploy và acceptance dưới maintenance
@@ -176,6 +192,28 @@ hệ thống miễn phí; không tự xóa dữ liệu để tránh phí.
 
 ## Kết quả
 
+### 22/12/2026: backend hoạt động trong cửa sổ sáu ngày
+
+Đã deploy `74bc8122c4`, hoàn thành migration, thu hồi CREATE của Payment,
+kiểm chứng giao dịch giả lập 1.000 VND kết thúc FAILED và trang thanh toán
+đúng giao dịch. 9 service ổn định, 10 container ứng dụng healthy, products và
+categories 200, cart chưa đăng nhập 401, Origin không hợp lệ 403. Cả 9
+`otel-sanitizer` đều dừng; log Identity báo không đọc được config.yaml.
+Không xem trace/Application Signals là bằng chứng sức khỏe trong cửa sổ này.
+
+### 21/12/2026: CloudFront API đã triển khai dưới maintenance
+
+- Distribution `E3EZUGBYFRSXAZ`, VPC origin `vo_GRmUem3zTGbEZ5rge3G1hs` đều
+  `Deployed`. Đã kiểm tra HTTP 301 sang HTTPS, chứng chỉ mặc định, cache tắt,
+  HTTPS 503 qua ALB internal. API Gateway `pvygfvypy9` đã xóa.
+- Đã dừng task migration Product còn chạy từ 14/12. Marker migration `role=null`
+  được giữ đến khi deploy hoàn tất. Cả 9 service 0/0/0, không task hoạt động,
+  Kafka EC2 và RDS stopped. Chưa nghiệm thu API nghiệp vụ hoặc payment.
+- Input hiện hành: `.terraform/operator-cloudfront.Ug0LRv/edge.tfvars.json`
+  **kèm** `-var-file=cloudfront.tfvars.json` trong `infra/environments/cloud-course`.
+  Outputs mới trong cùng thư mục private và bản canonical. Plan sau apply không
+  còn thay đổi. SSM expectation đã chuyển sang URL mới ở trạng thái maintenance.
+
 ### Lần thử 11/12/2026: blocked, đã rollback
 
 - Trial window cố định: `2026-12-11T03:46:52Z`–`2026-12-11T07:46:52Z`;
@@ -202,8 +240,8 @@ hệ thống miễn phí; không tự xóa dữ liệu để tránh phí.
 - Input/outputs/proof private ở
   `infra/environments/cloud-course/.terraform/operator-cloudfront.UNI5Sj/`.
   Canonical `operator-ssm.uVTSFO/applications-outputs.json` đã được archive rồi
-  cập nhật bằng outputs API Gateway thật sau rollback. Input hiện hành cho plan
-  tiếp theo là `operator-cloudfront.UNI5Sj/before.tfvars.json`, không phải
+  cập nhật bằng outputs API Gateway thật sau rollback. Input tại thời điểm
+  rollback là `operator-cloudfront.UNI5Sj/before.tfvars.json`, không phải
   `edge.tfvars.json` của lần apply lỗi.
 - Receipt redacted trong artifacts bucket tại
   `operations/cloudfront-trial/20261211T034652Z/`:
@@ -215,6 +253,4 @@ Kiểm chứng local trước apply: Terraform validate đạt (cảnh báo Serv
 1 edge-ordering test đạt. Đây không thay thế live acceptance CloudFront vốn bị
 chặn. ALB/storage/IP/images/log vẫn có thể tính phí trong trạng thái compute off.
 
-Chỉ thử lại sau khi AWS gỡ restriction, refresh SSO/state/inventory/pricing và
-chốt window mới; dùng release mới, fresh deploy proof và actual provider/public
-acceptance theo quy trình trên. Không dùng lệnh lifecycle start để bỏ qua deploy.
+Lần triển khai 21/12 đã thay thế trạng thái rollback này.
