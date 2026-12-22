@@ -58,7 +58,7 @@ class FakeAws:
             return json.dumps({"services": [{"status": "ACTIVE", "desiredCount": count + starting, "runningCount": count,
                                              "taskDefinition": self.running[s], "deployments": deployments}]})
         if action == "describe-task-definition":
-            return json.dumps({"taskDefinition": self.definitions[option("--task-definition")]})
+            return json.dumps({"taskDefinition": {"status": "ACTIVE", **self.definitions[option("--task-definition")]}})
         if action == "register-task-definition":
             new = json.loads(Path(option("--cli-input-json")[len("file://"):]).read_text(encoding="utf-8"))
             revision = 1 + sum(a.startswith(f"arn/{new['family']}:") for a in self.definitions)
@@ -117,6 +117,7 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(environment, {"KEEP": "x", "APP_RELEASE": NEW, "OTEL_RESOURCE_ATTRIBUTES": f"a=b,service.version={NEW},c=d"})
         self.assertEqual(new["containerDefinitions"][0]["secrets"], old["containerDefinitions"][0]["secrets"])
         self.assertFalse(set(new) & set(cd.READ_ONLY_FIELDS))
+        self.assertEqual(new["containerDefinitions"][0]["dockerLabels"][cd.PREVIOUS_LABEL], "arn/payment-service:1")
 
     def test_a_service_that_does_not_start_rolls_back_the_ones_before_it(self):
         aws = FakeAws(broken=("payment-service",))
@@ -186,11 +187,51 @@ class DeployTests(unittest.TestCase):
         code, result = self.deploy(aws, "--allow-migrations", migrations=("order-service",))
         self.assertEqual((code, result["migrations"]), (0, ["V9__x.sql"]))
 
+    def test_rollback_undoes_only_the_last_run(self):
+        aws = FakeAws()
+        with mock.patch.object(cd.time, "strftime", side_effect=["2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"]):
+            self.deploy(aws, changed=("order-service", "cart-service"))
+            for s in cd.ORDER:  # the second run starts from the first one's release
+                current = aws.definitions[aws.running[s]]["containerDefinitions"][0]["environment"]
+                next(e for e in current if e["name"] == "APP_RELEASE")["value"] = "c" * 40
+            self.deploy(aws, changed=("cart-service",))
+        self.assertEqual(aws.running["cart-service"], "arn/cart-service:3")
+        code, result = self.deploy(aws, "--rollback", "--dry-run", migrations=("cart-service",))
+        self.assertEqual((code, result["changes"], result["migrations"]), (0, ["cart-service: bbbbbbb → ccccccc"], ["V9__x.sql"]))
+        self.assertEqual(aws.running["cart-service"], "arn/cart-service:3")
+        # A broken API does not stop a rollback: it may be the reason for it.
+        code, result = self.deploy(aws, "--rollback", api=False)
+        self.assertEqual((code, result["rollback"], aws.running["cart-service"]), (0, "done", "arn/cart-service:2"))
+        self.assertEqual(aws.running["order-service"], "arn/order-service:2")
+        # Again: the run before it, which updated both.
+        code, result = self.deploy(aws, "--rollback")
+        self.assertEqual((code, result["services"]), (0, ["cart-service", "order-service"]))
+        self.assertEqual(aws.running, {s: f"arn/{s}:1" for s in cd.ORDER})
+        # Nothing by CD is left.
+        code, result = self.deploy(aws, "--rollback")
+        self.assertEqual(code, 1)
+        self.assertIn("không có gì để rollback", result["error"])
+
+    def test_rollback_that_fails_is_reported(self):
+        aws = FakeAws()
+        self.deploy(aws, changed=("cart-service", "order-service"))
+        def smoke(origin):
+            raise cd.OperationError("smoke")
+        code, result = self.deploy(aws, "--rollback", smoke=smoke)
+        self.assertEqual((code, result["error"], aws.running["cart-service"]), (1, "smoke", "arn/cart-service:1"))  # not undone again
+        self.deploy(aws, changed=("cart-service",))
+        with mock.patch.object(cd, "update_and_wait", side_effect=cd.OperationError("x")):
+            code, result = self.deploy(aws, "--rollback")
+        self.assertEqual((code, result["rollback"], result["rollback_failed"]), (1, "failed", ["cart-service"]))
+
     def test_dry_run_changes_nothing_and_takes_no_lock(self):
         aws = FakeAws()
         code, result = self.deploy(aws, "--dry-run", migrations=("order-service",))
         self.assertEqual((code, aws.updates, aws.lock_events), (0, [], []))
         self.assertIn("allow_migrations", self.output)
+        self.assertTrue(result["blocked"])
+        _, result = self.deploy(aws, "--dry-run", "--allow-migrations", migrations=("order-service",))
+        self.assertNotIn("blocked", result)
 
     def test_service_list(self):
         aws = FakeAws()

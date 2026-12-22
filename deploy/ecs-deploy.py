@@ -13,6 +13,9 @@ It stops before changing anything when:
     --allow-migrations is not given,
   - an image was built without the OpenTelemetry agent its task definition loads.
 
+--rollback undoes the last run instead: every service it updated goes back to the task definition it had before. Each
+revision carries that in two Docker labels, so nothing else has to remember it. The database is left as it is.
+
 It does not apply Terraform, and Terraform leaves the running revision alone (ignore_changes in ecs.tf). New environment
 variables, secrets or start scripts of a release are therefore not deployed here; the plan prints a warning when those
 files changed. They need a Terraform apply and scripts/aws/deploy.py.
@@ -43,6 +46,9 @@ ECR = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com"
 ECR_PREFIX = "ecommerce/cloud-course"
 API_ORIGIN = "https://d3ovydgp2s4zbn.cloudfront.net"
 AGENT_LABEL = "ecommerce.adot-version"  # set by build.yml
+# On the service's container in every revision this script registers: what --rollback needs.
+PREVIOUS_LABEL = "ecommerce.cd-previous"  # the task definition it replaced
+RUN_LABEL = "ecommerce.cd-run"            # when that run started (UTC, sortable): equal for all services of one run
 
 # Same order as scripts/aws/deploy.py: the registry first, the gateway last.
 ORDER = ("discovery-service", "identity-service", "product-service", "cart-service", "order-service",
@@ -146,6 +152,11 @@ def next_definition(definition: dict, images: dict[str, str], release: str) -> d
     return result
 
 
+def cd_labels(definition: dict, service: str) -> dict[str, str]:
+    container = next(c for c in definition["containerDefinitions"] if c["name"] == service)
+    return container.setdefault("dockerLabels", {})
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Images
 
@@ -218,6 +229,12 @@ def register(aws, definition: dict) -> str:
                          f"file://{source}"])["taskDefinition"]["taskDefinitionArn"]
 
 
+def registered(aws, arn: str, definition: dict) -> str:
+    """This task definition, or a copy when it was deregistered (a Terraform apply can do that): ECS starts only
+    registered ones."""
+    return arn if definition["status"] == "ACTIVE" else register(aws, next_definition(definition, {}, ""))
+
+
 def update_and_wait(aws, service: str, definition_arn: str, timeout: int) -> None:
     """Waits for this task definition to be the one running. `aws ecs wait services-stable` is not enough: after the
     circuit breaker rolls back, the service is stable again, on the old one."""
@@ -286,15 +303,64 @@ def make_plan(aws, requested: str, release: str) -> list[dict]:
     return plan
 
 
-def print_plan(plan: list[dict], release: str) -> None:
+def make_rollback_plan(aws) -> list[dict]:
+    """The services of the last run. Not required to be steady: a release that keeps crashing is a reason to go back."""
+    rows = {}
+    for service in ORDER:
+        row = describe(aws, service)
+        require(row["desiredCount"] > 0, f"{service} đang tắt (desired 0): hệ thống phải được bật trước khi rollback")
+        rows[service] = aws.json(["ecs", "describe-task-definition", "--task-definition", row["taskDefinition"]])["taskDefinition"]
+    last = max(cd_labels(definition, service).get(RUN_LABEL, "") for service, definition in rows.items())
+    require(bool(last), "không có service nào đang chạy bản do CD deploy (có ghi bản trước): không có gì để rollback")
+    plan = []
+    for service, definition in rows.items():
+        labels = cd_labels(definition, service)
+        if labels.get(RUN_LABEL) != last:
+            continue
+        target = aws.json(["ecs", "describe-task-definition", "--task-definition", labels[PREVIOUS_LABEL]])["taskDefinition"]
+        old, new = running_release(definition, service), running_release(target, service)
+        plan.append({"service": service, "target": labels[PREVIOUS_LABEL], "definition": target, "old": old, "new": new,
+                     "migrations": migrations_between(new, old, service)})
+    return plan
+
+
+def undo_last_run(aws, args, result: dict) -> None:
+    plan = make_rollback_plan(aws)
+    result["services"] = [item["service"] for item in plan]
+    result["changes"] = [f"{item['service']}: {item['old'][:7]} → {item['new'][:7]}" for item in plan]
+    result["migrations"] = [m for item in plan for m in item["migrations"]]
+    log("Kế hoạch rollback lần deploy gần nhất:")
+    for item, change in zip(plan, result["changes"]):
+        log(f"  {change}" + "".join(f"\n    migration vẫn ở lại database: {m}" for m in item["migrations"]))
+    if args.dry_run:
+        result["note"] = "chạy thử, không thay đổi gì trên AWS"
+        return
+    require_no_unfinished_migration(aws)
+    failed = rollback(aws, [(item["service"], registered(aws, item["target"], item["definition"])) for item in plan], args.timeout)
+    result["rollback"] = "failed" if failed else "done"
+    result["rollback_failed"] = failed
+    require(not failed, f"không đưa được về bản trước: {', '.join(failed)}")
+    smoke_test(args.api_origin)
+
+
+def require_no_unfinished_migration(aws) -> None:
+    markers = aws.json(["s3api", "list-objects-v2", "--bucket", ARTIFACTS_BUCKET, "--prefix", MIGRATION_MARKER, "--max-keys", "1"])
+    require(not markers.get("Contents"), "scripts/aws/deploy.py chưa hoàn tất một lần migration: xử lý xong rồi mới deploy")
+
+
+def print_plan(plan: list[dict], release: str) -> list[str]:
+    """Returns the Terraform files that changed, for the Discord message."""
     log(f"Kế hoạch deploy {release[:7]}:")
     for item in plan:
         log(f"  {item['service']}: {item['old'][:7]} -> {release[:7]}" + "".join(f"\n    migration mới: {m}" for m in item["migrations"]))
+    files = set()
     for old in sorted({item["old"] for item in plan if commit_known(item["old"])}):
         changed = git_diff(old, release, TERRAFORM_INPUTS)
         if changed:
+            files.update(changed)
             log(f"::warning::Cấu hình Terraform đổi từ {old[:7]} ({', '.join(changed)}): CD không áp dụng "
                 "phần này, cần terraform apply rồi scripts/aws/deploy.py.")
+    return sorted(files)
 
 
 def deploy(aws, args, result: dict) -> None:
@@ -304,18 +370,19 @@ def deploy(aws, args, result: dict) -> None:
         log("Không có service nào cần deploy.")
         result["note"] = "không có service nào thay đổi"
         return
-    print_plan(plan, args.release)
+    result["changes"] = [f"{item['service']}: {item['old'][:7]} → {args.release[:7]}" for item in plan]
+    result["config_changed"] = print_plan(plan, args.release)
     blocked = [item["service"] for item in plan if item["migrations"]]
     result["migrations"] = [m for item in plan for m in item["migrations"]]
     if args.dry_run:
         result["note"] = "chạy thử, không thay đổi gì trên AWS"
-        if blocked:
+        if blocked and not args.allow_migrations:
+            result["blocked"] = True
             log(f"::warning::Deploy thật sẽ dừng vì migration mới ở: {', '.join(blocked)} (trừ khi bật allow_migrations).")
         return
     require(not blocked or args.allow_migrations, f"có migration mới ở {', '.join(blocked)}: rollback không hoàn tác "
             "được. Kiểm tra migration rồi chạy lại với allow_migrations")
-    markers = aws.json(["s3api", "list-objects-v2", "--bucket", ARTIFACTS_BUCKET, "--prefix", MIGRATION_MARKER, "--max-keys", "1"])
-    require(not markers.get("Contents"), "scripts/aws/deploy.py chưa hoàn tất một lần migration: xử lý xong rồi mới deploy")
+    require_no_unfinished_migration(aws)
     require(api_answers(args.api_origin), f"{args.api_origin} không trả lời trước khi deploy: hệ thống đang lỗi hoặc bảo trì")
 
     log("Đưa image lên ECR:")
@@ -329,14 +396,14 @@ def deploy(aws, args, result: dict) -> None:
         item["next"] = next_definition(item["definition"], images, args.release)
 
     started = time.monotonic()
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     touched: list[tuple[str, str]] = []
     try:
         for item in plan:
             # The AWS session lasts two hours; keep enough of it to roll everything back.
             require(time.monotonic() - started < args.budget_minutes * 60, f"quá {args.budget_minutes} phút, dừng và rollback")
-            if item["definition"]["status"] != "ACTIVE":
-                # Deregistered while it runs (a Terraform apply can do that): ECS takes only a registered one for a rollback.
-                item["previous"] = register(aws, next_definition(item["definition"], {}, item["old"]))
+            item["previous"] = registered(aws, item["previous"], item["definition"])
+            cd_labels(item["next"], item["service"]).update({PREVIOUS_LABEL: item["previous"], RUN_LABEL: stamp})
             arn = register(aws, item["next"])
             log(f"Deploy {item['service']} -> {arn.rsplit('/', 1)[-1]}")
             touched.append((item["service"], item["previous"]))
@@ -358,8 +425,9 @@ def deploy(aws, args, result: dict) -> None:
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--release", required=True, help="full commit SHA; its images are <registry>/<service>:sha-<7>")
-    parser.add_argument("--registry", required=True, help="ghcr.io/<owner>/<repo>")
+    parser.add_argument("--rollback", action="store_true", help="undo the last run; --release and --registry are not used")
+    parser.add_argument("--release", default="", help="full commit SHA; its images are <registry>/<service>:sha-<7>")
+    parser.add_argument("--registry", default="", help="ghcr.io/<owner>/<repo>")
     parser.add_argument("--services", default="changed", help="changed (default), all, or a comma-separated list")
     parser.add_argument("--allow-migrations", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
@@ -368,17 +436,17 @@ def parse_args(argv=None):
     parser.add_argument("--budget-minutes", type=int, default=50, help="start no further service after this long")
     parser.add_argument("--result", default="results/deploy.json", help="summary for notify_discord.py")
     args = parser.parse_args(argv)
-    if not re.fullmatch(r"[0-9a-f]{40}", args.release):
-        parser.error("--release must be a full lowercase commit SHA")
+    if not args.rollback and not (re.fullmatch(r"[0-9a-f]{40}", args.release) and args.registry):
+        parser.error("--release must be a full lowercase commit SHA, with --registry")
     return args
 
 
 def main(argv=None, aws=None) -> int:
     args = parse_args(argv)
-    result = {"name": "deploy", "status": "failure", "release": args.release, "dry_run": args.dry_run, "services": []}
+    result = {"name": "deploy", "status": "failure", "release": args.release, "dry_run": args.dry_run, "undo": args.rollback, "services": []}
     lock = None
     try:
-        require(commit_known(args.release), f"commit {args.release} không có trong bản git này")
+        require(args.rollback or commit_known(args.release), f"commit {args.release} không có trong bản git này")
         aws = aws or Cli(None, ACCOUNT)
         aws.verify_identity()
         if not args.dry_run:
@@ -387,7 +455,7 @@ def main(argv=None, aws=None) -> int:
             except OperationError as exc:
                 raise OperationError(f"không lấy được khoá s3://{ARTIFACTS_BUCKET}/operations/environment.lock "
                                      f"(có thao tác khác đang chạy?): {exc}") from exc
-        deploy(aws, args, result)
+        (undo_last_run if args.rollback else deploy)(aws, args, result)
         result["status"] = "success"
     except OperationError as exc:
         result["error"] = str(exc)

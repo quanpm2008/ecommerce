@@ -10,7 +10,7 @@ name: Build images
 
 on:
   push:
-    branches: [main, ci/cd-aws]  # TRIAL: remove ci/cd-aws before the merge
+    branches: [main]
 
 permissions:
   contents: read

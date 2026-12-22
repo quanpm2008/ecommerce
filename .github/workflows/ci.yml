@@ -28,6 +28,7 @@ jobs:
     outputs:
       services: ${{ steps.pick.outputs.services }}
       smoke: ${{ steps.filter.outputs.smoke }}
+      pipeline: ${{ steps.filter.outputs.pipeline }}
     steps:
       - uses: dorny/paths-filter@v3
         id: filter
@@ -72,6 +73,19 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"services={json.dumps(picked)}\n")
           EOF
+
+  # The deploy script and the Discord bot, against fake AWS and GitHub.
+  deploy-scripts:
+    name: test (deploy scripts)
+    needs: changes
+    if: needs.changes.outputs.pipeline == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s deploy/tests
+      - run: node --test
+        working-directory: deploy/discord-bot
 
   test:
     name: test (${{ matrix.service }})
@@ -241,7 +255,7 @@ jobs:
 
   notify:
     name: discord
-    needs: [changes, test, smoke]
+    needs: [changes, deploy-scripts, test, smoke]
     if: always()
     runs-on: ubuntu-latest
     steps:

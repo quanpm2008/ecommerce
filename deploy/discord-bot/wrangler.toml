@@ -1,0 +1,15 @@
+name = "ecommerce-deploy-bot"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[observability]
+enabled = true
+
+# Secret, not here: `npx wrangler secret put GITHUB_TOKEN`
+[vars]
+DISCORD_PUBLIC_KEY = ""       # Discord app > General Information > Public Key
+RELEASE_MANAGER_ROLE_ID = ""  # Discord: right-click the role > Copy Role ID. Empty = nobody may deploy.
+REQUIRE_SECOND_APPROVER = "false"  # "true": /confirm must come from someone other than the plan's author
+PLAN_TTL_MINUTES = "60"
+GITHUB_REPO = "quanpm2008/ecommerce"
+API_ORIGIN = "https://d3ovydgp2s4zbn.cloudfront.net"

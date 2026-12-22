@@ -5,14 +5,16 @@ Date: 2026-12-09
 ## Status
 
 Active. Giai đoạn 0–2 xong, chạy trên `main` của cả hai repo. CD frontend chạy thật từ 2026-12-22. CD backend
-(`deploy.yml`) đã viết và test với AWS giả lập, **chưa chạy trên AWS**: xem "CD lên AWS" bên dưới.
+(`deploy.yml`) đã chạy thật với `discovery-service` (2026-12-23). Bot duyệt deploy trên Discord đã viết và test với
+GitHub giả lập, **chưa cài**: `deploy/discord-bot/README.md`.
 
 ## Outcome
 
 - Mỗi PR: CI tự chạy test/build cho service bị sửa; bot Discord báo pass/fail, service nào bị sửa, test nào lỗi,
   có migration mới không.
-- Merge vào `main`: image được build một lần, đẩy lên GHCR, tự deploy lên staging.
-- Production chỉ đổi khi có lệnh trên Discord: `/release` → `/promote` → `/confirm`; có `/rollback` và `/status`.
+- Merge vào `main`: image được build một lần, đẩy lên GHCR, bot báo bản build. Không tự deploy.
+- AWS chỉ đổi khi có lệnh trên Discord: `/promote` (kế hoạch) → `/confirm`; có `/cancel`, `/rollback` và `/status`.
+  Không còn `/release`: chỉ có một môi trường, nên không có bản staging để gắn tag rồi đưa lên.
 
 ## Context
 
@@ -31,28 +33,31 @@ Docker Compose qua SSH như dự kiến ban đầu. Chỉ có một môi trườ
 | Phần | Luồng | Trạng thái |
 |---|---|---|
 | Frontend | push `main` → lint, build → S3 → xoá cache CloudFront (`deploy-frontend.yml`, repo frontend) | Đang chạy |
-| Backend | `build.yml` (GHCR, smoke) → `deploy.yml` (chờ duyệt nếu environment `production` có người duyệt) → ECR → rolling update ECS → smoke test CloudFront → rollback nếu lỗi → Discord | Đã viết, chưa chạy trên AWS |
+| Backend | `build.yml` (GHCR, smoke) → tin Discord → `/promote` → kế hoạch → `/confirm` → `deploy.yml`: ECR → rolling update ECS → smoke test CloudFront → rollback nếu lỗi → Discord | Đã chạy thật với `discovery-service` (2026-12-23); 8 service còn lại chưa deploy bằng CD |
 
 `deploy/ecs-deploy.py` chỉ deploy service có code đổi so với bản đang chạy (`APP_RELEASE`), giữ nguyên task definition
 trừ image và số phiên bản, dùng chung khoá `operations/environment.lock` với `scripts/aws/`. Nó dừng trước khi đổi gì
 nếu hệ thống đang tắt, có migration mới (trừ khi bật `allow_migrations`), hoặc image thiếu OpenTelemetry agent.
 
-Cần làm trước lần chạy đầu:
+Việc cần làm:
 
 - [ ] (Làm sau cũng được) Environment `production` trên GitHub: có người duyệt, chỉ cho nhánh `main`. GitHub tự tạo
       environment này ở lần chạy đầu, chưa có bảo vệ; lúc đó ai push được vào repo cũng deploy và dùng role được.
-- [ ] Role `ecommerce-github-deploy` trên AWS từ `deploy/aws/github-deploy-{trust,policy}.json`, thời gian phiên tối đa
+- [x] Role `ecommerce-github-deploy` trên AWS từ `deploy/aws/github-deploy-{trust,policy}.json`, thời gian phiên tối đa
       2 giờ. OIDC provider đã có (`infra/environments/cloud-course/frontend-publisher.tf`).
 - [ ] Người vận hành hạ tầng (`mquang279`) xem phần sửa để Terraform và CD không ghi đè nhau: `ecs.tf` có
       `ignore_changes = [desired_count, task_definition]` và `skip_destroy = true`, `lifecycle.py start` giữ bản CD deploy
       gần nhất. Chi tiết: `docs/aws-cloudfront-runbook.md`, mục "Khi backend được deploy bằng CD".
 - [ ] Migration identity V14, product V7 và V8 (`CREATE EXTENSION pg_trgm`/`vector`): kiểm tra user database của hai
       service trên RDS có quyền tạo extension, hoặc tạo sẵn extension bằng user quản trị.
-- [ ] Chạy thử `dry_run`, rồi deploy riêng `discovery-service`, rồi mới tới các service khác.
-- [ ] Khi đã ổn: đặt biến repo `CD_AUTO_DEPLOY=true` để tự chờ duyệt deploy sau mỗi lần build `main`.
+- [x] Chạy thử `dry_run`, rồi deploy riêng `discovery-service` (kết quả ở Progress).
+- [ ] Deploy 6 service không có migration mới (cart, order, payment, finance, notification, gateway). Trước đó kiểm tra
+      task definition đang chạy đã có biến môi trường mới trong `ecs.tf` và `fargate-services.json.tftpl`.
+- [ ] Cài bot Discord theo `deploy/discord-bot/README.md`, thử `/status`, `/promote`, `/cancel`, rồi mới `/confirm`.
+      Trước khi có bot: Actions > Deploy backend > Run workflow, chạy với `dry_run` rồi chạy lại không có `dry_run`.
 
 Giới hạn: không chạy Terraform (biến môi trường, secret mới cần `terraform apply` rồi `scripts/aws/deploy.py`; script in cảnh báo). `payment-service` gián
-đoạn mỗi lần deploy (min 0%, max 100%). Chưa có assistant-service trên AWS. Job bị huỷ giữa chừng không kịp rollback; nếu
+đoạn mỗi lần deploy (min 0%, max 100%). Deploy `discovery-service` làm API danh mục trả 503 khoảng 30 giây (Eureka mới khởi động chưa có danh bạ). Chưa có assistant-service trên AWS. Job bị huỷ giữa chừng không kịp rollback; nếu
 khoá `environment.lock` còn sót, kiểm tra không có thao tác nào đang chạy rồi xoá object đó trong bucket artifacts.
 
 ## Scope
@@ -70,7 +75,7 @@ Out of scope: Kubernetes, nhiều instance gateway, thay database đang dùng.
 | 1. CI + bot báo PR | `ci.yml` (test theo service bị sửa, frontend lint/build), `notify-pr.yml` gửi Discord webhook | Mở PR thử trên fork → bot báo đúng pass/fail |
 | 2. Build image | `build.yml` khi push `main`: build target `prod`, đẩy `ghcr.io/quanpm2008/<repo>/<service>:sha-<short>` | Image xuất hiện trên GHCR |
 | 3. Staging (đã thay bằng "CD lên AWS") | Dựng EC2, `deploy.yml` (SSH → `docker compose pull/up` → chờ health → smoke test → rollback nếu lỗi), tự chạy sau build | Merge → staging tự lên, bot báo kết quả |
-| 4. Bot lệnh + production | Worker nhận `/status /release /promote /confirm /cancel /rollback`, gọi `workflow_dispatch` | `/promote` + `/confirm` đưa đúng bản staging lên production |
+| 4. Bot lệnh + production | Worker nhận `/status /promote /confirm /cancel /rollback`, gọi `workflow_dispatch` | `/promote` + `/confirm` deploy đúng bản trong kế hoạch lên AWS |
 
 Thử nghiệm: làm trên fork cá nhân của 2 repo với kênh Discord thử. Các trigger `push` vào `main`,
 `workflow_run`, `workflow_dispatch` chỉ chạy theo file workflow trên nhánh mặc định, nên một nhánh trong repo nhóm
@@ -174,14 +179,23 @@ giữ role, bật khi có từ 2 người.
 - [x] CD backend (viết): `deploy.yml`, `deploy/ecs-deploy.py`, chế độ `public` của `smoke-test.sh`, tin Discord `deploy`;
       `build.yml` build image kèm OpenTelemetry agent mà task definition trên ECS nạp (image trước đó không có).
 - [ ] Product-service: baseline migration cho bảng gốc (Risks).
-- [ ] Chạy CD backend lần đầu trên AWS (mục "CD lên AWS").
-- [ ] Giai đoạn 4.
+- [x] Chạy CD backend lần đầu trên AWS (2026-12-23), từ nhánh `ci/cd-aws` bằng trigger tạm (đã gỡ): commit 8e52904, build
+      run 51124598199 (11 image, smoke test, 5 phút 51 giây), deploy run 51124598282 (14 phút 14 giây, gồm chờ build):
+      đăng nhập OIDC, kế hoạch 9 service, `discovery-service` `:12` → `:13` (khoảng 5 phút, 0 task lỗi), smoke test qua
+      CloudFront đạt, khoá đã nhả. Rollback chưa xảy ra trên AWS, mới có test với AWS giả lập.
+- [ ] Giai đoạn 4: bot (`deploy/discord-bot/`), `ecs-deploy.py --rollback` và tin kế hoạch đã viết (2026-12-23), test với
+      GitHub/AWS giả lập; chưa cài bot, chưa chạy thật.
 
 ## Decisions
 
 - 2026-12-09: Build một lần, deploy nhiều nơi: CI build target `prod` một lần lúc merge, promote/release chỉ gắn tag.
 - 2026-12-09: Một số phiên bản chung cho cả hệ thống (backend và frontend cùng `vX.Y.Z`).
 - 2026-12-09: File deploy nằm trong repo `ecommerce` (`compose.prod.yaml`), không tạo repo deploy riêng.
+- 2026-12-23: Merge không bao giờ tự deploy; bỏ trigger `workflow_run` và biến `CD_AUTO_DEPLOY`. Bot không giữ quyền AWS
+  và không lưu gì: kế hoạch là một lần chạy `dry_run` của `deploy.yml`, `/confirm` đọc lại nó từ tên lần chạy.
+- 2026-12-23: Lệnh duyệt trên Discord chỉ áp dụng cho backend; frontend vẫn tự deploy khi merge (`deploy-frontend.yml`).
+- 2026-12-23: Rollback dựa vào nhãn trong task definition (bản trước, lần deploy), không deploy lại tag cũ: bản 74bc812
+  đang chạy trên AWS không có image trên GHCR.
 - 2026-12-09: Smoke test chạy trên bản sao dữ liệu dev, không nối thẳng database dev: tránh hết pool của Supabase,
   và migration của commit mới được thử trên dữ liệu thật trước khi chạy lên database dùng chung.
 - Chờ quyết định — HTTPS: cookie refresh `Secure` nên ngoài localhost phải chạy HTTPS (cần domain). Decision 0002
