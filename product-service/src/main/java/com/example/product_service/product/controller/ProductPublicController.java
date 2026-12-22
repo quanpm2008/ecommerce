@@ -34,6 +34,8 @@ public class ProductPublicController {
             @RequestParam(required = false) UUID sellerId,
             @RequestParam(required = false) Long minPriceVnd,
             @RequestParam(required = false) Long maxPriceVnd,
+            @RequestParam(required = false) Long minSoldCount,
+            @RequestParam(required = false) Double minRating,
             @RequestParam(defaultValue = "1") int page,
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(defaultValue = "createdAt,desc") String sort) {
@@ -44,7 +46,8 @@ public class ProductPublicController {
         Sort s = Sort.by(parts.length > 1 && parts[1].equalsIgnoreCase("asc") ? Sort.Direction.ASC : Sort.Direction.DESC, parts[0]);
         Pageable pageable = PageRequest.of(zeroBasedPage, size, s);
 
-        return ResponseEntity.ok(productService.searchPublicProducts(q, categoryId, sellerId, minPriceVnd, maxPriceVnd, pageable));
+        return ResponseEntity.ok(productService.searchPublicProducts(
+                q, categoryId, sellerId, minPriceVnd, maxPriceVnd, minSoldCount, minRating, pageable));
     }
 
     @Operation(summary = "Xem chi tiết sản phẩm công khai (kèm thông tin Seller, tồn kho khả dụng)")

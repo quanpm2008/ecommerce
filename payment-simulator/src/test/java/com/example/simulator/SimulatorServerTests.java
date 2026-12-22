@@ -105,6 +105,8 @@ class SimulatorServerTests {
                 assertTrue(payPage.body().contains("150,000 VND"));
                 assertTrue(payPage.body().contains("Be Vietnam Pro"));
                 assertTrue(payPage.body().contains("sàn."));
+                assertTrue(payPage.body().contains("id=\"theme-toggle\""));
+                assertTrue(payPage.body().contains(".dark {"));
 
                 HttpResponse<String> missingPayPage = http.send(
                         HttpRequest.newBuilder(base.resolve("/pay/nonexistent-token")).GET().build(),

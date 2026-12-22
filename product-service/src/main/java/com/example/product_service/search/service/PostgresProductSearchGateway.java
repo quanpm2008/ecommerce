@@ -56,7 +56,62 @@ public class PostgresProductSearchGateway implements ProductSearchGateway {
                 criteria.minPriceVnd(),
                 criteria.maxPriceVnd(),
                 allowedSellers);
+        var soldSort = pageable.getSort().getOrderFor("soldCount");
         var ratingSort = pageable.getSort().getOrderFor("ratingAverage");
+        boolean hasMinSold = criteria.minSoldCount() != null && criteria.minSoldCount() > 0;
+        boolean hasMinRating = criteria.minRating() != null && criteria.minRating() > 0;
+
+        if (soldSort != null || hasMinSold || hasMinRating) {
+            List<Product> allMatching = productRepository.findAll(spec, Sort.by(Sort.Direction.DESC, "createdAt"));
+            Map<UUID, Long> soldCounts = publicProductSupport.getCachedSoldCountMap();
+            if (hasMinSold) {
+                long threshold = criteria.minSoldCount();
+                allMatching = allMatching.stream()
+                        .filter(p -> soldCounts.getOrDefault(p.getProductId(), 0L) >= threshold)
+                        .toList();
+            }
+
+            List<ProductCardResponse> cards = publicProductSupport.toProductCardResponses(allMatching);
+            if (hasMinRating) {
+                double minRating = criteria.minRating();
+                cards = cards.stream()
+                        .filter(c -> c.getRatingCount() != null && c.getRatingCount() > 0
+                                && c.getRatingAverage() != null && c.getRatingAverage() >= minRating)
+                        .toList();
+            }
+
+            Comparator<ProductCardResponse> comparator = null;
+            if (soldSort != null) {
+                comparator = Comparator.comparingLong(c -> c.getSoldCount() != null ? c.getSoldCount() : 0L);
+                if (soldSort.isDescending()) {
+                    comparator = comparator.reversed();
+                }
+            } else if (ratingSort != null) {
+                comparator = Comparator.comparing(
+                        ProductCardResponse::getRatingAverage,
+                        Comparator.nullsLast(Comparator.naturalOrder()));
+                if (ratingSort.isDescending()) {
+                    comparator = comparator.reversed();
+                }
+            } else {
+                var priceSort = pageable.getSort().getOrderFor("priceVnd");
+                if (priceSort != null) {
+                    comparator = Comparator.comparingLong(c -> c.getPriceVnd() != null ? c.getPriceVnd() : 0L);
+                    if (priceSort.isDescending()) {
+                        comparator = comparator.reversed();
+                    }
+                }
+            }
+            if (comparator != null) {
+                cards = cards.stream().sorted(comparator).toList();
+            }
+
+            int from = (int) pageable.getOffset();
+            int to = Math.min(from + pageable.getPageSize(), cards.size());
+            List<ProductCardResponse> slice = from >= cards.size() ? Collections.emptyList() : cards.subList(from, to);
+            return new PageImpl<>(slice, pageable, cards.size());
+        }
+
         Pageable queryPageable = ratingSort != null
                 ? PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(), Sort.by(Sort.Direction.DESC, "createdAt"))
                 : pageable;

@@ -59,6 +59,7 @@ public class OpenSearchProductSearchGateway implements ProductSearchGateway {
 
     private static final String DEFAULT_SELLER_NAME = "Gian hàng";
     private static final String IN_STOCK = "IN_STOCK";
+    private static final int SOLD_SORT_CANDIDATE_WINDOW = 1000;
     private static final Set<String> SORTABLE_FIELDS = Set.of("createdAt", "priceVnd", "ratingAverage", "_score");
 
     private final OpenSearchClient client;
@@ -93,11 +94,85 @@ public class OpenSearchProductSearchGateway implements ProductSearchGateway {
     }
 
     private Page<ProductCardResponse> doSearchPublic(ProductSearchCriteria criteria, Pageable pageable) throws IOException {
-        SearchRequest request = buildSearchRequest(criteria, pageable);
+        List<UUID> eligibleSoldIds = null;
+        Map<UUID, Long> cachedSoldCounts = null;
+        if (criteria.minSoldCount() != null && criteria.minSoldCount() > 0) {
+            cachedSoldCounts = orderInventoryClientAdapter.getCachedSoldCountMap();
+            long threshold = criteria.minSoldCount();
+            eligibleSoldIds = cachedSoldCounts.entrySet().stream()
+                    .filter(entry -> entry.getValue() >= threshold)
+                    .map(Map.Entry::getKey)
+                    .toList();
+            if (eligibleSoldIds.isEmpty()) {
+                return new PageImpl<>(Collections.emptyList(), pageable, 0L);
+            }
+        }
+
+        Sort.Order soldSort = pageable.getSort() != null ? pageable.getSort().getOrderFor("soldCount") : null;
+        if (soldSort != null) {
+            return doSearchSortedBySoldCount(criteria, pageable, soldSort.isDescending(), eligibleSoldIds, cachedSoldCounts);
+        }
+        BoolQuery.Builder bool = buildCriteriaBool(criteria, eligibleSoldIds);
+        int size = pageable.getPageSize();
+        int from = Math.multiplyExact(pageable.getPageNumber(), size);
+        SearchRequest request = SearchRequest.of(s -> s
+                .index(properties.getOpensearch().getIndexAliasRead())
+                .query(q -> q.bool(bool.build()))
+                .sort(buildSortOptions(pageable.getSort()))
+                .from(from)
+                .size(size)
+                .trackTotalHits(t -> t.enabled(true)));
         SearchResponse<ProductSearchDocument> response = client.search(request, ProductSearchDocument.class);
         List<ProductSearchDocument> docs = extractDocs(response);
-        List<ProductCardResponse> cards = enrichCards(docs);
+        List<ProductCardResponse> cards = cachedSoldCounts != null ? enrichCards(docs, cachedSoldCounts) : enrichCards(docs);
         long totalHits = response.hits().total() != null ? response.hits().total().value() : cards.size();
+        return new PageImpl<>(cards, pageable, totalHits);
+    }
+
+    private Page<ProductCardResponse> doSearchSortedBySoldCount(
+            ProductSearchCriteria criteria,
+            Pageable pageable,
+            boolean descending,
+            List<UUID> eligibleSoldIds,
+            Map<UUID, Long> preloadedSoldCounts) throws IOException {
+        BoolQuery.Builder bool = buildCriteriaBool(criteria, eligibleSoldIds);
+        SearchRequest request = SearchRequest.of(s -> s
+                .index(properties.getOpensearch().getIndexAliasRead())
+                .query(q -> q.bool(bool.build()))
+                .sort(SortOptions.of(so -> so.field(f -> f.field("ratingAverage").order(SortOrder.Desc))))
+                .sort(SortOptions.of(so -> so.field(f -> f.field("createdAt").order(SortOrder.Desc))))
+                .sort(SortOptions.of(so -> so.field(f -> f.field("productId").order(SortOrder.Asc))))
+                .from(0)
+                .size(SOLD_SORT_CANDIDATE_WINDOW)
+                .trackTotalHits(t -> t.enabled(true)));
+        SearchResponse<ProductSearchDocument> response = client.search(request, ProductSearchDocument.class);
+        List<ProductSearchDocument> docs = extractDocs(response);
+        long totalHits = response.hits().total() != null ? response.hits().total().value() : docs.size();
+        if (docs.isEmpty()) {
+            return new PageImpl<>(Collections.emptyList(), pageable, totalHits);
+        }
+
+        Map<UUID, Long> soldCounts = preloadedSoldCounts != null
+                ? preloadedSoldCounts
+                : orderInventoryClientAdapter.getCachedSoldCountMap();
+        Comparator<ProductSearchDocument> bySold = Comparator.comparingLong(
+                (ProductSearchDocument d) -> soldCounts.getOrDefault(d.productId(), 0L));
+        if (descending) {
+            bySold = bySold.reversed();
+        }
+        Comparator<ProductSearchDocument> fullOrder = bySold
+                .thenComparing((ProductSearchDocument d) -> d.ratingAverage() != null ? d.ratingAverage() : 0.0, Comparator.reverseOrder())
+                .thenComparing((ProductSearchDocument d) -> d.createdAt(), Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing((ProductSearchDocument d) -> d.productId() != null ? d.productId().toString() : "");
+
+        List<ProductSearchDocument> sorted = docs.stream().sorted(fullOrder).toList();
+        int size = pageable.getPageSize();
+        int from = Math.multiplyExact(pageable.getPageNumber(), size);
+        if (from >= sorted.size()) {
+            return new PageImpl<>(Collections.emptyList(), pageable, totalHits);
+        }
+        List<ProductSearchDocument> slice = sorted.subList(from, Math.min(from + size, sorted.size()));
+        List<ProductCardResponse> cards = enrichCards(slice, soldCounts);
         return new PageImpl<>(cards, pageable, totalHits);
     }
 
@@ -194,8 +269,12 @@ public class OpenSearchProductSearchGateway implements ProductSearchGateway {
         if (inStockDocs.isEmpty()) {
             return Collections.emptyList();
         }
+        Map<UUID, Long> soldCounts = orderInventoryClientAdapter.getCachedSoldCountMap();
         return inStockDocs.stream()
-                .map(d -> toCardResponse(d, availabilityMap.getOrDefault(d.productId(), 0)))
+                .map(d -> toCardResponse(
+                        d,
+                        availabilityMap.getOrDefault(d.productId(), 0),
+                        soldCounts.getOrDefault(d.productId(), 0L)))
                 .toList();
     }
 
@@ -227,8 +306,28 @@ public class OpenSearchProductSearchGateway implements ProductSearchGateway {
     }
 
     SearchRequest buildSearchRequest(ProductSearchCriteria criteria, Pageable pageable) {
+        BoolQuery.Builder bool = buildCriteriaBool(criteria, null);
+
+        int size = pageable.getPageSize();
+        int from = Math.multiplyExact(pageable.getPageNumber(), size);
+        return SearchRequest.of(s -> s
+                .index(properties.getOpensearch().getIndexAliasRead())
+                .query(q -> q.bool(bool.build()))
+                .sort(buildSortOptions(pageable.getSort()))
+                .from(from)
+                .size(size)
+                .trackTotalHits(t -> t.enabled(true)));
+    }
+
+    private BoolQuery.Builder buildCriteriaBool(ProductSearchCriteria criteria, List<UUID> eligibleSoldIds) {
         BoolQuery.Builder bool = baseSellableFilter(null);
 
+        if (eligibleSoldIds != null) {
+            List<FieldValue> idValues = eligibleSoldIds.stream()
+                    .map(id -> FieldValue.of(id.toString()))
+                    .toList();
+            bool.filter(f -> f.terms(t -> t.field("productId").terms(tv -> tv.value(idValues))));
+        }
         if (criteria.categoryId() != null) {
             bool.filter(f -> f.term(t -> t.field("categoryId")
                     .value(FieldValue.of(criteria.categoryId().toString()))));
@@ -248,6 +347,10 @@ public class OpenSearchProductSearchGateway implements ProductSearchGateway {
                 }
                 return r;
             }));
+        }
+        if (criteria.minRating() != null && criteria.minRating() > 0) {
+            bool.filter(f -> f.range(r -> r.field("ratingAverage").gte(JsonData.of(criteria.minRating()))));
+            bool.filter(f -> f.range(r -> r.field("ratingCount").gte(JsonData.of(1))));
         }
 
         if (criteria.query() != null && !criteria.query().trim().isEmpty()) {
@@ -280,15 +383,7 @@ public class OpenSearchProductSearchGateway implements ProductSearchGateway {
             bool.must(q -> q.bool(keyword.build()));
         }
 
-        int size = pageable.getPageSize();
-        int from = Math.multiplyExact(pageable.getPageNumber(), size);
-        return SearchRequest.of(s -> s
-                .index(properties.getOpensearch().getIndexAliasRead())
-                .query(q -> q.bool(bool.build()))
-                .sort(buildSortOptions(pageable.getSort()))
-                .from(from)
-                .size(size)
-                .trackTotalHits(t -> t.enabled(true)));
+        return bool;
     }
 
     private List<SortOptions> buildSortOptions(Sort sort) {
@@ -325,14 +420,24 @@ public class OpenSearchProductSearchGateway implements ProductSearchGateway {
         if (docs.isEmpty()) {
             return Collections.emptyList();
         }
+        return enrichCards(docs, orderInventoryClientAdapter.getCachedSoldCountMap());
+    }
+
+    private List<ProductCardResponse> enrichCards(List<ProductSearchDocument> docs, Map<UUID, Long> soldCounts) {
+        if (docs.isEmpty()) {
+            return Collections.emptyList();
+        }
         List<UUID> productIds = docs.stream().map(ProductSearchDocument::productId).toList();
         Map<UUID, Integer> availabilityMap = orderInventoryClientAdapter.getCachedAvailabilityMap(productIds);
         return docs.stream()
-                .map(doc -> toCardResponse(doc, availabilityMap.getOrDefault(doc.productId(), 0)))
+                .map(doc -> toCardResponse(
+                        doc,
+                        availabilityMap.getOrDefault(doc.productId(), 0),
+                        soldCounts.getOrDefault(doc.productId(), 0L)))
                 .toList();
     }
 
-    private ProductCardResponse toCardResponse(ProductSearchDocument doc, int availableQty) {
+    private ProductCardResponse toCardResponse(ProductSearchDocument doc, int availableQty, long soldCount) {
         return ProductCardResponse.builder()
                 .productId(doc.productId())
                 .productName(doc.productName())
@@ -340,6 +445,7 @@ public class OpenSearchProductSearchGateway implements ProductSearchGateway {
                 .coverImageUrl(s3MediaStorage.resolveReadUrl(doc.coverMediaKey()))
                 .ratingAverage(doc.ratingAverage() != null ? doc.ratingAverage() : 0.0)
                 .ratingCount(doc.ratingCount() != null ? doc.ratingCount() : 0L)
+                .soldCount(soldCount)
                 .stockStatus(availableQty > 0 ? IN_STOCK : "OUT_OF_STOCK")
                 .sellerId(doc.sellerId())
                 .sellerName(doc.sellerName() != null ? doc.sellerName() : DEFAULT_SELLER_NAME)

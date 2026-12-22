@@ -3,6 +3,7 @@ package com.example.product_service.client.order;
 import com.example.product_service.client.order.dto.InitInventoryRequest;
 import com.example.product_service.client.order.dto.InventoryAvailabilityDto;
 import com.example.product_service.client.order.dto.InventoryDetailDto;
+import com.example.product_service.client.order.dto.ProductSoldCountDto;
 import com.example.product_service.client.order.dto.ReviewEligibilityDto;
 import com.example.product_service.common.response.ApiResponse;
 import lombok.extern.slf4j.Slf4j;
@@ -20,8 +21,14 @@ import java.util.stream.Collectors;
 @Component
 public class OrderInventoryClientAdapter {
 
+    private static final long SOLD_COUNTS_TTL_MS = 60_000L;
+    private static final long SOLD_COUNTS_ERROR_BACKOFF_MS = 10_000L;
+
     private final OrderInventoryClient orderInventoryClient;
     private final InventoryAvailabilityCache availabilityCache;
+    private final Object soldCountsLock = new Object();
+    private volatile Map<UUID, Long> cachedSoldCounts = Collections.emptyMap();
+    private volatile long soldCountsExpiresAtMillis = 0L;
 
     @Autowired
     public OrderInventoryClientAdapter(
@@ -63,6 +70,41 @@ public class OrderInventoryClientAdapter {
 
     public boolean isDetailCacheEnabled() {
         return availabilityCache.isDetailCacheEnabled();
+    }
+
+    /**
+     * Fetches sold quantities per product from order-service with a 60s in-memory TTL cache.
+     */
+    public Map<UUID, Long> getCachedSoldCountMap() {
+        long now = System.currentTimeMillis();
+        if (now < soldCountsExpiresAtMillis) {
+            return cachedSoldCounts;
+        }
+        synchronized (soldCountsLock) {
+            now = System.currentTimeMillis();
+            if (now < soldCountsExpiresAtMillis) {
+                return cachedSoldCounts;
+            }
+            try {
+                ApiResponse<List<ProductSoldCountDto>> response = orderInventoryClient.getSoldCounts();
+                if (response != null && response.getData() != null) {
+                    Map<UUID, Long> fresh = response.getData().stream()
+                            .filter(dto -> dto.getProductId() != null)
+                            .collect(Collectors.toUnmodifiableMap(
+                                    ProductSoldCountDto::getProductId,
+                                    dto -> dto.getSoldCount() != null ? dto.getSoldCount() : 0L,
+                                    Long::sum
+                            ));
+                    cachedSoldCounts = fresh;
+                    soldCountsExpiresAtMillis = System.currentTimeMillis() + SOLD_COUNTS_TTL_MS;
+                    return fresh;
+                }
+            } catch (Exception e) {
+                log.warn("Failed to fetch sold counts from Order Service: {}", e.getMessage());
+            }
+            soldCountsExpiresAtMillis = System.currentTimeMillis() + SOLD_COUNTS_ERROR_BACKOFF_MS;
+            return cachedSoldCounts;
+        }
     }
 
     private Optional<Map<UUID, Integer>> fetchAvailabilityFromOrder(List<UUID> productIds) {

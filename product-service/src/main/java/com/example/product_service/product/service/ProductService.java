@@ -14,8 +14,20 @@ import java.util.UUID;
 
 public interface ProductService {
 
+    default ApiPageResponse<ProductCardResponse> searchPublicProducts(
+            String q, UUID categoryId, UUID sellerId, Long minPriceVnd, Long maxPriceVnd, Pageable pageable) {
+        return searchPublicProducts(q, categoryId, sellerId, minPriceVnd, maxPriceVnd, null, null, pageable);
+    }
+
     ApiPageResponse<ProductCardResponse> searchPublicProducts(
-            String q, UUID categoryId, UUID sellerId, Long minPriceVnd, Long maxPriceVnd, Pageable pageable);
+            String q,
+            UUID categoryId,
+            UUID sellerId,
+            Long minPriceVnd,
+            Long maxPriceVnd,
+            Long minSoldCount,
+            Double minRating,
+            Pageable pageable);
 
     ProductDetailResponse getProductDetail(UUID productId);
 

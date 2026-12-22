@@ -78,6 +78,10 @@ public class PublicProductSupport {
         return toProductCardResponses(loadOrderedProducts(orderedIds));
     }
 
+    public Map<UUID, Long> getCachedSoldCountMap() {
+        return orderInventoryClientAdapter.getCachedSoldCountMap();
+    }
+
     /**
      * Fetches candidate products in ranking order, keeps only up to {@code limit} IN_STOCK items (excluding
      * {@code excludedProductIds}), and enriches only those selected items.
@@ -130,11 +134,14 @@ public class PublicProductSupport {
                 () -> orderInventoryClientAdapter.getCachedAvailabilityMap(productIds));
         CompletableFuture<Map<UUID, String>> sellerNamesFuture = RequestContextAsync.supplyAsync(
                 () -> identityClientAdapter.getSellerNames(sellerIds));
+        CompletableFuture<Map<UUID, Long>> soldCountsFuture = RequestContextAsync.supplyAsync(
+                orderInventoryClientAdapter::getCachedSoldCountMap);
         Map<UUID, ReviewSummaryDto> reviewSummaries = reviewService.getProductReviewSummaries(productIds);
 
         Map<UUID, Integer> availabilityMap = availabilityFuture.join();
         Map<UUID, String> sellerNames = sellerNamesFuture.join();
-        return mapProductCards(products, availabilityMap, reviewSummaries, sellerNames);
+        Map<UUID, Long> soldCounts = soldCountsFuture.join();
+        return mapProductCards(products, availabilityMap, reviewSummaries, sellerNames, soldCounts);
     }
 
     private List<Product> loadOrderedProducts(List<UUID> orderedIds) {
@@ -158,16 +165,20 @@ public class PublicProductSupport {
 
         CompletableFuture<Map<UUID, String>> sellerNamesFuture = RequestContextAsync.supplyAsync(
                 () -> identityClientAdapter.getSellerNames(sellerIds));
+        CompletableFuture<Map<UUID, Long>> soldCountsFuture = RequestContextAsync.supplyAsync(
+                orderInventoryClientAdapter::getCachedSoldCountMap);
         Map<UUID, ReviewSummaryDto> reviewSummaries = reviewService.getProductReviewSummaries(selectedIds);
         Map<UUID, String> sellerNames = sellerNamesFuture.join();
-        return mapProductCards(selected, availabilityMap, reviewSummaries, sellerNames);
+        Map<UUID, Long> soldCounts = soldCountsFuture.join();
+        return mapProductCards(selected, availabilityMap, reviewSummaries, sellerNames, soldCounts);
     }
 
     private List<ProductCardResponse> mapProductCards(
             List<Product> products,
             Map<UUID, Integer> availabilityMap,
             Map<UUID, ReviewSummaryDto> reviewSummaries,
-            Map<UUID, String> sellerNames) {
+            Map<UUID, String> sellerNames,
+            Map<UUID, Long> soldCounts) {
         return products.stream()
                 .map(p -> {
                     int availableQty = availabilityMap.getOrDefault(p.getProductId(), 0);
@@ -176,6 +187,7 @@ public class PublicProductSupport {
                             ? summary.getRatingAverage() : 0.0;
                     long ratingCount = summary != null && summary.getRatingCount() != null
                             ? summary.getRatingCount() : 0L;
+                    long soldCount = soldCounts.getOrDefault(p.getProductId(), 0L);
                     String sellerName = p.getSellerId() != null
                             ? sellerNames.getOrDefault(p.getSellerId(), DEFAULT_SELLER_NAME)
                             : DEFAULT_SELLER_NAME;
@@ -187,6 +199,7 @@ public class PublicProductSupport {
                                     productValidator.resolveCoverImageUrl(p.getMedia())))
                             .ratingAverage(ratingAverage)
                             .ratingCount(ratingCount)
+                            .soldCount(soldCount)
                             .stockStatus(availableQty > 0 ? "IN_STOCK" : "OUT_OF_STOCK")
                             .sellerId(p.getSellerId())
                             .sellerName(sellerName)

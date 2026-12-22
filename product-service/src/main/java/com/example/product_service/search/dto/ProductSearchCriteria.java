@@ -10,6 +10,16 @@ public record ProductSearchCriteria(
         UUID categoryId,
         UUID sellerId,
         Long minPriceVnd,
-        Long maxPriceVnd
+        Long maxPriceVnd,
+        Long minSoldCount,
+        Double minRating
 ) {
+    public ProductSearchCriteria(
+            String query,
+            UUID categoryId,
+            UUID sellerId,
+            Long minPriceVnd,
+            Long maxPriceVnd) {
+        this(query, categoryId, sellerId, minPriceVnd, maxPriceVnd, null, null);
+    }
 }

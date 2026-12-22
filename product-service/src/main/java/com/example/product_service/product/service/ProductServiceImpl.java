@@ -70,7 +70,14 @@ public class ProductServiceImpl implements ProductService {
 
     @Override
     public ApiPageResponse<ProductCardResponse> searchPublicProducts(
-            String q, UUID categoryId, UUID sellerId, Long minPriceVnd, Long maxPriceVnd, Pageable pageable) {
+            String q,
+            UUID categoryId,
+            UUID sellerId,
+            Long minPriceVnd,
+            Long maxPriceVnd,
+            Long minSoldCount,
+            Double minRating,
+            Pageable pageable) {
 
         if (minPriceVnd != null && maxPriceVnd != null && minPriceVnd > maxPriceVnd) {
             throw new IllegalArgumentException("minPriceVnd không được lớn hơn maxPriceVnd");
@@ -80,7 +87,7 @@ public class ProductServiceImpl implements ProductService {
         }
 
         Page<ProductCardResponse> page = productSearchGateway.searchPublicProducts(
-                new ProductSearchCriteria(q, categoryId, sellerId, minPriceVnd, maxPriceVnd),
+                new ProductSearchCriteria(q, categoryId, sellerId, minPriceVnd, maxPriceVnd, minSoldCount, minRating),
                 pageable);
         return ApiPageResponse.of(page.getContent(), PageMetaResponse.fromPage(page));
     }
