@@ -7,8 +7,8 @@ enabled = true
 
 # Secret, not here: `npx wrangler secret put GITHUB_TOKEN`
 [vars]
-DISCORD_PUBLIC_KEY = ""       # Discord app > General Information > Public Key
-RELEASE_MANAGER_ROLE_ID = ""  # Discord: right-click the role > Copy Role ID. Empty = nobody may deploy.
+DISCORD_PUBLIC_KEY = "f3d26ba0b46e12a8bc5d5b72a753e826d8d52e26275fd8b1ffbdf5b70644a649"  # Discord app > General Information > Public Key
+RELEASE_MANAGER_ROLE_ID = "1585003526860578926"  # Discord: right-click the role > Copy Role ID. Empty = nobody may deploy.
 REQUIRE_SECOND_APPROVER = "false"  # "true": /confirm must come from someone other than the plan's author
 PLAN_TTL_MINUTES = "60"
 GITHUB_REPO = "quanpm2008/ecommerce"
