@@ -1,0 +1,9 @@
+{
+  "agent": {"usage_data": false},
+  "traces": {
+    "traces_collected": {"application_signals": {"hosted_in": "cloud-course", "http_endpoint": "127.0.0.1:4316"}}
+  },
+  "logs": {
+    "metrics_collected": {"application_signals": {"hosted_in": "cloud-course", "http_endpoint": "127.0.0.1:4316"}}
+  }
+}

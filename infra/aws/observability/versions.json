@@ -1,0 +1,12 @@
+{
+  "adot": {
+    "version": "2.33.0",
+    "sha256": "c46fbaabf77d87c73e434ae00e671ef12d1f7a8be26bed7c5870fe97aa403292"
+  },
+  "sanitizer": {
+    "image": "docker.io/otel/opentelemetry-collector-contrib:0.167.0@sha256:cdae41ea60d3fda9039c190dfa63a520258087b16cfaef4aae5e4777ba739a5f"
+  },
+  "cwagent": {
+    "image": "docker.io/amazon/cloudwatch-agent:1.300075.0b2061@sha256:7a9a8dfec505f5b79c8b402009d685625cbc42fee78eefb1333db89869c4993c"
+  }
+}

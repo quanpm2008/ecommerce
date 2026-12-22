@@ -72,12 +72,13 @@ class HeadersTests {
 	@ValueSource(strings = { "/api/v1/identity/sellers", "/api/v1/identity/users/me" })
 	void identityHeadersSentByTheClientAreRemoved(String path) {
 		HttpResponse<String> response = signedIn.get(path, "X-User-Id", "someone-else", "x-user-id", "again",
-				"X-USER-ID", "third", "X-Actor-Id", "a1", "X-Actor-Type", "ADMIN", "x-permissions", "seller:approve");
+				"X-USER-ID", "third", "X-Actor-Id", "a1", "X-Actor-Type", "ADMIN", "x-permissions", "seller:approve",
+				"X-Ecommerce-Client-Ip", "198.51.100.7");
 
 		assertThat(response.statusCode()).isEqualTo(200);
 		StubService.Received received = IDENTITY.last();
 		assertThat(received.headers().keySet()).noneMatch(name -> List.of("x-user-id", "x-actor-id", "x-actor-type",
-				"x-permissions").contains(name.toLowerCase()));
+				"x-permissions", "x-ecommerce-client-ip").contains(name.toLowerCase()));
 	}
 
 	@Test

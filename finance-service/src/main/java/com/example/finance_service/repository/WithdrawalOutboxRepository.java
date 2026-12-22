@@ -25,7 +25,8 @@ public class WithdrawalOutboxRepository {
     @Transactional(readOnly = true)
     public List<Event> pending() {
         var rows = entities.createNativeQuery("""
-                select e.event_id, w.withdrawal_id, w.seller_id, w.amount_vnd, w.available_after_vnd, e.occurred_at
+                select e.event_id, w.withdrawal_id, w.seller_id, w.amount_vnd, w.available_after_vnd, e.occurred_at,
+                       w.withdrawal_code
                 from finance.withdrawal_outbox e join finance.withdrawal w using (withdrawal_id)
                 where e.published_at is null order by e.occurred_at, e.event_id limit 32
                 """).getResultList();
@@ -33,7 +34,7 @@ public class WithdrawalOutboxRepository {
             Object[] row = (Object[]) raw;
             Instant occurredAt = row[5] instanceof java.time.OffsetDateTime value ? value.toInstant() : (Instant) row[5];
             return new Event((UUID) row[0], (UUID) row[1], (UUID) row[2], ((Number) row[3]).longValue(),
-                    ((Number) row[4]).longValue(), occurredAt);
+                    ((Number) row[4]).longValue(), occurredAt, (String) row[6]);
         }).toList();
     }
 
@@ -46,5 +47,5 @@ public class WithdrawalOutboxRepository {
     }
 
     public record Event(UUID eventId, UUID withdrawalId, UUID sellerId, long amountVnd, long availableAfterVnd,
-                        Instant occurredAt) {}
+                        Instant occurredAt, String withdrawalCode) {}
 }

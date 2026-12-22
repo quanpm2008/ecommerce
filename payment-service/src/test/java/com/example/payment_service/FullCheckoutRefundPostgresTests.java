@@ -121,6 +121,8 @@ class FullCheckoutRefundPostgresTests extends PaymentOutcomePostgresFixture {
             assertThat(result.get("orderId").isNull()).isTrue();
             assertThat(result.path("scope").asString()).isEqualTo("FULL_CHECKOUT");
             assertThat(result.path("paymentId").asString()).isEqualTo(prepared.payment().getPaymentId().toString());
+            assertThat(result.path("customerId").asString()).isEqualTo(prepared.payment().getCustomerId().toString());
+            assertThat(result.path("checkoutSessionId").asString()).isEqualTo(prepared.payment().getCheckoutSessionId().toString());
             assertThat(result.path("amountVnd").asLong()).isEqualTo(55000L);
         }
         assertThat(attemptsFor(refundId)).isEqualTo(attemptBeforeRecovery);

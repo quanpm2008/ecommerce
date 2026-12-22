@@ -43,7 +43,7 @@ final class InternalPathFilter implements WebFilter {
 		ServerHttpRequest request = exchange.getRequest();
 		String path = request.getURI().getRawPath();
 		if (isInternal(path)) {
-			log.info("Blocked external request to an internal path: {} {}", request.getMethod(), path);
+			log.info("Blocked external request to an internal path: {} <unmatched>", request.getMethod());
 			return errors.write(exchange, ErrorCode.NOT_FOUND);
 		}
 		return chain.filter(exchange);

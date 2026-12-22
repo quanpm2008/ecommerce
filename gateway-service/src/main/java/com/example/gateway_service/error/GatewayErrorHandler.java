@@ -57,8 +57,8 @@ class GatewayErrorHandler implements ErrorWebExceptionHandler {
 		}
 		// Error handlers run outside the request's Reactor context, so the request id is put in the MDC by hand.
 		if (isUnavailable(failure)) {
-			RequestIds.withMdc(exchange, () -> log.warn("{} {}: downstream unavailable ({})", request.getMethod(),
-					request.getPath(), failure.toString()));
+			RequestIds.withMdc(exchange, () -> log.warn("{} <unmatched>: downstream unavailable ({})",
+					request.getMethod(), failure.getClass().getSimpleName()));
 			return errors.write(exchange, ErrorCode.SERVICE_UNAVAILABLE);
 		}
 		if (failure instanceof ResponseStatusException withStatus && withStatus.getStatusCode().value() < 500) {
@@ -67,8 +67,8 @@ class GatewayErrorHandler implements ErrorWebExceptionHandler {
 			String message = code.status().value() == status ? code.defaultMessage() : reasonPhrase(status);
 			return errors.write(exchange, status, code, message);
 		}
-		RequestIds.withMdc(exchange, () -> log.error("{} {}: request failed", request.getMethod(), request.getPath(),
-				failure));
+		RequestIds.withMdc(exchange, () -> log.error("{} <unmatched>: request failed ({})", request.getMethod(),
+				failure.getClass().getSimpleName()));
 		return errors.write(exchange, ErrorCode.INTERNAL_ERROR);
 	}
 

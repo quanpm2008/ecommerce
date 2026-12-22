@@ -48,4 +48,19 @@ class MediaServiceTests {
         assertTrue(responses.getFirst().getUploadUrl().contains("X-Amz-Signature=abc"));
         assertEquals(expires, responses.getFirst().getExpiresAt());
     }
+
+    @Test
+    void storageUnavailableRemains503AtUploadCaller() {
+        MediaService service = new MediaService(new MediaValidationRule(), s3MediaStorage);
+        var unavailable = new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "Media storage is not available");
+        when(s3MediaStorage.presignUpload(org.mockito.ArgumentMatchers.anyString(), eq("image/png"), eq(12L)))
+                .thenThrow(unavailable);
+        var item = UploadUrlItemRequest.builder().fileName("image.png").mimeType("image/png").sizeBytes(12L)
+                .purpose(MediaPurpose.PRODUCT_MEDIA).build();
+        org.junit.jupiter.api.Assertions.assertSame(unavailable,
+                org.junit.jupiter.api.Assertions.assertThrows(
+                        org.springframework.web.server.ResponseStatusException.class,
+                        () -> service.generateUploadUrls(List.of(item))));
+    }
 }

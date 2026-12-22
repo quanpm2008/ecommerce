@@ -33,3 +33,9 @@ PostgreSQL local chỉ chạy khi bật profile `local-db` hoặc gọi đích d
 
 Xem [DEVELOPMENT.md](DEVELOPMENT.md#database) để cấu hình datasource khi chạy
 Docker hoặc IDE/Maven.
+
+## AWS demo
+
+Xem [CloudFront runbook](docs/aws-cloudfront-runbook.md) để triển khai backend
+qua HTTPS mặc định, không mua domain; gồm trạng thái thực tế, acceptance và
+cách dừng compute. Không dùng hướng dẫn Compose local để vận hành AWS.

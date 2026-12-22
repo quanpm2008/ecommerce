@@ -1,12 +1,16 @@
 package com.example.finance_service;
 
+import com.example.finance_service.repository.WithdrawalOutboxRepository;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class WithdrawalPostgresTests extends FinancePhase4Fixture {
+    @Autowired WithdrawalOutboxRepository outbox;
+
     @Test
     void concurrentKeysAndReplayOnlyMoveAvailableOnce() throws Exception {
         var seller = seller(20_000, false);
@@ -22,6 +26,12 @@ class WithdrawalPostgresTests extends FinancePhase4Fixture {
             assertThat(replay.statusCode()).isEqualTo(200);
             assertThat(replay.headers().firstValue("Idempotent-Replayed")).contains("true");
             assertThat(json(replay).path("data")).isEqualTo(created);
+            assertThat(outbox.pending().stream().filter(event -> seller.equals(event.sellerId())))
+                    .singleElement().satisfies(event -> {
+                        assertThat(event.withdrawalCode()).isEqualTo(created.path("withdrawalCode").asString());
+                        assertThat(event.amountVnd()).isEqualTo(15_000);
+                        assertThat(event.availableAfterVnd()).isEqualTo(5_000);
+                    });
             assertThat(withdraw(seller, key, 14_000).statusCode()).isEqualTo(409);
         }
         assertThat(db.queryForObject("select available_balance_vnd from finance.wallet where owner_id=?", Long.class, seller))

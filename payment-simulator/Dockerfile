@@ -14,11 +14,16 @@ RUN mvn -B dependency:go-offline
 COPY src ./src
 RUN mvn -B -DskipTests package
 
-FROM eclipse-temurin:21-jre AS prod
-RUN useradd --system --uid 10001 --home-dir /app app
+FROM eclipse-temurin:21-jre-noble AS prod
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl jq \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 app \
+    && useradd --uid 10001 --gid 10001 --create-home --no-log-init app
 WORKDIR /app
-COPY --from=build /app/target/payment-simulator.jar app.jar
-USER app
+COPY --from=build /app/target/payment-simulator.jar /app/app.jar
+ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=60.0 -XX:+ExitOnOutOfMemoryError"
+USER 10001:10001
 EXPOSE 8089
 ENV JAVA_OPTS=""
 ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]

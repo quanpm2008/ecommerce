@@ -75,7 +75,9 @@ Các AT bao phủ nhiều service; hồ sơ này là đầu mối đọc, không
 
 ## Chênh lệch, đề xuất và câu hỏi còn mở
 
-- Chưa có Kafka trong Compose được khảo sát hoặc publisher Identity thật; không thể tuyên bố sự kiện đã giao.
+- Notification nghe `ecommerce.order.events.v1`: `checkout.paid` tạo một tóm tắt cho Customer và thông báo đơn riêng cho mỗi Seller; `checkout.closed` báo thất bại hoặc hết hạn. Các mốc giao, nhận và hủy dùng tên cửa hàng đã lưu trên đơn. Không gửi khi chỉ chuyển sang đóng gói.
+- Finance phát `funds.available` và `withdrawal.completed` qua Outbox. Notification nghe `ecommerce.finance.events.v1` và lưu thông báo in-app cho Seller sở hữu giao dịch.
+- Notification nghe kết quả hoàn tiền từ `ecommerce.payment.events.v1`: chỉ báo Customer chủ Payment khi hoàn thành công hoặc hết lượt thử lại, cho cả ORDER và FULL_CHECKOUT. Payment đánh chỉ số `retryCycle` từ 0; mapper cộng 1 khi tạo dữ liệu mẫu `REFUND_RETRY_REQUIRED` để mẫu bắt đầu ở chu kỳ 1 và khóa chống trùng vẫn phân biệt từng chu kỳ. Không thay cấu hình tạo link checkout hay topic Identity; xem [cấu hình chạy](../../DEVELOPMENT.md#notification-service--in-app).
 - P-19 đã chốt lần gửi đầu + tối đa 3 lần gửi lại sau 1/5/15 phút; P-22 chỉ áp dụng nội dung in-app 50 thông báo/30 ngày. N-06, cách truy cập email demo, thời gian giữ email và secret vẫn cần quyết định riêng. Dedupe email ở nghiệp vụ khác với bảo đảm exactly-once của provider; adapter thật cần quyết định riêng.
 - Các endpoint `/notifications/me` và dữ liệu in-app thuộc DoD Must. Email nghiệp vụ, adapter và J6 có thể triển khai sau; các AC email chỉ áp dụng khi triển khai kênh này. Luồng xác minh/đặt lại mật khẩu của Identity giữ nguyên, secret không xuất hiện trong in-app.
 - Cách chạy/config và ví dụ gọi API: [DEVELOPMENT — Notification Service](../../DEVELOPMENT.md#notification-service--in-app). `sh mvnw clean test` đã pass 15 test; lần kiểm tra Kafka sau khi bổ sung recovery/privacy pass 2 test (16 test hành vi khác nhau tổng cộng). Identity: `mvn -Dtest=InternalQueriesTests,OpenApiDocsTests test` pass 9 test và sinh lại OpenAPI.

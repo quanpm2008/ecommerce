@@ -1,7 +1,11 @@
 package com.example.gateway_service.web;
 
+import com.example.gateway_service.routing.ServiceRoute;
+
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.springframework.util.AntPathMatcher;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,6 +40,8 @@ class AccessLogFilter implements WebFilter {
 
 	private static final Logger log = LoggerFactory.getLogger(LOGGER);
 
+	private static final AntPathMatcher ROUTE_MATCHER = new AntPathMatcher();
+
 	@Override
 	public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
 		long start = System.nanoTime();
@@ -43,35 +49,58 @@ class AccessLogFilter implements WebFilter {
 		ServerHttpResponse response = exchange.getResponse();
 		response.beforeCommit(() -> {
 			HttpStatusCode status = response.getStatusCode();
-			write(exchange, logged, start, Integer.toString(status != null ? status.value() : 200));
+			write(exchange, logged, start, status != null ? status.value() : 200);
 			return Mono.empty();
 		});
 		return chain.filter(exchange).doFinally(signal -> {
 			if (signal == SignalType.CANCEL && !response.isCommitted()) {
-				write(exchange, logged, start, "cancelled");
+				write(exchange, logged, start, null);
 			}
 		});
 	}
 
-	private static void write(ServerWebExchange exchange, AtomicBoolean logged, long start, String outcome) {
+	private static void write(ServerWebExchange exchange, AtomicBoolean logged, long start, Integer status) {
 		if (!logged.compareAndSet(false, true)) {
 			return;
 		}
 		ServerHttpRequest request = exchange.getRequest();
 		long millis = (System.nanoTime() - start) / 1_000_000;
-		String client = clientIp(request);
-		RequestIds.withMdc(exchange, () -> log.atInfo()
-			.addKeyValue("method", request.getMethod().name())
-			.addKeyValue("path", request.getPath().value())
-			.addKeyValue("status", outcome)
-			.addKeyValue("durationMs", millis)
-			.addKeyValue("client", client)
-			.log("{} {} {} {}ms client={}", request.getMethod(), request.getPath().value(), outcome, millis, client));
+		String path = boundedRoute(request.getPath().value());
+		String client = clientIp(exchange);
+		RequestIds.withMdc(exchange, () -> {
+			var entry = log.atInfo()
+					.addKeyValue("method", request.getMethod().name())
+					.addKeyValue("path", path)
+					.addKeyValue("durationMs", millis)
+					.addKeyValue("client", client);
+			if (status == null) {
+				entry.addKeyValue("outcome", "cancelled");
+			} else {
+				entry.addKeyValue("status", status);
+			}
+			entry.log("{} {} {} {}ms client={}", request.getMethod(), path, status == null ? "cancelled" : status, millis, client);
+		});
 	}
 
-	private static String clientIp(ServerHttpRequest request) {
-		InetSocketAddress remote = request.getRemoteAddress();
+	private static String clientIp(ServerWebExchange exchange) {
+		InetAddress normalized = exchange.getAttribute(AlbProxyFilter.CLIENT_ADDRESS_ATTRIBUTE);
+		if (normalized != null) {
+			return normalized.getHostAddress();
+		}
+		InetSocketAddress remote = exchange.getRequest().getRemoteAddress();
 		return remote != null && remote.getAddress() != null ? remote.getAddress().getHostAddress() : "unknown";
 	}
 
+	private static String boundedRoute(String path) {
+		for (ServiceRoute route : ServiceRoute.values()) {
+			for (String pattern : route.paths()) {
+				if (ROUTE_MATCHER.match(pattern, path)) {
+					return "HTTP " + route.serviceId();
+				}
+			}
+		}
+		return "<unmatched>";
+	}
+
 }
+

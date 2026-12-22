@@ -1,0 +1,99 @@
+{
+  "discovery-service": {
+    "APP_RUNTIME": "spring", "APP_SERVICE": "discovery-service", "APP_PORT": "8761",
+    "AWS_REGION": "${region}", "AWS_DEFAULT_REGION": "${region}",
+    "SERVER_ADDRESS": "0.0.0.0", "SERVER_PORT": "8761",
+    "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE": "health", "MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS": "never"
+  },
+  "gateway-service": {
+    "APP_RUNTIME": "spring", "APP_SERVICE": "gateway-service", "APP_PORT": "8081",
+    "AWS_REGION": "${region}", "AWS_DEFAULT_REGION": "${region}",
+    "SERVER_ADDRESS": "0.0.0.0", "SERVER_PORT": "8081",
+    "SERVER_FORWARD_HEADERS_STRATEGY": "none", "GATEWAY_ALB_ENABLED": "${gateway_alb_enabled}",
+    "GATEWAY_ALB_CLOUDFRONT_ENABLED": "${gateway_cloudfront_enabled}",
+    "GATEWAY_ALB_API_GATEWAY_ENABLED": "${gateway_api_gateway_enabled}",
+    "GATEWAY_ALB_TRUSTED_CIDRS": "${alb_trusted_cidrs}", "GATEWAY_ALB_PUBLIC_ORIGIN": "${api_origin}",
+    "GATEWAY_JWT_JWK_SET_URI": "http://identity-service.ecommerce.internal:8083/.well-known/jwks.json",
+    "GATEWAY_CORS_ALLOWED_ORIGINS": "${frontend_origin}",
+    "REQUIRED_HTTPS_ENV_KEYS": "GATEWAY_CORS_ALLOWED_ORIGINS GATEWAY_ALB_PUBLIC_ORIGIN"
+  },
+  "identity-service": {
+    "APP_RUNTIME": "spring", "APP_SERVICE": "identity-service", "APP_PORT": "8083",
+    "AWS_REGION": "${region}", "AWS_DEFAULT_REGION": "${region}", "RDS_CA_BUNDLE_BASE64": "${rds_ca_bundle_base64}", "SERVER_ADDRESS": "0.0.0.0", "SERVER_PORT": "8083",
+    "SPRING_DATASOURCE_URL": "jdbc:postgresql://${rds_host}:5432/ecommerce?currentSchema=identity&sslmode=verify-full&sslrootcert=/tmp/ecommerce/rds-ca-bundle.pem",
+    "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE": "5", "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE": "1", "SPRING_DATASOURCE_HIKARI_SCHEMA": "identity",
+    "SPRING_FLYWAY_SCHEMAS": "identity", "SPRING_FLYWAY_DEFAULT_SCHEMA": "identity", "SPRING_JPA_PROPERTIES_HIBERNATE_DEFAULT_SCHEMA": "identity", "SPRING_JPA_HIBERNATE_DDL_AUTO": "validate", "SPRING_JPA_SHOW_SQL": "false", "SPRING_JPA_PROPERTIES_HIBERNATE_FORMAT_SQL": "false", "LOGGING_LEVEL_ORG_HIBERNATE_SQL": "OFF", "LOGGING_LEVEL_ORG_HIBERNATE_ORM_JDBC_BIND": "OFF",
+    "IDENTITY_ORDER_BASE_URL": "http://order-service.ecommerce.internal:8085", "IDENTITY_FINANCE_BASE_URL": "http://finance-service.ecommerce.internal:8082",
+    "IDENTITY_KAFKA_ENABLED": "true", "IDENTITY_KAFKA_BOOTSTRAP_SERVERS": "10.42.1.40:9092", "IDENTITY_KAFKA_TOPIC": "ecommerce.identity.events.v1",
+    "IDENTITY_MEDIA_AWS_MODE": "true", "IDENTITY_MEDIA_REGION": "${region}", "IDENTITY_MEDIA_BUCKET": "${media_bucket}",
+    "IDENTITY_ALLOWED_ORIGINS": "${frontend_origin}", "IDENTITY_SESSION_COOKIE_SECURE": "true",
+    "IDENTITY_PASSWORD_RESET_LINK_BASE": "${frontend_origin}/reset-password", "IDENTITY_SELLER_REAPPLICATION_LINK_BASE": "${frontend_origin}/seller/reapply", "IDENTITY_API_DOCS_ENABLED": "false",
+    "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE": "health", "MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS": "never",
+    "REQUIRED_CONFIG_KEYS": "spring.datasource.username spring.datasource.password identity.token.signing-key identity.obligations.service-token identity.internal.clients.cart-service identity.internal.clients.order-service identity.internal.clients.product-service identity.internal.clients.payment-service identity.internal.clients.finance-service identity.internal.clients.notification-service",
+    "REQUIRED_HTTPS_ENV_KEYS": "IDENTITY_ALLOWED_ORIGINS IDENTITY_PASSWORD_RESET_LINK_BASE IDENTITY_SELLER_REAPPLICATION_LINK_BASE"
+  },
+  "product-service": {
+    "APP_RUNTIME": "spring", "APP_SERVICE": "product-service", "APP_PORT": "8087",
+    "AWS_REGION": "${region}", "AWS_DEFAULT_REGION": "${region}", "RDS_CA_BUNDLE_BASE64": "${rds_ca_bundle_base64}", "SERVER_ADDRESS": "0.0.0.0", "SERVER_PORT": "8087",
+    "SPRING_DATASOURCE_URL": "jdbc:postgresql://${rds_host}:5432/ecommerce?currentSchema=public&sslmode=verify-full&sslrootcert=/tmp/ecommerce/rds-ca-bundle.pem&options=-c%20TimeZone%3DUTC",
+    "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE": "5", "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE": "1", "SPRING_DATASOURCE_HIKARI_SCHEMA": "public",
+    "SPRING_FLYWAY_SCHEMAS": "public", "SPRING_FLYWAY_DEFAULT_SCHEMA": "public", "SPRING_FLYWAY_TABLE": "product_schema_history", "SPRING_FLYWAY_BASELINE_ON_MIGRATE": "true", "SPRING_FLYWAY_BASELINE_VERSION": "0", "SPRING_JPA_PROPERTIES_HIBERNATE_DEFAULT_SCHEMA": "public", "SPRING_JPA_HIBERNATE_DDL_AUTO": "validate", "SPRING_JPA_SHOW_SQL": "false", "SPRING_JPA_PROPERTIES_HIBERNATE_FORMAT_SQL": "false", "LOGGING_LEVEL_ORG_HIBERNATE_SQL": "OFF", "LOGGING_LEVEL_ORG_HIBERNATE_ORM_JDBC_BIND": "OFF",
+    "PRODUCT_SEED_ENABLED": "false", "PRODUCT_IDENTITY_BASE_URL": "http://identity-service.ecommerce.internal:8083", "PRODUCT_ORDER_BASE_URL": "http://order-service.ecommerce.internal:8085",
+    "PRODUCT_MEDIA_AWS_MODE": "true", "PRODUCT_MEDIA_REGION": "${region}", "PRODUCT_MEDIA_BUCKET": "${media_bucket}",
+    "REQUIRED_CONFIG_KEYS": "spring.datasource.username spring.datasource.password internal.security.service-token product.order.service-token product.notification.service-token product.internal.tokens.order product.internal.tokens.cart",
+    "REQUIRED_ENV_KEYS": "PRODUCT_MEDIA_BUCKET PRODUCT_MEDIA_REGION"
+  },
+  "cart-service": {
+    "APP_RUNTIME": "spring", "APP_SERVICE": "cart-service", "APP_PORT": "8080",
+    "AWS_REGION": "${region}", "AWS_DEFAULT_REGION": "${region}", "RDS_CA_BUNDLE_BASE64": "${rds_ca_bundle_base64}", "SERVER_ADDRESS": "0.0.0.0", "SERVER_PORT": "8080",
+    "SPRING_DATASOURCE_URL": "jdbc:postgresql://${rds_host}:5432/ecommerce?currentSchema=cart&sslmode=verify-full&sslrootcert=/tmp/ecommerce/rds-ca-bundle.pem",
+    "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE": "5", "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE": "1", "SPRING_DATASOURCE_HIKARI_SCHEMA": "cart", "SPRING_FLYWAY_SCHEMAS": "cart", "SPRING_FLYWAY_DEFAULT_SCHEMA": "cart", "SPRING_JPA_PROPERTIES_HIBERNATE_DEFAULT_SCHEMA": "cart", "SPRING_JPA_HIBERNATE_DDL_AUTO": "validate", "SPRING_JPA_SHOW_SQL": "false", "SPRING_JPA_PROPERTIES_HIBERNATE_FORMAT_SQL": "false", "LOGGING_LEVEL_ORG_HIBERNATE_SQL": "OFF", "LOGGING_LEVEL_ORG_HIBERNATE_ORM_JDBC_BIND": "OFF",
+    "CART_IDENTITY_URL": "http://identity-service.ecommerce.internal:8083", "CART_PRODUCT_URL": "http://product-service.ecommerce.internal:8087", "CART_ORDER_URL": "http://order-service.ecommerce.internal:8085",
+    "CART_KAFKA_ENABLED": "true", "KAFKA_BOOTSTRAP_SERVERS": "10.42.1.40:9092", "CART_CHECKOUT_PAID_TOPIC": "ecommerce.order.events.v1",
+    "REQUIRED_CONFIG_KEYS": "spring.datasource.username spring.datasource.password cart.internal.service-token cart.internal.order-token cart.product-token cart.order-token"
+  },
+  "order-service": {
+    "APP_RUNTIME": "spring", "APP_SERVICE": "order-service", "APP_PORT": "8085",
+    "AWS_REGION": "${region}", "AWS_DEFAULT_REGION": "${region}", "RDS_CA_BUNDLE_BASE64": "${rds_ca_bundle_base64}", "SERVER_ADDRESS": "0.0.0.0", "SERVER_PORT": "8085",
+    "SPRING_DATASOURCE_URL": "jdbc:postgresql://${rds_host}:5432/ecommerce?currentSchema=orders&sslmode=verify-full&sslrootcert=/tmp/ecommerce/rds-ca-bundle.pem",
+    "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE": "5", "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE": "1", "SPRING_DATASOURCE_HIKARI_SCHEMA": "orders", "SPRING_FLYWAY_SCHEMAS": "orders", "SPRING_FLYWAY_DEFAULT_SCHEMA": "orders", "SPRING_JPA_PROPERTIES_HIBERNATE_DEFAULT_SCHEMA": "orders", "SPRING_JPA_HIBERNATE_DDL_AUTO": "validate", "SPRING_JPA_SHOW_SQL": "false", "SPRING_JPA_PROPERTIES_HIBERNATE_FORMAT_SQL": "false", "LOGGING_LEVEL_ORG_HIBERNATE_SQL": "OFF", "LOGGING_LEVEL_ORG_HIBERNATE_ORM_JDBC_BIND": "OFF",
+    "ORDER_IDENTITY_BASE_URL": "http://identity-service.ecommerce.internal:8083", "ORDER_PRODUCT_BASE_URL": "http://product-service.ecommerce.internal:8087", "ORDER_CART_BASE_URL": "http://cart-service.ecommerce.internal:8080", "ORDER_PAYMENT_BASE_URL": "http://payment-service.ecommerce.internal:8086", "ORDER_FINANCE_BASE_URL": "http://finance-service.ecommerce.internal:8082",
+    "ORDER_KAFKA_BOOTSTRAP_SERVERS": "10.42.1.40:9092", "ORDER_KAFKA_CHECKOUT_TOPIC": "ecommerce.order.events.v1", "ORDER_KAFKA_PAYMENT_TOPIC": "ecommerce.payment.events.v1", "ORDER_CHECKOUT_DELIVERY_ENABLED": "false",
+    "REQUIRED_CONFIG_KEYS": "spring.datasource.username spring.datasource.password order.identity.service-token order.product.service-token order.cart.service-token order.payment.service-token order.finance.service-token order.internal.tokens.product order.internal.tokens.cart order.internal.tokens.payment order.internal.tokens.finance order.internal.tokens.identity order.checkout.quote-key"
+  },
+  "payment-service": {
+    "APP_RUNTIME": "spring", "APP_SERVICE": "payment-service", "APP_PORT": "8086",
+    "AWS_REGION": "${region}", "AWS_DEFAULT_REGION": "${region}", "RDS_CA_BUNDLE_BASE64": "${rds_ca_bundle_base64}", "SERVER_ADDRESS": "0.0.0.0", "SERVER_PORT": "8086",
+    "SPRING_DATASOURCE_URL": "jdbc:postgresql://${rds_host}:5432/ecommerce?currentSchema=payment_service&sslmode=verify-full&sslrootcert=/tmp/ecommerce/rds-ca-bundle.pem",
+    "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE": "5", "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE": "1", "SPRING_DATASOURCE_HIKARI_SCHEMA": "payment_service", "SPRING_FLYWAY_SCHEMAS": "payment_service", "SPRING_FLYWAY_DEFAULT_SCHEMA": "payment_service", "SPRING_JPA_PROPERTIES_HIBERNATE_DEFAULT_SCHEMA": "payment_service", "SPRING_JPA_HIBERNATE_DDL_AUTO": "validate", "SPRING_JPA_SHOW_SQL": "false", "SPRING_JPA_PROPERTIES_HIBERNATE_FORMAT_SQL": "false", "LOGGING_LEVEL_ORG_HIBERNATE_SQL": "OFF", "LOGGING_LEVEL_ORG_HIBERNATE_ORM_JDBC_BIND": "OFF",
+    "PAYMENT_ORDER_BASE_URL": "http://order-service.ecommerce.internal:8085", "PAYMENT_IDENTITY_BASE_URL": "http://identity-service.ecommerce.internal:8083", "PAYMENT_PROVIDER_BASE_URL": "http://127.0.0.1:8089", "PAYMENT_PROVIDER_CREDENTIAL_HEADER": "X-Provider-Key", "PAYMENT_REFUND_QUERY_INTERVAL": "PT5S",
+    "PAYMENT_KAFKA_BOOTSTRAP_SERVERS": "10.42.1.40:9092", "PAYMENT_KAFKA_CHECKOUT_EVENTS_TOPIC": "ecommerce.order.events.v1", "PAYMENT_KAFKA_RESULT_TOPIC": "ecommerce.payment.events.v1",
+    "REQUIRED_CONFIG_KEYS": "spring.datasource.username spring.datasource.password payment.order.credential payment.identity.service-token payment.internal.order-token payment.internal.finance-token payment.provider.credential payment.provider.webhook-secret"
+  },
+  "finance-service": {
+    "APP_RUNTIME": "spring", "APP_SERVICE": "finance-service", "APP_PORT": "8082",
+    "AWS_REGION": "${region}", "AWS_DEFAULT_REGION": "${region}", "RDS_CA_BUNDLE_BASE64": "${rds_ca_bundle_base64}", "SERVER_ADDRESS": "0.0.0.0", "SERVER_PORT": "8082",
+    "SPRING_DATASOURCE_URL": "jdbc:postgresql://${rds_host}:5432/ecommerce?currentSchema=finance&sslmode=verify-full&sslrootcert=/tmp/ecommerce/rds-ca-bundle.pem",
+    "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE": "5", "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE": "1", "SPRING_DATASOURCE_HIKARI_SCHEMA": "finance", "SPRING_FLYWAY_SCHEMAS": "finance", "SPRING_FLYWAY_DEFAULT_SCHEMA": "finance", "SPRING_JPA_PROPERTIES_HIBERNATE_DEFAULT_SCHEMA": "finance", "SPRING_JPA_HIBERNATE_DDL_AUTO": "validate", "SPRING_JPA_SHOW_SQL": "false", "SPRING_JPA_PROPERTIES_HIBERNATE_FORMAT_SQL": "false", "LOGGING_LEVEL_ORG_HIBERNATE_SQL": "OFF", "LOGGING_LEVEL_ORG_HIBERNATE_ORM_JDBC_BIND": "OFF",
+    "FINANCE_IDENTITY_BASE_URL": "http://identity-service.ecommerce.internal:8083", "FINANCE_ORDER_BASE_URL": "http://order-service.ecommerce.internal:8085", "FINANCE_PAYMENT_BASE_URL": "http://payment-service.ecommerce.internal:8086",
+    "FINANCE_KAFKA_BOOTSTRAP_SERVERS": "10.42.1.40:9092", "FINANCE_KAFKA_ORDER_TOPIC": "ecommerce.order.events.v1", "FINANCE_KAFKA_PAYMENT_TOPIC": "ecommerce.payment.events.v1", "FINANCE_KAFKA_IDENTITY_TOPIC": "ecommerce.identity.events.v1", "FINANCE_KAFKA_RESULT_TOPIC": "ecommerce.finance.events.v1",
+    "REQUIRED_CONFIG_KEYS": "spring.datasource.username spring.datasource.password finance.identity.service-token finance.order.credential finance.payment.credential finance.internal.tokens.order finance.internal.tokens.identity"
+  },
+  "notification-service": {
+    "APP_RUNTIME": "spring", "APP_SERVICE": "notification-service", "APP_PORT": "8084",
+    "AWS_REGION": "${region}", "AWS_DEFAULT_REGION": "${region}", "RDS_CA_BUNDLE_BASE64": "${rds_ca_bundle_base64}", "SERVER_ADDRESS": "0.0.0.0", "SERVER_PORT": "8084",
+    "SPRING_DATASOURCE_URL": "jdbc:postgresql://${rds_host}:5432/ecommerce?currentSchema=notification&sslmode=verify-full&sslrootcert=/tmp/ecommerce/rds-ca-bundle.pem",
+    "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE": "5", "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE": "1", "SPRING_DATASOURCE_HIKARI_SCHEMA": "notification", "SPRING_FLYWAY_SCHEMAS": "notification", "SPRING_FLYWAY_DEFAULT_SCHEMA": "notification", "SPRING_JPA_PROPERTIES_HIBERNATE_DEFAULT_SCHEMA": "notification", "SPRING_JPA_HIBERNATE_DDL_AUTO": "validate", "SPRING_JPA_SHOW_SQL": "false", "SPRING_JPA_PROPERTIES_HIBERNATE_FORMAT_SQL": "false", "LOGGING_LEVEL_ORG_HIBERNATE_SQL": "OFF", "LOGGING_LEVEL_ORG_HIBERNATE_ORM_JDBC_BIND": "OFF",
+    "NOTIFICATION_DATABASE_URL": "jdbc:postgresql://${rds_host}:5432/ecommerce?currentSchema=notification&sslmode=verify-full&sslrootcert=/tmp/ecommerce/rds-ca-bundle.pem", "NOTIFICATION_IDENTITY_URL": "http://identity-service.ecommerce.internal:8083",
+    "NOTIFICATION_KAFKA_ENABLED": "true", "KAFKA_BOOTSTRAP_SERVERS": "10.42.1.40:9092",
+    "REQUIRED_CONFIG_KEYS": "spring.datasource.username spring.datasource.password notification.internal.service-token notification.internal.clients.identity-service notification.internal.clients.product-service notification.internal.clients.order-service notification.internal.clients.payment-service notification.internal.clients.finance-service"
+  },
+  "payment-simulator": {
+    "APP_RUNTIME": "simulator", "APP_SERVICE": "payment-service", "APP_PORT": "8089",
+    "AWS_REGION": "${region}", "AWS_DEFAULT_REGION": "${region}", "RDS_CA_BUNDLE_BASE64": "${rds_ca_bundle_base64}", "SIMULATOR_PORT": "8089",
+    "SIMULATOR_DB_URL": "jdbc:postgresql://${rds_host}:5432/ecommerce?currentSchema=payment_simulator&sslmode=verify-full&sslrootcert=/tmp/ecommerce/rds-ca-bundle.pem",
+    "SIMULATOR_DB_SCHEMA": "payment_simulator", "SIMULATOR_DB_POOL_SIZE": "5",
+    "SIMULATOR_PUBLIC_ORIGIN": "${pay_origin}", "SIMULATOR_FRONTEND_RETURN_URL": "${frontend_origin}/checkout",
+    "SIMULATOR_CREDENTIAL_HEADER": "X-Provider-Key", "SIMULATOR_WEBHOOK_URL": "http://127.0.0.1:8086/api/v1/payments/webhooks/demo-provider"
+  }
+}

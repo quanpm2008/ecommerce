@@ -204,6 +204,28 @@ class ProductServiceImplTests {
     }
 
     @Test
+    void getProductDetailPropagatesReadSigningUnavailableAs503() {
+        UUID productId = UUID.randomUUID();
+        UUID sellerId = UUID.randomUUID();
+        UUID categoryId = UUID.randomUUID();
+        Product product = Product.builder().productId(productId).sellerId(sellerId).categoryId(categoryId)
+                .status(ProductStatus.SELLING)
+                .media(List.of(MediaItem.builder().objectKey("image.png").mediaType(MediaType.IMAGE)
+                        .sortOrder(1).isCover(true).build())).build();
+        when(productRepository.findDetailById(productId)).thenReturn(Optional.of(product));
+        when(identityClientAdapter.requirePublicSeller(sellerId))
+                .thenReturn(SellerPublicDto.builder().sellerId(sellerId).sellerName("Shop").build());
+        when(reviewService.getProductReviewSummaries(List.of(productId)))
+                .thenReturn(Map.of(productId, ReviewSummaryDto.builder().ratingCount(0L).build()));
+        when(orderInventoryClientAdapter.getAvailabilityMap(List.of(productId))).thenReturn(Map.of());
+        var unavailable = new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "Media storage is not available");
+        when(s3MediaStorage.resolveReadUrl("image.png")).thenThrow(unavailable);
+        assertSame(unavailable, assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> service.getProductDetail(productId)));
+    }
+
+    @Test
     void getSellerProductsFiltersByStockStatus() {
         UUID sellerId = UUID.randomUUID();
         UUID catId = UUID.randomUUID();

@@ -1,0 +1,101 @@
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: ${env:OTLP_LISTEN:-127.0.0.1:4318}
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 192
+    spike_limit_mib: 32
+  transform/privacy:
+    # Reject batches that cannot be sanitized rather than exporting original input.
+    error_mode: propagate
+    trace_statements:
+      - context: resource
+        statements:
+          - keep_keys(attributes, ["service.version", "aws.log.group.names"])
+          - set(attributes["service.name"], "${env:OTEL_SERVICE_NAME}")
+          - set(attributes["deployment.environment"], "${env:APP_ENVIRONMENT}")
+      - context: scope
+        statements:
+          - keep_keys(attributes, [])
+      - context: span
+        statements:
+          - keep_keys(attributes, ["http.route", "http.request.method", "http.response.status_code", "http.method", "http.status_code", "db.system", "db.system.name", "messaging.system", "messaging.destination.name", "aws.span.kind", "aws.local.service", "aws.local.operation", "aws.remote.service", "aws.remote.operation", "aws.trace.flag.sampled"])
+          - delete_key(attributes, "messaging.destination.name") where attributes["messaging.destination.name"] != nil and not IsMatch(attributes["messaging.destination.name"], "^(ecommerce\\.(identity|order|payment|finance)\\.events\\.v1|checkout\\.(paid|closed)|order\\.(delivered|cancelled|confirmed)|refund\\.(succeeded|failed)|funds\\.available|withdrawal\\.completed|seller\\.(registered|approved|rejected|banned|unbanned)|customer\\.(banned|unbanned)|user\\.disabled|product\\.removed)$$")
+          - set(status.message, "")
+          - set(name, "INTERNAL")
+          - set(name, "HTTP SERVER") where kind == SPAN_KIND_SERVER
+          - set(name, "HTTP CLIENT") where kind == SPAN_KIND_CLIENT and (attributes["http.request.method"] != nil or attributes["http.method"] != nil)
+          - set(name, "DATABASE") where attributes["db.system"] != nil or attributes["db.system.name"] != nil
+          - set(name, "MESSAGING") where kind == SPAN_KIND_PRODUCER or kind == SPAN_KIND_CONSUMER or attributes["messaging.system"] != nil
+          - set(attributes["aws.local.service"], "${env:OTEL_SERVICE_NAME}") where attributes["aws.local.service"] != nil
+          - set(attributes["aws.local.operation"], "INTERNAL ${env:OTEL_SERVICE_NAME}") where attributes["aws.local.operation"] != nil
+          - set(attributes["aws.local.operation"], "HTTP ${env:OTEL_SERVICE_NAME}") where attributes["aws.local.operation"] != nil and (name == "HTTP SERVER" or name == "HTTP CLIENT")
+          - set(attributes["aws.local.operation"], "MESSAGING ${env:OTEL_SERVICE_NAME}") where attributes["aws.local.operation"] != nil and name == "MESSAGING"
+          - set(attributes["aws.remote.operation"], "REMOTE") where attributes["aws.remote.operation"] != nil
+          - set(attributes["aws.remote.service"], "other") where attributes["aws.remote.service"] != nil and not IsMatch(attributes["aws.remote.service"], "^(discovery-service|gateway-service|identity-service|product-service|cart-service|order-service|payment-service|finance-service|notification-service|postgresql|kafka|s3)$$")
+          - set(attributes["aws.local.environment"], "${env:APP_ENVIRONMENT}")
+          - set(trace_state, "")
+      - context: spanevent
+        statements:
+          - keep_keys(attributes, ["exception.type"])
+          - set(name, "event") where name != "exception"
+    metric_statements:
+      - context: resource
+        statements:
+          - keep_keys(attributes, [])
+          - set(attributes["service.name"], "${env:OTEL_SERVICE_NAME}")
+          - set(attributes["deployment.environment"], "${env:APP_ENVIRONMENT}")
+      - context: scope
+        statements:
+          - keep_keys(attributes, [])
+      - context: datapoint
+        statements:
+          - keep_keys(attributes, ["aws.span.kind", "aws.local.service", "aws.local.operation", "aws.remote.service", "aws.remote.operation"])
+          - set(attributes["aws.local.service"], "${env:OTEL_SERVICE_NAME}") where attributes["aws.local.service"] != nil
+          - set(attributes["aws.local.operation"], "INTERNAL ${env:OTEL_SERVICE_NAME}") where attributes["aws.local.operation"] != nil
+          - set(attributes["aws.local.operation"], "HTTP ${env:OTEL_SERVICE_NAME}") where attributes["aws.local.operation"] != nil and (attributes["aws.span.kind"] == "SERVER" or attributes["aws.span.kind"] == "CLIENT")
+          - set(attributes["aws.local.operation"], "MESSAGING ${env:OTEL_SERVICE_NAME}") where attributes["aws.local.operation"] != nil and (attributes["aws.span.kind"] == "PRODUCER" or attributes["aws.span.kind"] == "CONSUMER")
+          - set(attributes["aws.remote.operation"], "REMOTE") where attributes["aws.remote.operation"] != nil
+          - set(attributes["aws.remote.service"], "other") where attributes["aws.remote.service"] != nil and not IsMatch(attributes["aws.remote.service"], "^(discovery-service|gateway-service|identity-service|product-service|cart-service|order-service|payment-service|finance-service|notification-service|postgresql|kafka|s3)$$")
+          - set(attributes["aws.local.environment"], "${env:APP_ENVIRONMENT}")
+      - context: exemplar
+        statements:
+          - keep_keys(filtered_attributes, [])
+      - context: metric
+        statements:
+          - aggregate_on_attributes("sum") where name == "Latency" or name == "Error" or name == "Fault"
+  batch:
+    timeout: 1s
+    send_batch_size: 128
+    send_batch_max_size: 128
+
+exporters:
+  otlphttp/cloudwatch:
+    endpoint: ${env:OTLP_TARGET:-http://127.0.0.1:4316}
+    timeout: 5s
+    sending_queue:
+      queue_size: 256
+    retry_on_failure:
+      max_elapsed_time: 30s
+
+service:
+  telemetry:
+    logs:
+      # Transform errors can contain the rejected input. Do not report those
+      # through the same pipeline this filter is protecting.
+      level: error
+      sampling:
+        enabled: true
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/privacy, batch]
+      exporters: [otlphttp/cloudwatch]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/privacy, batch]
+      exporters: [otlphttp/cloudwatch]

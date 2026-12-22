@@ -194,6 +194,8 @@ public class FullCheckoutRefundService implements RefundWebhookHandler {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("refundId", refundId);
         payload.put("paymentId", payment.getPaymentId());
+        payload.put("checkoutSessionId", payment.getCheckoutSessionId());
+        payload.put("customerId", payment.getCustomerId());
         payload.put("orderId", refund.getOrderId());
         payload.put("scope", refund.getScope().name());
         payload.put("amountVnd", refund.getAmountVnd());
@@ -208,8 +210,6 @@ public class FullCheckoutRefundService implements RefundWebhookHandler {
             Instant nextRetry = refund.isCustomerRetryRequired() ? null
                     : attempt.getCompletedAt().plus(RETRY_DELAYS.get(refund.getRetryCount()));
             work.release(refundId, nextRetry);
-            payload.put("checkoutSessionId", payment.getCheckoutSessionId());
-            payload.put("customerId", payment.getCustomerId());
             payload.put("errorCode", attempt.getErrorCode());
             payload.put("retryCycle", refund.getRetryCycle());
             payload.put("retryCount", refund.getRetryCount());

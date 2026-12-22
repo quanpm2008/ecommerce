@@ -150,6 +150,7 @@ class CheckoutOutcomePostgresTests extends PayHttpTestSupport {
 		assertThat(paid.path("payload").path("paidAt").asString()).isEqualTo(capture.toString());
 		assertThat(paid.path("payload").path("cartItems").isEmpty()).isTrue();
 		assertThat(paid.path("payload").path("orders").get(0).path("commissionBps").asInt()).isEqualTo(500);
+		assertThat(paid.path("payload").path("orders").get(0).path("sellerName").asString()).isEqualTo("Shop test");
 		UUID laterReplay = UUID.randomUUID();
 		send(payment, success(laterReplay, payment, fixture.id(), 2000, capture));
 		await(() -> "APPLIED".equals(inbox(laterReplay)));

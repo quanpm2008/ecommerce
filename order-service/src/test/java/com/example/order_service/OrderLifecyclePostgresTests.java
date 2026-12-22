@@ -50,6 +50,20 @@ class OrderLifecyclePostgresTests extends PayHttpTestSupport {
 		assertThat(stock(fixture)).isEqualTo(5);
 		assertThat(restocks(fixture)).isOne();
 		assertThat(events(fixture, "order.cancelled")).isOne();
+		var payload = eventPayload(fixture, "order.cancelled");
+		assertThat(payload.path("sellerName").asString()).isEqualTo("Shop test");
+		assertThat(payload.path("reasonNote").asString()).isEqualTo("x".repeat(500));
+	}
+
+	@Test
+	void acceptedCancellationWithEmptyNoteOmitsTheOptionalNoteFromTheEvent() throws Exception {
+		var fixture = paidOrder();
+		var cancelled = call(fixture.sample().customer(), "POST", customer(fixture) + "/cancel",
+				Map.of("reasonCode", "CHANGED_MIND", "reasonNote", ""));
+		assertThat(detail(cancelled).path("status").asString()).isEqualTo("CANCELLED");
+		var payload = eventPayload(fixture, "order.cancelled");
+		assertThat(payload.path("reasonCode").asString()).isEqualTo("CHANGED_MIND");
+		assertThat(payload.has("reasonNote")).isFalse();
 	}
 
 	@Test
@@ -95,6 +109,8 @@ class OrderLifecyclePostgresTests extends PayHttpTestSupport {
 		assertThat(reread.path("status").asString()).isEqualTo("CONFIRMED");
 		assertThat(reread.path("reviewSummary").get(0).path("canReview").asBoolean()).isTrue();
 		assertThat(events(fixture, "order.confirmed")).isOne();
+		assertThat(eventPayload(fixture, "order.delivered").path("sellerName").asString()).isEqualTo("Shop test");
+		assertThat(eventPayload(fixture, "order.confirmed").path("sellerName").asString()).isEqualTo("Shop test");
 		assertThat(restocks(fixture)).isZero();
 	}
 
@@ -203,6 +219,13 @@ class OrderLifecyclePostgresTests extends PayHttpTestSupport {
 		return jdbc.queryForObject("""
 				select count(*) from orders.checkout_event_outbox where order_id=? and envelope::jsonb->>'eventType'=?
 				""", Integer.class, fixture.order(), type);
+	}
+
+	private JsonNode eventPayload(Fixture fixture, String type) {
+		return JSON.readTree(jdbc.queryForObject("""
+				select (envelope::jsonb->'payload')::text from orders.checkout_event_outbox
+				where order_id=? and envelope::jsonb->>'eventType'=?
+				""", String.class, fixture.order(), type));
 	}
 
 	private static String customer(Fixture fixture) { return "/api/v1/orders/me/" + fixture.order(); }

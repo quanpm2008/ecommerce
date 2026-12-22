@@ -44,24 +44,34 @@ public class MediaStorage {
 	public PresignedUpload presignUpload(String objectKey, String mimeType, long sizeBytes) {
 		ensureBucket();
 		Instant expiresAt = clock.instant().plus(properties.uploadUrlTtl());
-		String url = presigner.presignPutObject(request -> request
-				.signatureDuration(properties.uploadUrlTtl())
-				.putObjectRequest(PutObjectRequest.builder()
-						.bucket(properties.bucket())
-						.key(objectKey)
-						.contentType(mimeType)
-						.contentLength(sizeBytes)
-						.build()))
-				.url().toString();
-		return new PresignedUpload(objectKey, url, expiresAt);
+		try {
+			String url = presigner.presignPutObject(request -> request
+					.signatureDuration(properties.uploadUrlTtl())
+					.putObjectRequest(PutObjectRequest.builder()
+							.bucket(properties.bucket())
+							.key(objectKey)
+							.contentType(mimeType)
+							.contentLength(sizeBytes)
+							.build()))
+					.url().toString();
+			return new PresignedUpload(objectKey, url, expiresAt);
+		}
+		catch (SdkException ex) {
+			throw unavailable(ex);
+		}
 	}
 
 	/** A time-limited GET URL for showing the object; no network call. */
 	public String readUrl(String objectKey) {
-		return presigner.presignGetObject(request -> request
-				.signatureDuration(properties.readUrlTtl())
-				.getObjectRequest(GetObjectRequest.builder().bucket(properties.bucket()).key(objectKey).build()))
-				.url().toString();
+		try {
+			return presigner.presignGetObject(request -> request
+					.signatureDuration(properties.readUrlTtl())
+					.getObjectRequest(GetObjectRequest.builder().bucket(properties.bucket()).key(objectKey).build()))
+					.url().toString();
+		}
+		catch (SdkException ex) {
+			throw unavailable(ex);
+		}
 	}
 
 	/** Size and leading bytes of an uploaded object, or empty if it does not exist. */
@@ -94,10 +104,13 @@ public class MediaStorage {
 			s3.headBucket(request -> request.bucket(properties.bucket()));
 		}
 		catch (NoSuchBucketException ex) {
+			if (properties.awsMode()) {
+				throw unavailable(ex);
+			}
 			createBucket();
 		}
 		catch (S3Exception ex) {
-			if (ex.statusCode() != 404) {
+			if (properties.awsMode() || ex.statusCode() != 404) {
 				throw unavailable(ex);
 			}
 			createBucket();
@@ -119,7 +132,7 @@ public class MediaStorage {
 	}
 
 	private static ApiException unavailable(SdkException ex) {
-		log.warn("Object storage call failed: {}", ex.getMessage());
+		log.warn("Object storage call failed: {}", ex.getClass().getSimpleName());
 		return new ApiException(ErrorCode.SERVICE_UNAVAILABLE, "Media storage is not available, please try again");
 	}
 

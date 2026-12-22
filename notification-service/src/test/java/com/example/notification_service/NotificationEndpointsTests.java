@@ -102,15 +102,15 @@ class NotificationEndpointsTests extends IntegrationTestSupport {
                 "checkoutSessionId", CHECKOUT, "customerId", CUSTOMER,
                 "orders", List.of(Map.of("orderId", ORDER, "sellerId", SELLER, "sellerName", "Shop A", "totalAmountVnd", 100),
                         Map.of("orderId", order2, "sellerId", seller2, "sellerName", "Shop B", "totalAmountVnd", 200))));
-        events.handle("checkout.paid", event);
-        events.handle("checkout.paid", event);
+        events.handle("ecommerce.order.events.v1", event);
+        events.handle("ecommerce.order.events.v1", event);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM notifications", Long.class)).isEqualTo(3);
         assertThat(jdbc.queryForObject("SELECT content FROM notifications WHERE recipient_user_id=?", String.class, CUSTOMER)).contains("Shop A", "Shop B", "300đ");
         assertThat(jdbc.queryForObject("SELECT content FROM notifications WHERE recipient_user_id=?", String.class, SELLER)).contains(ORDER.toString(), "Shop A").doesNotContain(order2.toString(), "Shop B");
         assertThat(jdbc.queryForObject("SELECT state FROM notification_inbox", String.class)).isEqualTo("APPLIED");
         // Invalid second seller aborts the entire event before any recipient notification is inserted.
         RECIPIENTS.remove(seller2);
-        events.handle("checkout.paid", event.replace("checkout-1", "checkout-2"));
+        events.handle("ecommerce.order.events.v1", event.replace("checkout-1", "checkout-2"));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM notifications", Long.class)).isEqualTo(3);
         assertThat(jdbc.queryForObject("SELECT state FROM notification_inbox WHERE event_id='checkout-2'", String.class)).isEqualTo("FAILED_REVIEW");
     }
@@ -121,16 +121,17 @@ class NotificationEndpointsTests extends IntegrationTestSupport {
         UUID refund = UUID.randomUUID();
         Map<String,Object> payload = new LinkedHashMap<>(Map.of("refundId", refund, "paymentId", UUID.randomUUID(),
                 "checkoutSessionId", CHECKOUT, "customerId", CUSTOMER, "scope", "FULL_CHECKOUT", "amountVnd", 900,
-                "retryCycle", 1, "retryExhausted", false));
-        events.handle("refund.failed", event("refund-pending", "refund.failed", "payment-service", payload));
+                "retryCycle", 0, "retryExhausted", false));
+        events.handle("ecommerce.payment.events.v1", event("refund-pending", "refund.failed", "payment-service", payload));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM notifications", Long.class)).isZero();
         payload.put("retryExhausted", true);
-        events.handle("refund.failed", event("refund-exhausted", "refund.failed", "payment-service", payload));
-        events.handle("refund.failed", event("refund-republished", "refund.failed", "payment-service", payload));
+        events.handle("ecommerce.payment.events.v1", event("refund-exhausted", "refund.failed", "payment-service", payload));
+        events.handle("ecommerce.payment.events.v1", event("refund-republished", "refund.failed", "payment-service", payload));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM notifications", Long.class)).isEqualTo(1);
-        assertThat(jdbc.queryForObject("SELECT content FROM notifications", String.class)).contains("Thử lại hoàn tiền", "Giả lập", "toàn bộ phiên");
-        payload.put("retryCycle", 2);
-        events.handle("refund.failed", event("refund-cycle2", "refund.failed", "payment-service", payload));
+        assertThat(jdbc.queryForObject("SELECT content FROM notifications", String.class))
+                .contains("Thử lại hoàn tiền", "Giả lập", "toàn bộ phiên", "chu kỳ 1");
+        payload.put("retryCycle", 1);
+        events.handle("ecommerce.payment.events.v1", event("refund-cycle2", "refund.failed", "payment-service", payload));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM notifications", Long.class)).isEqualTo(2);
         events.handle("user.enabled", event("limited", "user.enabled", "identity-service", Map.of("userId", CUSTOMER,
                 "accountStatus", "BANNED", "accessMode", "CUSTOMER_ORDERS_ONLY")));

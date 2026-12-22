@@ -187,7 +187,8 @@ public class CheckoutPaidListener {
 		for (var event : withdrawals.pending()) {
 			try {
 				var payload = Map.of("withdrawalId", event.withdrawalId(), "sellerId", event.sellerId(),
-						"amountVnd", event.amountVnd(), "availableAfterVnd", event.availableAfterVnd());
+						"withdrawalCode", event.withdrawalCode(), "amountVnd", event.amountVnd(),
+						"availableAfterVnd", event.availableAfterVnd());
 				var wire = Map.of("eventId", event.eventId(), "eventType", "withdrawal.completed", "version", 1,
 						"producer", "finance-service", "aggregateId", event.withdrawalId(), "occurredAt", event.occurredAt(),
 						"actor", Map.of("kind", "USER", "userId", event.sellerId(), "context", "SELLER"), "payload", payload);

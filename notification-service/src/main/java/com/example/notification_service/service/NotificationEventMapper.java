@@ -14,7 +14,9 @@ import tools.jackson.databind.json.JsonMapper;
 public class NotificationEventMapper {
     public static final Map<String, String> SOURCES = Map.ofEntries(
             Map.entry("checkout.paid", "order-service"), Map.entry("checkout.closed", "order-service"),
+            Map.entry("order.packing", "order-service"),
             Map.entry("order.delivered", "order-service"), Map.entry("order.cancelled", "order-service"),
+            Map.entry("payment.succeeded", "payment-service"), Map.entry("payment.failed", "payment-service"),
             Map.entry("order.confirmed", "order-service"), Map.entry("refund.succeeded", "payment-service"),
             Map.entry("refund.failed", "payment-service"), Map.entry("funds.available", "finance-service"),
             Map.entry("withdrawal.completed", "finance-service"), Map.entry("seller.registered", "identity-service"),
@@ -59,16 +61,15 @@ public class NotificationEventMapper {
                         "CHECKOUT_SESSION", checkout, null, data));
             }
             case "checkout.closed" -> {
-                String status = text(payload, "status");
-                require(Set.of("PAYMENT_FAILED", "EXPIRED", "CANCELLED").contains(status));
-                // CANCELLED has no independent NotificationType in the accepted contract.
-                if (!"CANCELLED".equals(status)) {
-                    result.add(request(eventId, id(payload, "customerId"), "CUSTOMER",
-                            "EXPIRED".equals(status) ? "CHECKOUT_EXPIRED" : "PAYMENT_FAILED",
-                            "CHECKOUT_SESSION", id(payload, "checkoutSessionId"), null,
-                            fields(payload, "checkoutSessionId")));
-                }
+                String closeReason = text(payload, "closeReason");
+                require("PAYMENT_FAILED".equals(closeReason) || "EXPIRED".equals(closeReason));
+                result.add(request(eventId, id(payload, "customerId"), "CUSTOMER",
+                        "EXPIRED".equals(closeReason) ? "CHECKOUT_EXPIRED" : "PAYMENT_FAILED",
+                        "CHECKOUT_SESSION", id(payload, "checkoutSessionId"), null,
+                        fields(payload, "checkoutSessionId")));
             }
+            // Charge outcomes notify through Order's checkout events, not the Payment result.
+            case "order.packing", "payment.succeeded", "payment.failed" -> { return List.of(); }
             case "order.delivered", "order.confirmed", "order.cancelled" -> {
                 String notificationType = switch (type) {
                     case "order.delivered" -> "ORDER_DELIVERED";
@@ -95,14 +96,20 @@ public class NotificationEventMapper {
                 }
             }
             case "refund.succeeded", "refund.failed" -> {
-                if ("refund.failed".equals(type)) {
+                boolean failed = "refund.failed".equals(type);
+                if (failed) {
                     require(payload.path("retryExhausted").isBoolean());
                     if (!payload.path("retryExhausted").booleanValue()) { return List.of(); }
                 }
+                var data = fields(payload, "refundId", "paymentId", "checkoutSessionId", "orderId", "scope", "amountVnd");
+                if (failed) {
+                    JsonNode cycle = payload.path("retryCycle");
+                    require(cycle.isIntegralNumber() && cycle.canConvertToInt() && cycle.intValue() >= 0);
+                    // Payment's cycle index starts at zero; the notification template uses cycle numbers starting at one.
+                    data.put("retryCycle", 1L + cycle.intValue());
+                }
                 result.add(request(eventId, id(payload, "customerId"), "CUSTOMER",
-                        "refund.failed".equals(type) ? "REFUND_RETRY_REQUIRED" : "REFUND_SUCCEEDED",
-                        "REFUND", id(payload, "refundId"), null,
-                        fields(payload, "refundId", "paymentId", "checkoutSessionId", "orderId", "scope", "amountVnd", "retryCycle")));
+                        failed ? "REFUND_RETRY_REQUIRED" : "REFUND_SUCCEEDED", "REFUND", id(payload, "refundId"), null, data));
             }
             case "funds.available" -> result.add(request(eventId, id(payload, "sellerId"), "SELLER",
                     "FUNDS_AVAILABLE", "ORDER", id(payload, "orderId"), null,

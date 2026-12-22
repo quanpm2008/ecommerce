@@ -17,13 +17,8 @@ import java.io.IOException;
 import java.util.regex.Pattern;
 
 /**
- * Request audit log: one line per request on logger {@value #LOGGER} with method, path, status, duration and client,
- * plus the {@code requestId} from the MDC so a request can be followed from the gateway through every service. A
- * request that ends in an unhandled exception is logged at ERROR with its stack trace. Query string, headers and
- * bodies are never logged (they can carry tokens or passwords). Health and Eureka traffic is skipped.
- * <p>
- * The request id is only taken from {@code X-Request-Id} (API §3.10), never invented here; if no earlier filter put it
- * in the MDC, this filter does so for the duration of the request.
+ * Request audit log with bounded MVC route templates, never raw request paths, query strings, headers or bodies.
+ * Health and Eureka traffic is skipped. The request ID is taken from X-Request-Id and is never invented here.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 1)
@@ -65,14 +60,17 @@ public class RequestAuditFilter extends OncePerRequestFilter {
 			int status = failure != null ? 500 : response.getStatus();
 			long millis = (System.nanoTime() - start) / 1_000_000;
 			Level level = status >= 500 ? Level.ERROR : status >= 400 ? Level.WARN : Level.INFO;
+			Object matchedPattern = request.getAttribute(
+					org.springframework.web.servlet.HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE);
+			String path = matchedPattern instanceof String pattern ? pattern : "<unmatched>";
 			log.atLevel(level)
 				.addKeyValue("method", request.getMethod())
-				.addKeyValue("path", request.getRequestURI())
+				.addKeyValue("path", path)
 				.addKeyValue("status", status)
 				.addKeyValue("durationMs", millis)
 				.addKeyValue("client", request.getRemoteAddr())
-				.setCause(failure)
-				.log("{} {} {} {}ms", request.getMethod(), request.getRequestURI(), status, millis);
+				.addKeyValue("exceptionType", failure == null ? null : failure.getClass().getSimpleName())
+				.log("{} {} {} {}ms", request.getMethod(), path, status, millis);
 			if (ownsMdc) {
 				MDC.remove(MDC_KEY);
 			}

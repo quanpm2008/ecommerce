@@ -46,6 +46,8 @@ class OrderRefundPostgresTests extends PaymentOutcomePostgresFixture {
                 refundWorker.process(id);
                 var event = awaitEvent(reader, id, "refund.succeeded", 1).path("payload");
                 assertThat(event.path("orderId").asString()).isEqualTo(refund.getOrderId().toString());
+                assertThat(event.path("customerId").asString()).isEqualTo(payment.getCustomerId().toString());
+                assertThat(event.path("checkoutSessionId").asString()).isEqualTo(payment.getCheckoutSessionId().toString());
                 assertThat(event.path("amountVnd").asLong()).isEqualTo(refund.getAmountVnd());
                 assertThat(provider.refundPostCount(id)).isOne();
             }

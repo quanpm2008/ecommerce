@@ -22,8 +22,8 @@ public class NotificationKafkaConfig {
         this.handler = handler;
     }
 
-    @KafkaListener(topics = {"checkout.paid", "checkout.closed", "order.delivered", "order.cancelled",
-            "order.confirmed", "refund.succeeded", "refund.failed", "funds.available", "withdrawal.completed",
+    @KafkaListener(topics = {"${notification.events.kafka.order-topic}", "${notification.events.kafka.finance-topic}",
+            "${notification.events.kafka.payment-topic}",
             "seller.registered", "seller.approved", "seller.rejected", "seller.banned", "seller.unbanned",
             "customer.banned", "customer.unbanned", "user.disabled", "user.enabled", "product.removed"})
     void receive(ConsumerRecord<String, String> record) {
