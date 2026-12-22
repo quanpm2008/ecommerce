@@ -8,7 +8,7 @@ touched back on its previous task definition.
 
 It stops before changing anything when:
   - another operation holds the environment lock (scripts/aws/deploy.py and lifecycle.py use the same one),
-  - the system is switched off, is still deploying, or does not answer,
+  - the system is switched off, does not answer, or is still deploying or scaling after ten minutes,
   - the release brings new database migrations (Flyway runs them at startup and a rollback does not undo them) and
     --allow-migrations is not given,
   - an image was built without the OpenTelemetry agent its task definition loads.
@@ -54,6 +54,7 @@ TERRAFORM_INPUTS = ("infra/aws/fargate-services.json.tftpl", "infra/aws/fargate-
 READ_ONLY_FIELDS = ("taskDefinitionArn", "revision", "status", "requiresAttributes", "compatibilities",
                     "registeredAt", "registeredBy", "deregisteredAt")
 POLL_SECONDS = 10
+STEADY_SECONDS = 600  # auto scaling may be adding a task when a run starts, and a task takes up to five minutes to start
 
 
 def log(message: str) -> None:
@@ -196,6 +197,19 @@ def require_steady(row: dict, service: str) -> None:
             f"{service} chưa ổn định ({row['runningCount']}/{row['desiredCount']} task, {len(row['deployments'])} deployment)")
 
 
+def wait_steady(aws, service: str, deadline: float) -> dict:
+    while True:
+        row = describe(aws, service)
+        try:
+            require_steady(row, service)
+            return row
+        except OperationError as exc:
+            if row["desiredCount"] == 0 or time.monotonic() >= deadline:
+                raise
+            log(f"  chờ: {exc}")
+        time.sleep(POLL_SECONDS)
+
+
 def register(aws, definition: dict) -> str:
     with tempfile.TemporaryDirectory(prefix="ecs-deploy-") as tmp:
         source = Path(tmp, "task-definition.json")
@@ -257,9 +271,9 @@ def make_plan(aws, requested: str, release: str) -> list[dict]:
         unknown = sorted(set(names) - set(ORDER))
         require(bool(names) and not unknown, f"unknown services: {', '.join(unknown) or '(none given)'}")
     plan = []
+    deadline = time.monotonic() + STEADY_SECONDS
     for service in ORDER:
-        row = describe(aws, service)
-        require_steady(row, service)  # also the ones not deployed: they call each other
+        row = wait_steady(aws, service, deadline)  # also the ones not deployed: they call each other
         definition = aws.json(["ecs", "describe-task-definition", "--task-definition", row["taskDefinition"]])["taskDefinition"]
         old = running_release(definition, service)
         if requested == "changed":

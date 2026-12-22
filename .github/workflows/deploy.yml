@@ -12,6 +12,10 @@
 name: Deploy backend
 
 on:
+  # TRIAL (remove this trigger, the "push" case of the job's condition and the two TRIAL blocks before the merge): a push
+  # to ci/cd-aws waits for its own build, prints the plan for every changed service, then deploys discovery-service only.
+  push:
+    branches: [ci/cd-aws]
   workflow_dispatch:
     inputs:
       commit:
@@ -45,7 +49,7 @@ jobs:
   deploy:
     name: ecs
     if: >-
-      github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'push' || github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' ||
       (vars.CD_AUTO_DEPLOY == 'true' && github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 115
@@ -75,6 +79,20 @@ jobs:
           COMMIT: ${{ inputs.commit || github.event.workflow_run.head_sha || github.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          # TRIAL
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            for _ in $(seq 80); do
+              state=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$GITHUB_SHA&event=push" \
+                --jq '.workflow_runs[0] | "\(.status) \(.conclusion)"' || true)
+              case "$state" in
+                "completed success") echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"; exit 0 ;;
+                completed*) echo "::error::Build images: $state"; exit 1 ;;
+              esac
+              sleep 30
+            done
+            echo "::error::Build images did not finish in 40 minutes"; exit 1
+          fi
+          # end TRIAL
           sha=$(git rev-parse --verify --quiet --end-of-options "$COMMIT^{commit}") || { echo "::error::Unknown commit"; exit 1; }
           git merge-base --is-ancestor "$sha" origin/main || { echo "::error::$sha is not on main"; exit 1; }
           passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$sha&status=success" --jq .total_count)
@@ -104,6 +122,13 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
           ALLOW_MIGRATIONS: ${{ inputs.allow_migrations && '--allow-migrations' || '' }}
         run: |
+          # TRIAL
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            registry="ghcr.io/${GITHUB_REPOSITORY,,}"
+            python3 deploy/ecs-deploy.py --release "$RELEASE" --registry "$registry" --dry-run --result "$RUNNER_TEMP/plan.json"
+            exec python3 deploy/ecs-deploy.py --release "$RELEASE" --registry "$registry" --services discovery-service
+          fi
+          # end TRIAL
           exec python3 deploy/ecs-deploy.py --release "$RELEASE" --registry "ghcr.io/${GITHUB_REPOSITORY,,}" \
             --services "$SERVICES" $DRY_RUN $ALLOW_MIGRATIONS
 

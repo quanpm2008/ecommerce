@@ -35,6 +35,7 @@ class FakeAws:
         self.running = {s: f"arn/{s}:1" for s in cd.ORDER}
         self.broken, self.stopped, self.locked, self.marker = broken, stopped, locked, marker
         self.updates, self.lock_events, self.failed = [], [], {}
+        self.scaling = {}  # service -> how many more times it is seen with a task still starting
 
     def verify_identity(self):
         pass
@@ -48,11 +49,13 @@ class FakeAws:
         if action == "describe-services":
             s = option("--services")
             count = 0 if s in self.stopped else 1
+            starting = self.scaling.get(s, 0) > 0
+            self.scaling[s] = self.scaling.get(s, 0) - 1
             deployments = [{"taskDefinition": self.running[s], "status": "PRIMARY", "rolloutState": "COMPLETED"}]
             if s in self.failed:
                 deployments.append({"taskDefinition": self.failed.pop(s), "status": "ACTIVE", "rolloutState": "FAILED",
                                     "rolloutStateReason": "tasks failed to start"})
-            return json.dumps({"services": [{"status": "ACTIVE", "desiredCount": count, "runningCount": count,
+            return json.dumps({"services": [{"status": "ACTIVE", "desiredCount": count + starting, "runningCount": count,
                                              "taskDefinition": self.running[s], "deployments": deployments}]})
         if action == "describe-task-definition":
             return json.dumps({"taskDefinition": self.definitions[option("--task-definition")]})
@@ -162,6 +165,21 @@ class DeployTests(unittest.TestCase):
                 self.assertEqual((code, result["status"]), (1, "failure"))
                 self.assertEqual(aws.updates, [])
                 self.assertNotIn("rollback", result)
+
+    def test_waits_for_auto_scaling_to_settle(self):
+        aws = FakeAws()
+        aws.scaling["gateway-service"] = 3
+        code, _ = self.deploy(aws, changed=("order-service",))
+        self.assertEqual((code, [s for s, _ in aws.updates]), (0, ["order-service"]))
+        self.assertIn("chờ: gateway-service", self.output)
+
+    def test_stops_when_a_service_never_settles(self):
+        aws = FakeAws()
+        aws.scaling["gateway-service"] = 10 ** 6
+        with mock.patch.object(cd, "STEADY_SECONDS", 0):
+            code, result = self.deploy(aws)
+        self.assertEqual((code, aws.updates), (1, []))
+        self.assertIn("gateway-service chưa ổn định", result["error"])
 
     def test_allow_migrations(self):
         aws = FakeAws()
