@@ -1,4 +1,4 @@
-# CloudFront backend demo
+# CloudFront storefront và backend
 
 ## Trạng thái và phạm vi
 
@@ -6,8 +6,13 @@
 API base `https://d3ovydgp2s4zbn.cloudfront.net/api/v1` thay API Gateway.
 Lease đến **01:19 ngày 28/12/2026 giờ Việt Nam**. Không tự tắt; bắt đầu dừng
 thủ công trước 01:00 cùng ngày theo mục Dừng và sử dụng lại. Đặt
-`WORK="$PWD/infra/environments/cloud-course/.terraform/operator-backend.ECamf2"`
-từ thư mục gốc repo. Input là `backend.tfvars.json` kèm profile CloudFront.
+`WORK="$PWD/infra/environments/cloud-course/.terraform/operator-limits.dELu9H"`
+từ thư mục gốc repo. Input là `checkout.tfvars.json` kèm profile CloudFront.
+Giới hạn demo theo IP mỗi instance: Gateway 600 yêu cầu nhạy cảm/phút và
+60.000 yêu cầu thường/phút; Identity 300 đăng ký/giờ và 600 đăng nhập/phút.
+Sau khi đổi task definition Order, `lifecycle stop` vẫn dùng được nhưng **phải
+deploy release mới trước lần start tiếp theo**. Không sửa proof bất biến của
+`74bc8122` để bỏ qua kiểm tra task definition.
 Không apply Terraform trong lúc phục vụ vì sẽ tạo lại rule maintenance.
 Distribution media S3 `d2ut79vw54adcw.cloudfront.net` độc lập với API.
 
@@ -23,12 +28,47 @@ Nguồn: [kế hoạch AWS đang thực hiện](plans/active/aws-ec2-terraform.m
   hoặc simulator8089. Chặng viewer→CloudFront là HTTPS; CloudFront→ALB là
   **HTTP80**, không phải mã hóa toàn tuyến.
 - API, auth, payment và lỗi không cache; chuyển tiếp cookie, token và query.
-  Chỉ `/api/v1/*`, GET `/pay/{token}`, POST `/pay/{token}/confirm` được route.
+  `/api/*` và `/pay/*` đi đến ALB. ALB chỉ chuyển tiếp `/api/v1/*`,
+  GET `/pay/{token}`, POST `/pay/{token}/confirm`.
 - Dùng **pay-as-you-go**, không phải gói Free $0: gói $0 không hỗ trợ private VPC
   origins theo [bảng giá AWS](https://aws.amazon.com/cloudfront/pricing/).
-- Không có frontend; provider là simulator, không nhận tiền thật. Demo API/payment
+- Frontend dùng chung domain; provider là simulator, không nhận tiền thật. Demo API/payment
   page không phải nghiệm thu checkout/webhook/refund toàn hệ thống.
 - Chuyển chế độ xóa API Gateway/VPC Link cũ; URL execute-api cũ không còn là API base.
+
+## Frontend
+
+Trang chủ: https://d3ovydgp2s4zbn.cloudfront.net/. CloudFront đọc S3 private
+`ecommerce-frontend-682872380618-ap-southeast-1` qua OAC, không dùng S3 website.
+Chỉ `/assets/*` được cache dài. Điều hướng SPA dùng CloudFront Function trên
+behavior mặc định; không chuyển lỗi API hoặc payment thành `index.html`.
+
+Bản đầu `e095363` được phát hành thủ công. Từ
+[PR frontend #4](https://github.com/quanpm2008/ecommerce-frontend/pull/4),
+push vào `main` chạy lint, build rồi phát hành bằng OIDC. Không cần AWS key
+trong GitHub. Trust policy dùng `sub` bất biến chứa cả ID chủ sở hữu và ID
+repository, giới hạn `refs/heads/main`. Nếu bị `AccessDenied`, đối chiếu
+`gh api repos/quanpm2008/ecommerce-frontend/actions/oidc/customization/sub`
+với CloudTrail `AssumeRoleWithWebIdentity` trước khi sửa trust policy.
+Prefix Vite là `/api` vì client tự thêm `/v1`. Media dùng
+`https://d2ut79vw54adcw.cloudfront.net`.
+
+Để phát hành lại từ checkout sạch của repo frontend có script trong PR, dùng
+profile `ecommerce` sau khi xác nhận account. Không chạy Terraform cho mỗi lần
+cập nhật giao diện.
+
+```bash
+cd ecommerce-frontend
+npm ci && npm run lint && VITE_API_BASE_URL=/api \
+  VITE_MEDIA_PUBLIC_BASE_URL=https://d2ut79vw54adcw.cloudfront.net npm run build &&
+  ../scripts/publish-frontend.sh dist ecommerce-frontend-682872380618-ap-southeast-1 E3EZUGBYFRSXAZ
+```
+
+Rollback bằng cách phát hành lại artifact đã kiểm chứng, giữ assets băm cũ.
+Khi cấp môi trường mới, plan với `-var=serve_frontend=false` trước để tạo
+bucket và quyền, upload rồi mới bật routing. Cờ này cũng cho phép trở về
+routing chỉ API/payment mà không xóa bucket. Dừng compute không tắt SPA;
+khi đó API trả 503. Không áp dụng plan tạo lại maintenance khi đang phục vụ.
 
 ## Điều kiện trước triển khai
 
@@ -161,6 +201,12 @@ Gateway log. Xem trang payment thật trong browser; không publish token/URL/cr
 Chỉ same-origin được cấu hình, không tuyên bố external-SPA preflight đã đạt.
 
 ## Dừng và sử dụng lại
+
+**22/12: chưa xác nhận hết giao dịch đang xử lý.** Checkout thử sau khi sửa
+Finance trả 202, giữ 1 sản phẩm và chưa có link thanh toán. SQS chưa bật nên
+không được giả định phiên tự hết hạn và trả hàng. Đối soát phiên trong
+`$WORK/../operator-checkout.r9ZIzc/smoke-state.json` cùng các phiên khác trước khi dùng `--confirm-no-inflight`.
+Không công bố file này vì có thông tin tài khoản thử.
 
 Đóng simulator SSM session sau terminal probe, xác nhận không có in-flight checkout,
 stop ngay sau acceptance hoặc khi lỗi; không đợi hết4giờ:

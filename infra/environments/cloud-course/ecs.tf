@@ -228,7 +228,20 @@ resource "aws_ecs_task_definition" "application" {
     secrets = [for key, arn in (container_name == "payment-simulator" ? try(var.runtime_secret_arns["payment-simulator"], {}) : try(var.runtime_secret_arns[container_name], {})) : { name = container_name == "payment-simulator" ? key : local.runtime_secret_environment[container_name][key], valueFrom = arn }]
     portMappings = [{ containerPort = container_name == "payment-simulator" ? 8089 : local.application_services[each.key].port, protocol = "tcp" }]
     stopTimeout = 60
-    healthCheck = { command = ["CMD-SHELL", container_name == "payment-simulator" ? "curl -fsS http://127.0.0.1:8089/__sim/health || exit 1" : "curl -fsS http://127.0.0.1:${local.application_services[each.key].port}/actuator/health || exit 1"], interval = 10, timeout = 3, retries = 3, startPeriod = container_name == "payment-simulator" ? 30 : (contains(["payment-service", "finance-service", "notification-service"], each.key) ? 120 : 60) }
+    healthCheck = {
+      command  = ["CMD-SHELL", container_name == "payment-simulator" ? "curl -fsS http://127.0.0.1:8089/__sim/health || exit 1" : "curl -fsS http://127.0.0.1:${local.application_services[each.key].port}/actuator/health || exit 1"]
+      interval = 10
+      timeout  = 3
+      retries  = 3
+      startPeriod = lookup({
+        payment-simulator    = 30
+        identity-service     = 180
+        order-service        = 180
+        payment-service      = 120
+        finance-service      = 120
+        notification-service = 120
+      }, container_name, 60)
+    }
     logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.service[container_name].name, awslogs-region = local.region, awslogs-stream-prefix = "ecs" } }
   }], [for kind, collector in (var.enable_observability ? local.collector_kinds : {}) : {
     name      = collector.name
