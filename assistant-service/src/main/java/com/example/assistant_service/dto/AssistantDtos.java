@@ -16,7 +16,10 @@ public final class AssistantDtos {
 			@NotBlank(message = "Message must not be blank")
 			String message,
 			@Size(max = 10, message = "Maximum 10 shownProductIds")
-			List<UUID> shownProductIds) {}
+			List<UUID> shownProductIds,
+			UUID currentProductId,
+			@Size(max = 10, message = "Maximum 10 recentlyViewedProductIds")
+			List<UUID> recentlyViewedProductIds) {}
 
 	public record ChatResponse(
 			UUID sessionId,
@@ -25,7 +28,15 @@ public final class AssistantDtos {
 			String fallbackReason,
 			String answer,
 			List<ProductCard> products,
-			List<PolicyCitation> citations) {}
+			List<PolicyCitation> citations,
+			List<String> suggestedPrompts) {
+
+		public ChatResponse {
+			products = products == null ? List.of() : List.copyOf(products);
+			citations = citations == null ? List.of() : List.copyOf(citations);
+			suggestedPrompts = suggestedPrompts == null ? List.of() : List.copyOf(suggestedPrompts);
+		}
+	}
 
 	public record PolicyCitation(String policyId, String title, String url) {}
 

@@ -29,9 +29,9 @@ class PostCheckValidatorTests {
 		UUID hallucinatedId = UUID.randomUUID();
 
 		Map<UUID, ProductCard> seenProducts = Map.of(
-				validId, new ProductCard(validId, "Laptop Dell 14", 14_000_000L, null, 4.8, 10L, "IN_STOCK", UUID.randomUUID(), "Shop A"),
-				outOfStockId, new ProductCard(outOfStockId, "Laptop Hết Hàng", 12_000_000L, null, 4.5, 5L, "OUT_OF_STOCK", UUID.randomUUID(), "Shop A"),
-				overPriceId, new ProductCard(overPriceId, "Laptop 30tr", 30_000_000L, null, 4.9, 8L, "IN_STOCK", UUID.randomUUID(), "Shop B"));
+				validId, new ProductCard(validId, "Laptop Dell 14", 14_000_000L, null, 4.8, 10L, 5L, "IN_STOCK", UUID.randomUUID(), "Shop A"),
+				outOfStockId, new ProductCard(outOfStockId, "Laptop Hết Hàng", 12_000_000L, null, 4.5, 5L, 2L, "OUT_OF_STOCK", UUID.randomUUID(), "Shop A"),
+				overPriceId, new ProductCard(overPriceId, "Laptop 30tr", 30_000_000L, null, 4.9, 8L, 1L, "IN_STOCK", UUID.randomUUID(), "Shop B"));
 
 		LlmResult llm = new LlmResult(
 				true, false, false, false, null,
@@ -97,7 +97,7 @@ class PostCheckValidatorTests {
 	void allowsVndDongPriceAndUiShoppingHintWhileBlockingUngroundedCartLimits() {
 		UUID productId = UUID.randomUUID();
 		Map<UUID, ProductCard> seenProducts = Map.of(
-				productId, new ProductCard(productId, "Mật ong rừng 500ml", 389_000L, null, 5.0, 2L, "IN_STOCK", UUID.randomUUID(), "Shop A"));
+				productId, new ProductCard(productId, "Mật ong rừng 500ml", 389_000L, null, 5.0, 2L, 3L, "IN_STOCK", UUID.randomUUID(), "Shop A"));
 
 		LlmResult shoppingWithDongPrice = new LlmResult(
 				true, false, false, false, null,
@@ -114,5 +114,35 @@ class PostCheckValidatorTests {
 		ValidationOutcome cartLimitOutcome = validator.validate(ungroundedCartLimit, null);
 		assertThat(cartLimitOutcome.passed()).isFalse();
 		assertThat(cartLimitOutcome.needsRetry()).isTrue();
+	}
+
+	@Test
+	void allowsOutOfScopeNoInfoRefusalMentioningSupportedTopicsWithoutPolicyCall() {
+		LlmResult oosRefusal = new LlmResult(
+				true, false, false, false, null,
+				"Xin lỗi, tôi chưa có thông tin về thời tiết hôm nay vì nội dung này nằm ngoài phạm vi hỗ trợ. Bạn có thể hỏi tôi về tìm sản phẩm hoặc chính sách hủy đơn, hoàn tiền của sàn.",
+				List.of(), List.of(), Map.of(), Map.of(), 60, 35, false, false);
+		ValidationOutcome outcome = validator.validate(oosRefusal, null);
+		assertThat(outcome.passed()).isTrue();
+		assertThat(outcome.products()).isEmpty();
+		assertThat(outcome.citations()).isEmpty();
+	}
+
+	@Test
+	void allowsOwnDataStatusReplyWithoutPolicyCallWhileBlockingUngroundedPolicyNumbers() {
+		LlmResult ownStatus = new LlmResult(
+				true, false, false, false, null,
+				"Đơn hàng gần nhất của bạn đang ở trạng thái **DELIVERED** (Đã giao) và không phát sinh hoàn tiền.",
+				List.of(), List.of(), Map.of(), Map.of(), 70, 25, false, false, true);
+		ValidationOutcome ok = validator.validate(ownStatus, null);
+		assertThat(ok.passed()).isTrue();
+
+		LlmResult ungroundedPolicyEvenWithOwnTool = new LlmResult(
+				true, false, false, false, null,
+				"Đơn hàng của bạn đang DELIVERED và bạn được đổi trả miễn phí trong 30 ngày.",
+				List.of(), List.of(), Map.of(), Map.of(), 70, 25, false, false, true);
+		ValidationOutcome blocked = validator.validate(ungroundedPolicyEvenWithOwnTool, null);
+		assertThat(blocked.passed()).isFalse();
+		assertThat(blocked.needsRetry()).isTrue();
 	}
 }

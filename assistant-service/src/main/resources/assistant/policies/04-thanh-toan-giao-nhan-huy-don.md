@@ -18,6 +18,9 @@ sources:
 
 - Hoạt động thanh toán, ví điện tử và giao hàng trên hệ thống hiện vận hành ở **chế độ mô phỏng học tập/kiểm thử** thông qua bộ giả lập nội bộ, **không phát sinh giao dịch tiền thật** với ngân hàng hay tổ chức thanh toán.
 - Nền tảng **chưa tích hợp đơn vị vận chuyển bên ngoài**; tiến trình giao hàng được thể hiện qua các trạng thái xử lý đơn trực tiếp trên hệ thống.
+- **Phí vận chuyển:** Luôn bằng **0 VND (miễn phí vận chuyển)** cho mọi đơn hàng ở phiên bản hiện tại.
+- **Mã đơn hàng & Mã vận đơn:** Hệ thống định danh đơn hàng và phiên thanh toán bằng **UUID**, **không sử dụng mã vận đơn** hay mã hiển thị ngắn riêng (riêng giao dịch rút tiền của Người bán vẫn có `withdrawalCode`).
+- **Phương thức thanh toán & Tính năng chưa hỗ trợ (MVP):** Hệ thống áp dụng thanh toán trực tuyến một lần cho cả phiên qua bộ giả lập thanh toán nội bộ — **chưa hỗ trợ thanh toán khi nhận hàng (COD)**, **chưa hỗ trợ mã giảm giá/voucher/khuyến mãi** và **chưa hỗ trợ xuất hóa đơn VAT**.
 
 ## 2. Thời hạn chờ thanh toán (15 phút) & Thanh toán muộn
 
@@ -43,6 +46,7 @@ Hệ thống áp dụng **2 mốc thời hạn 7 ngày độc lập** cho từng
 
 - **Hủy trước khi thanh toán:** Khách hàng được phép hủy toàn bộ phiên chờ thanh toán (`AWAITING_PAYMENT`) nếu chưa có giao dịch thanh toán đang chờ xử lý (`PENDING`). Việc hủy phiên này không cần hoàn tiền vì chưa thu tiền.
 - **Hủy đơn sau khi đã thanh toán (chỉ áp dụng khi đơn còn `PAID`):** Khách hàng chỉ có thể tự hủy từng đơn riêng lẻ khi đơn vẫn đang ở trạng thái **`PAID`** (tức là **trước khi Người bán chuyển đơn sang `PACKING`**). Khi hủy, khách cần chọn một lý do theo danh mục (*Đổi ý*, *Đặt nhầm*, *Tìm được giá tốt hơn*, *Đổi địa chỉ*, hoặc *Khác* — nếu chọn *Khác* bắt buộc nhập ghi chú tối đa **500 ký tự**).
+- **Đổi địa chỉ sau khi đặt đơn:** Hệ thống không hỗ trợ sửa trực tiếp địa chỉ giao hàng trên đơn đã tạo. Nếu muốn đổi địa chỉ, bạn cần hủy đơn khi đơn còn ở trạng thái **`PAID`** (chọn lý do *Đổi địa chỉ*) rồi đặt lại đơn mới.
 - **Người bán từ chối giao hàng:** Khi đơn đang ở trạng thái `PAID` hoặc `PACKING`, Người bán có thể chọn từ chối giao hàng (bắt buộc nhập ghi chú lý do tối đa **500 ký tự**). Đơn sẽ bị hủy và hoàn tiền cho Khách hàng.
 
 ## 5. Chính sách Đổi trả sau khi giao hàng

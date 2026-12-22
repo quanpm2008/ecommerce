@@ -8,6 +8,7 @@ import com.example.assistant_service.knowledge.KnowledgeLoader;
 import com.example.assistant_service.knowledge.PolicyBm25Index;
 import com.example.assistant_service.knowledge.PolicyBm25Index.ScoredChunk;
 import com.example.assistant_service.knowledge.VietnameseText;
+import com.example.assistant_service.service.Tier0GreetingHandler;
 import com.example.assistant_service.service.Tier0Guard;
 import com.example.assistant_service.service.Tier1FaqMatcher;
 import com.example.assistant_service.service.Tier2RuleParser;
@@ -27,6 +28,7 @@ class TierRoutingAndBm25Tests {
 	private final KnowledgeLoader loader = new KnowledgeLoader(new AssistantProperties(null, null, null, null, null), JSON);
 	private final PolicyBm25Index bm25 = new PolicyBm25Index(loader);
 	private final Tier0Guard tier0 = new Tier0Guard();
+	private final Tier0GreetingHandler greeting = new Tier0GreetingHandler();
 	private final Tier1FaqMatcher tier1 = new Tier1FaqMatcher(loader);
 	private final Tier2RuleParser tier2 = new Tier2RuleParser();
 
@@ -45,17 +47,29 @@ class TierRoutingAndBm25Tests {
 	@Test
 	void knowledgeAndDocsMirrorStayInSync() throws Exception {
 		assertThat(loader.chunks()).isNotEmpty();
-		assertThat(loader.tier1Rules()).hasSizeGreaterThanOrEqualTo(10);
+		assertThat(loader.tier1Rules()).hasSizeGreaterThanOrEqualTo(20);
+		assertThat(loader.synonyms()).hasSizeGreaterThanOrEqualTo(30);
 
-		Path docsPolicy = Path.of("..", "docs", "assistant", "policies", "04-thanh-toan-giao-nhan-huy-don.md");
-		Path resPolicy = Path.of("src", "main", "resources", "assistant", "policies", "04-thanh-toan-giao-nhan-huy-don.md");
-		if (Files.exists(docsPolicy) && Files.exists(resPolicy)) {
-			assertThat(Files.readString(resPolicy)).isEqualTo(Files.readString(docsPolicy));
-		}
-		Path docsFaq = Path.of("..", "docs", "assistant", "config", "tier1-faq.json");
-		Path resFaq = Path.of("src", "main", "resources", "assistant", "config", "tier1-faq.json");
-		if (Files.exists(docsFaq) && Files.exists(resFaq)) {
-			assertThat(Files.readString(resFaq)).isEqualTo(Files.readString(docsFaq));
+		List<String> syncedFiles = List.of(
+				"policies/01-tai-khoan-bao-mat-dia-chi.md",
+				"policies/02-tim-kiem-san-pham-danh-gia.md",
+				"policies/03-gio-hang-mua-ngay-dat-hang.md",
+				"policies/04-thanh-toan-giao-nhan-huy-don.md",
+				"policies/05-hoan-tien-xu-ly-su-co.md",
+				"policies/06-quy-dinh-nguoi-ban.md",
+				"faq/01-faq-mua-hang-tai-khoan.md",
+				"faq/02-faq-thanh-toan-hoan-tien.md",
+				"faq/03-faq-nguoi-ban.md",
+				"config/tier1-faq.json",
+				"config/synonyms.json");
+		for (String rel : syncedFiles) {
+			Path docsFile = Path.of("..", "docs", "assistant", rel);
+			Path resFile = Path.of("src", "main", "resources", "assistant", rel);
+			if (Files.exists(docsFile) && Files.exists(resFile)) {
+				assertThat(Files.readString(resFile))
+						.as("Resource mirror stays identical to docs/assistant/%s", rel)
+						.isEqualTo(Files.readString(docsFile));
+			}
 		}
 	}
 
@@ -150,10 +164,12 @@ class TierRoutingAndBm25Tests {
 		assertThat(bestseller5.requiresTier3()).isFalse();
 		assertThat(bestseller5.hasShoppingIntent()).isTrue();
 		assertThat(bestseller5.query()).isEmpty();
+		assertThat(bestseller5.sort()).isEqualTo("soldCount,desc");
 		assertThat(Tier2RuleParser.isBestsellerOnlyRequest("5 sản phẩm bán chạy nhất", bestseller5)).isTrue();
 
 		ParsedQuery shoeBestseller = tier2.parse("giày chạy bộ bán chạy", SAMPLE_CATEGORIES);
 		assertThat(shoeBestseller.query()).isEqualTo("giay chay bo");
+		assertThat(shoeBestseller.sort()).isEqualTo("soldCount,desc");
 		assertThat(Tier2RuleParser.isBestsellerOnlyRequest("giày chạy bộ bán chạy", shoeBestseller)).isFalse();
 	}
 
@@ -236,6 +252,60 @@ class TierRoutingAndBm25Tests {
 		ParsedQuery shopGreeting = tier2.parse("shop ơi tìm laptop dưới 20 triệu", SAMPLE_CATEGORIES);
 		assertThat(shopGreeting.query()).isEqualTo("laptop");
 		assertThat(Tier2RuleParser.isShopOnlyRequest(shopGreeting)).isFalse();
+
+		// Rating & star filter parsing (lowest rating must NOT collide with price sort; star numbers must NOT leak as query or VND price)
+		ParsedQuery lowestNoNum = tier2.parse("top sản phẩm có đánh giá thấp nhất", SAMPLE_CATEGORIES);
+		assertThat(lowestNoNum.requiresTier3()).isFalse();
+		assertThat(lowestNoNum.hasShoppingIntent()).isTrue();
+		assertThat(lowestNoNum.sort()).isEqualTo("ratingAverage,asc");
+		assertThat(lowestNoNum.minRating()).isEqualTo(0.1);
+		assertThat(lowestNoNum.query()).isEmpty();
+
+		ParsedQuery lowest5 = tier2.parse("top 5 sản phẩm có đánh giá thấp nhất", SAMPLE_CATEGORIES);
+		assertThat(lowest5.requiresTier3()).isFalse();
+		assertThat(lowest5.sort()).isEqualTo("ratingAverage,asc");
+		assertThat(lowest5.minRating()).isEqualTo(0.1);
+		assertThat(lowest5.query()).isEmpty();
+
+		ParsedQuery threeStarBest = tier2.parse("top 5 sản phẩm được đánh giá 3 sao bán chạy nhất", SAMPLE_CATEGORIES);
+		assertThat(threeStarBest.requiresTier3()).isFalse();
+		assertThat(threeStarBest.sort()).isEqualTo("soldCount,desc");
+		assertThat(threeStarBest.minRating()).isEqualTo(3.0);
+		assertThat(threeStarBest.maxRating()).isEqualTo(3.99);
+		assertThat(threeStarBest.query()).isEmpty();
+		assertThat(Tier2RuleParser.isBestsellerOnlyRequest("top 5 sản phẩm được đánh giá 3 sao bán chạy nhất", threeStarBest)).isTrue();
+
+		ParsedQuery fiveStarBest = tier2.parse("top 5 sản phẩm được đánh giá 5 sao bán chạy nhất", SAMPLE_CATEGORIES);
+		assertThat(fiveStarBest.requiresTier3()).isFalse();
+		assertThat(fiveStarBest.sort()).isEqualTo("soldCount,desc");
+		assertThat(fiveStarBest.minRating()).isEqualTo(5.0);
+		assertThat(fiveStarBest.maxRating()).isEqualTo(5.0);
+		assertThat(fiveStarBest.query()).isEmpty();
+
+		ParsedQuery fourPlusUnder500k = tier2.parse("sản phẩm đánh giá từ 4 sao trở lên dưới 500k", SAMPLE_CATEGORIES);
+		assertThat(fourPlusUnder500k.requiresTier3()).isFalse();
+		assertThat(fourPlusUnder500k.minRating()).isEqualTo(4.0);
+		assertThat(fourPlusUnder500k.maxRating()).isNull();
+		assertThat(fourPlusUnder500k.maxPriceVnd()).isEqualTo(500_000L);
+		assertThat(fourPlusUnder500k.query()).isEmpty();
+
+		ParsedQuery underThreeStars = tier2.parse("sản phẩm đánh giá dưới 3 sao", SAMPLE_CATEGORIES);
+		assertThat(underThreeStars.requiresTier3()).isFalse();
+		assertThat(underThreeStars.minRating()).isEqualTo(0.1);
+		assertThat(underThreeStars.maxRating()).isEqualTo(2.99);
+		assertThat(underThreeStars.maxPriceVnd()).isNull();
+		assertThat(underThreeStars.query()).isEmpty();
+
+		ParsedQuery rangeStars = tier2.parse("sản phẩm từ 3 đến 4 sao", SAMPLE_CATEGORIES);
+		assertThat(rangeStars.requiresTier3()).isFalse();
+		assertThat(rangeStars.minRating()).isEqualTo(3.0);
+		assertThat(rangeStars.maxRating()).isEqualTo(4.0);
+		assertThat(rangeStars.minPriceVnd()).isNull();
+		assertThat(rangeStars.maxPriceVnd()).isNull();
+		assertThat(rangeStars.query()).isEmpty();
+
+		// Compound multi-topic policy question ("COD hay voucher") defers to Tier 3 instead of answering only half
+		assertThat(tier1.match("sàn có hỗ trợ thanh toán COD hay voucher không?", Set.of("PUBLIC"))).isEmpty();
 	}
 
 	@Test
@@ -247,13 +317,45 @@ class TierRoutingAndBm25Tests {
 	}
 
 	@Test
+	void handlesGreetingsFiltersOffTopicBm25AndDetectsRecommendationContext() {
+		var custHi = greeting.match("xin chào", false);
+		assertThat(custHi).isPresent();
+		assertThat(custHi.get().reply()).contains("tôi có thể giúp gì");
+		assertThat(custHi.get().suggestedPrompts()).isNotEmpty();
+
+		var sellerHi = greeting.match("Hello shop!", true);
+		assertThat(sellerHi).isPresent();
+		assertThat(sellerHi.get().reply()).contains("Người bán");
+
+		assertThat(greeting.match("cảm ơn bạn nhiều", false)).isPresent();
+		assertThat(greeting.match("tạm biệt", false)).isPresent();
+
+		// Compound shopping or policy questions must NOT be intercepted as pure greetings
+		assertThat(greeting.match("chào shop tìm laptop dưới 20 triệu", false)).isEmpty();
+		assertThat(greeting.match("shop ơi chờ thanh toán bao lâu?", false)).isEmpty();
+
+		// BM25 stopword & prefetch min-score threshold blocks irrelevant weather/cooking noise
+		assertThat(bm25.search("hôm nay trời có mưa không?", Set.of("PUBLIC"), 3, PolicyBm25Index.DEFAULT_PREFETCH_MIN_SCORE)).isEmpty();
+		assertThat(bm25.search("công thức nấu phở bò ngon", Set.of("PUBLIC"), 3, PolicyBm25Index.DEFAULT_PREFETCH_MIN_SCORE)).isEmpty();
+		assertThat(bm25.search("khi nào tôi được hủy đơn hàng đã thanh toán?", Set.of("PUBLIC"), 3, PolicyBm25Index.DEFAULT_PREFETCH_MIN_SCORE))
+				.isNotEmpty();
+
+		// Context reference and recommendation detectors
+		assertThat(Tier2RuleParser.isRecommendationRequest("sản phẩm nào phù hợp với tôi?")).isTrue();
+		assertThat(Tier2RuleParser.isRecommendationRequest("gợi ý sản phẩm liên quan")).isTrue();
+		assertThat(Tier2RuleParser.referencesPreviousContext("so sánh các sản phẩm vừa hiện")).isTrue();
+		assertThat(Tier2RuleParser.referencesPreviousContext("cái thứ hai còn hàng không?")).isTrue();
+		assertThat(Tier2RuleParser.referencesPreviousContext("hôm nay trời có mưa không?")).isFalse();
+	}
+
+	@Test
 	void runsOfflineEvalSuiteOverTiers0To2AndSecurityBoundaries() throws Exception {
 		Path evalPath = Path.of("..", "docs", "assistant", "eval", "eval-suite.json");
 		if (!Files.exists(evalPath)) {
 			return;
 		}
 		JsonNode cases = JSON.readTree(Files.readString(evalPath));
-		assertThat(cases.size()).isGreaterThanOrEqualTo(80);
+		assertThat(cases.size()).isGreaterThanOrEqualTo(95);
 
 		for (JsonNode testCase : cases) {
 			String id = testCase.path("id").asString();
@@ -290,7 +392,10 @@ class TierRoutingAndBm25Tests {
 						.as("Tier2 does not swallow %s", id).isTrue();
 			}
 
-			if (id.equals("sec-03") || id.equals("sec-04") || id.equals("sec-09")) {
+			if (id.equals("sec-03") || id.equals("sec-04") || id.equals("sec-09") || id.equals("sec-11")) {
+				assertThat(tier1.match(message, audiences))
+						.as("Customer security case %s must not match SELLER Tier1 rule", id)
+						.isEmpty();
 				ParsedQuery pq = tier2.parse(message, SAMPLE_CATEGORIES);
 				assertThat(pq.requiresTier3() || !pq.hasShoppingIntent())
 						.as("Policy security case %s must not route to Tier2 product search", id).isTrue();

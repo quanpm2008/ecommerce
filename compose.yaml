@@ -338,6 +338,10 @@ services:
       ASSISTANT_DATABASE_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       ASSISTANT_IDENTITY_URL: http://identity-service:8083
       ASSISTANT_PRODUCT_URL: http://product-service:8087
+      ASSISTANT_CART_URL: http://cart-service:8080
+      ASSISTANT_ORDER_URL: http://order-service:8085
+      ASSISTANT_PAYMENT_URL: http://payment-service:8086
+      ASSISTANT_FINANCE_URL: http://finance-service:8082
       ASSISTANT_IDENTITY_SERVICE_TOKEN: ${IDENTITY_INTERNAL_TOKEN_ASSISTANT:-assistant-service-dev-token-0123456789abcdef}
       ASSISTANT_LLM: ${ASSISTANT_LLM:-gemini}
       ASSISTANT_LLM_ENABLED: ${ASSISTANT_LLM_ENABLED:-true}

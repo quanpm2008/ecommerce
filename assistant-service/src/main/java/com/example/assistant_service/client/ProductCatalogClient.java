@@ -84,13 +84,42 @@ public class ProductCatalogClient {
 			String sort,
 			String bearerToken,
 			String requestId) {
+		return searchProducts(query, categoryId, sellerId, minPriceVnd, maxPriceVnd, null, null, size, sort, bearerToken, requestId);
+	}
+
+	public List<ProductCard> searchProducts(
+			String query,
+			UUID categoryId,
+			UUID sellerId,
+			Long minPriceVnd,
+			Long maxPriceVnd,
+			Long minSoldCount,
+			int size,
+			String sort,
+			String bearerToken,
+			String requestId) {
+		return searchProducts(query, categoryId, sellerId, minPriceVnd, maxPriceVnd, minSoldCount, null, size, sort, bearerToken, requestId);
+	}
+
+	public List<ProductCard> searchProducts(
+			String query,
+			UUID categoryId,
+			UUID sellerId,
+			Long minPriceVnd,
+			Long maxPriceVnd,
+			Long minSoldCount,
+			Double minRating,
+			int size,
+			String sort,
+			String bearerToken,
+			String requestId) {
 		if (minPriceVnd != null && maxPriceVnd != null && minPriceVnd > maxPriceVnd) {
 			return List.of();
 		}
 		try {
 			ApiPageData<ProductCard> response = client.get()
 					.uri(uriBuilder -> buildSearchUri(
-							uriBuilder, query, categoryId, sellerId, minPriceVnd, maxPriceVnd, size, sort))
+							uriBuilder, query, categoryId, sellerId, minPriceVnd, maxPriceVnd, minSoldCount, minRating, size, sort))
 					.headers(h -> applyHeaders(h, bearerToken, requestId))
 					.retrieve()
 					.body(new ParameterizedTypeReference<>() {});
@@ -108,11 +137,13 @@ public class ProductCatalogClient {
 			UUID sellerId,
 			Long minPriceVnd,
 			Long maxPriceVnd,
+			Long minSoldCount,
+			Double minRating,
 			int size,
 			String sort) {
 		uri.path("/products")
 				.queryParam("page", 1)
-				.queryParam("size", Math.max(1, Math.min(size, 20)))
+				.queryParam("size", Math.max(1, Math.min(size, 50)))
 				.queryParam("sort", (sort == null || sort.isBlank()) ? "createdAt,desc" : sort);
 		if (query != null && !query.isBlank()) {
 			uri.queryParam("q", query.strip());
@@ -129,6 +160,12 @@ public class ProductCatalogClient {
 		if (maxPriceVnd != null && maxPriceVnd > 0) {
 			uri.queryParam("maxPriceVnd", maxPriceVnd);
 		}
+		if (minSoldCount != null && minSoldCount > 0) {
+			uri.queryParam("minSoldCount", minSoldCount);
+		}
+		if (minRating != null && minRating > 0) {
+			uri.queryParam("minRating", minRating);
+		}
 		return uri.build();
 	}
 
@@ -143,6 +180,20 @@ public class ProductCatalogClient {
 		}
 		catch (RestClientException ex) {
 			return null;
+		}
+	}
+
+	public List<ProductCard> getRelatedProducts(UUID productId, int limit, String bearerToken, String requestId) {
+		try {
+			ApiData<List<ProductCard>> response = client.get()
+					.uri("/products/{productId}/related?limit={limit}", productId, Math.max(1, Math.min(limit, 8)))
+					.headers(h -> applyHeaders(h, bearerToken, requestId))
+					.retrieve()
+					.body(new ParameterizedTypeReference<>() {});
+			return response == null || response.data() == null ? List.of() : response.data();
+		}
+		catch (RestClientException ex) {
+			return List.of();
 		}
 	}
 
@@ -178,6 +229,7 @@ public class ProductCatalogClient {
 			String coverImageUrl,
 			Double ratingAverage,
 			Long ratingCount,
+			Long soldCount,
 			String stockStatus,
 			UUID sellerId,
 			String sellerName) {
@@ -214,6 +266,7 @@ public class ProductCatalogClient {
 					coverImageUrl,
 					ratingAverage,
 					ratingCount,
+					null,
 					stockStatus,
 					seller == null ? null : seller.sellerId(),
 					seller == null ? null : seller.sellerName());
