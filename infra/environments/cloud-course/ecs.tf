@@ -259,12 +259,12 @@ resource "aws_ecs_task_definition" "application" {
         payment-simulator    = 30
         discovery-service    = 180
         product-service      = 180
-        cart-service         = 180
+        cart-service         = 300
         identity-service     = 180
         order-service        = 180
         payment-service      = 120
         finance-service      = 120
-        notification-service = 120
+        notification-service = 300
       }, container_name, 60)
     }
     logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.service[container_name].name, awslogs-region = local.region, awslogs-stream-prefix = "ecs" } }
