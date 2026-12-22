@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.example.assistant_service.client.ProductCatalogClient;
 import com.example.assistant_service.repository.AssistantStore;
+import com.example.assistant_service.repository.AssistantStore.CleanupStats;
+import com.example.assistant_service.service.AssistantStateCleanupJob;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -65,14 +67,29 @@ class AssistantServiceIntegrationTests {
 	private static final Map<String, String> SESSIONS = new ConcurrentHashMap<>();
 	private static final AtomicReference<String> LAST_PRODUCT_AUTH = new AtomicReference<>();
 	private static final AtomicReference<String> LAST_PRODUCT_QUERY = new AtomicReference<>();
+	private static final AtomicReference<String> LAST_CART_AUTH = new AtomicReference<>();
+	private static final AtomicReference<String> LAST_ORDER_AUTH = new AtomicReference<>();
+	private static final AtomicReference<String> LAST_PAYMENT_AUTH = new AtomicReference<>();
+	private static final AtomicReference<String> LAST_FINANCE_AUTH = new AtomicReference<>();
+	private static final AtomicReference<String> CART_STUB_BODY = new AtomicReference<>();
+	private static final AtomicReference<String> ORDER_LIST_STUB_BODY = new AtomicReference<>();
+	private static final AtomicReference<String> ORDER_DETAIL_STUB_BODY = new AtomicReference<>();
+	private static final AtomicReference<String> SELLER_ORDER_LIST_STUB_BODY = new AtomicReference<>();
+	private static final AtomicReference<String> PAYMENT_STUB_BODY = new AtomicReference<>();
+	private static final AtomicReference<String> FINANCE_WALLET_STUB_BODY = new AtomicReference<>();
 	private static final AtomicReference<String> LAST_GEMINI_PAYLOAD = new AtomicReference<>();
 	private static final AtomicReference<String> GEMINI_OVERRIDE_REPLY = new AtomicReference<>();
+	private static final java.util.Queue<String> GEMINI_REPLY_QUEUE = new java.util.concurrent.ConcurrentLinkedQueue<>();
 	private static final java.util.concurrent.atomic.AtomicLong DETAIL_DELAY_MS = new java.util.concurrent.atomic.AtomicLong(0L);
 	private static final java.util.concurrent.atomic.AtomicInteger DETAIL_IN_FLIGHT = new java.util.concurrent.atomic.AtomicInteger(0);
 	private static final java.util.concurrent.atomic.AtomicInteger DETAIL_MAX_CONCURRENT = new java.util.concurrent.atomic.AtomicInteger(0);
 
 	private static final HttpServer IDENTITY_STUB = startIdentityStub();
 	private static final HttpServer PRODUCT_STUB = startProductStub();
+	private static final HttpServer CART_STUB = startCartStub();
+	private static final HttpServer ORDER_STUB = startOrderStub();
+	private static final HttpServer PAYMENT_STUB = startPaymentStub();
+	private static final HttpServer FINANCE_STUB = startFinanceStub();
 	private static final HttpServer GEMINI_STUB = startGeminiStub();
 	private static final HttpClient HTTP = HttpClient.newHttpClient();
 
@@ -94,10 +111,17 @@ class AssistantServiceIntegrationTests {
 	@Autowired
 	ProductCatalogClient productCatalogClient;
 
+	@Autowired
+	AssistantStateCleanupJob cleanupJob;
+
 	@DynamicPropertySource
 	static void registerProperties(DynamicPropertyRegistry registry) {
 		registry.add("assistant.clients.identity-url", () -> "http://127.0.0.1:" + IDENTITY_STUB.getAddress().getPort());
 		registry.add("assistant.clients.product-url", () -> "http://127.0.0.1:" + PRODUCT_STUB.getAddress().getPort());
+		registry.add("assistant.clients.cart-url", () -> "http://127.0.0.1:" + CART_STUB.getAddress().getPort());
+		registry.add("assistant.clients.order-url", () -> "http://127.0.0.1:" + ORDER_STUB.getAddress().getPort());
+		registry.add("assistant.clients.payment-url", () -> "http://127.0.0.1:" + PAYMENT_STUB.getAddress().getPort());
+		registry.add("assistant.clients.finance-url", () -> "http://127.0.0.1:" + FINANCE_STUB.getAddress().getPort());
 		registry.add("assistant.llm.base-url", () -> "http://127.0.0.1:" + GEMINI_STUB.getAddress().getPort());
 	}
 
@@ -111,8 +135,19 @@ class AssistantServiceIntegrationTests {
 		SESSIONS.clear();
 		LAST_PRODUCT_AUTH.set(null);
 		LAST_PRODUCT_QUERY.set(null);
+		LAST_CART_AUTH.set(null);
+		LAST_ORDER_AUTH.set(null);
+		LAST_PAYMENT_AUTH.set(null);
+		LAST_FINANCE_AUTH.set(null);
+		CART_STUB_BODY.set("{\"data\":{\"cartId\":null,\"groups\":[]}}");
+		ORDER_LIST_STUB_BODY.set("{\"data\":[],\"meta\":{}}");
+		ORDER_DETAIL_STUB_BODY.set("{\"data\":{\"items\":[]}}");
+		SELLER_ORDER_LIST_STUB_BODY.set("{\"data\":[],\"meta\":{}}");
+		PAYMENT_STUB_BODY.set("{\"data\":null}");
+		FINANCE_WALLET_STUB_BODY.set("{\"data\":{\"pendingBalanceVnd\":0,\"availableBalanceVnd\":0,\"totalWithdrawnVnd\":0,\"minWithdrawalVnd\":10000,\"canWithdraw\":false,\"isFrozen\":false,\"isSimulated\":true}}");
 		LAST_GEMINI_PAYLOAD.set(null);
 		GEMINI_OVERRIDE_REPLY.set(null);
+		GEMINI_REPLY_QUEUE.clear();
 		DETAIL_DELAY_MS.set(0L);
 		DETAIL_IN_FLIGHT.set(0);
 		DETAIL_MAX_CONCURRENT.set(0);
@@ -324,13 +359,51 @@ class AssistantServiceIntegrationTests {
 		assertThat(json.readTree(topRated.body()).at("/data/answer").asString()).contains("đánh giá cao nhất");
 		assertThat(LAST_PRODUCT_QUERY.get()).contains("sort=ratingAverage,desc").doesNotContain("q=");
 
+		LAST_PRODUCT_QUERY.set(null);
 		var bestseller = postChat("cust-a", "{\"message\":\"5 sản phẩm bán chạy nhất\"}");
 		assertThat(bestseller.statusCode()).isEqualTo(200);
 		JsonNode bestData = json.readTree(bestseller.body()).path("data");
 		assertThat(bestData.path("tier").asString()).isEqualTo("TIER_2_RULE");
-		assertThat(bestData.path("answer").asString()).contains("chưa hỗ trợ xếp hạng theo số lượng bán chạy");
-		assertThat(bestData.path("products").size()).isGreaterThan(0);
-		assertThat(LAST_PRODUCT_QUERY.get()).contains("sort=ratingAverage,desc").doesNotContain("q=5");
+		assertThat(bestData.path("answer").asString()).contains("bán chạy nhất");
+		assertThat(bestData.path("products").size()).isEqualTo(1);
+		assertThat(bestData.at("/products/0/soldCount").asLong()).isEqualTo(6L);
+		assertThat(LAST_PRODUCT_QUERY.get())
+				.contains("sort=soldCount,desc")
+				.contains("minSoldCount=1")
+				.doesNotContain("q=");
+
+		var emptyBestseller = postChat("cust-a", "{\"message\":\"5 sản phẩm bán chạy dưới 100 nghìn\"}");
+		assertThat(emptyBestseller.statusCode()).isEqualTo(200);
+		JsonNode emptyBestData = json.readTree(emptyBestseller.body()).path("data");
+		assertThat(emptyBestData.path("tier").asString()).isEqualTo("TIER_2_RULE");
+		assertThat(emptyBestData.path("answer").asString()).contains("chưa có sản phẩm còn hàng nào phát sinh lượt mua");
+		assertThat(emptyBestData.path("products").size()).isZero();
+		assertThat(emptyBestData.path("suggestedPrompts").size()).isGreaterThanOrEqualTo(3);
+
+		var lowestRated = postChat("cust-a", "{\"message\":\"top sản phẩm có đánh giá thấp nhất\"}");
+		assertThat(lowestRated.statusCode()).isEqualTo(200);
+		JsonNode lowData = json.readTree(lowestRated.body()).path("data");
+		assertThat(lowData.path("tier").asString()).isEqualTo("TIER_2_RULE");
+		assertThat(lowData.path("answer").asString()).contains("đánh giá thấp nhất");
+		assertThat(lowData.path("products").size()).isEqualTo(1);
+		assertThat(lowData.at("/products/0/ratingAverage").asDouble()).isEqualTo(1.0);
+		assertThat(LAST_PRODUCT_QUERY.get())
+				.contains("sort=ratingAverage,asc")
+				.contains("minRating=0.1")
+				.doesNotContain("q=");
+
+		var threeStarBest = postChat("cust-a", "{\"message\":\"top 5 sản phẩm được đánh giá 3 sao bán chạy nhất\"}");
+		assertThat(threeStarBest.statusCode()).isEqualTo(200);
+		JsonNode threeData = json.readTree(threeStarBest.body()).path("data");
+		assertThat(threeData.path("tier").asString()).isEqualTo("TIER_2_RULE");
+		assertThat(threeData.path("answer").asString()).contains("bán chạy nhất").contains("3 sao");
+		assertThat(threeData.path("products").size()).isEqualTo(1);
+		assertThat(threeData.at("/products/0/ratingAverage").asDouble()).isEqualTo(3.0);
+		assertThat(LAST_PRODUCT_QUERY.get())
+				.contains("sort=soldCount,desc")
+				.contains("minSoldCount=1")
+				.contains("minRating=3.0")
+				.doesNotContain("q=");
 	}
 
 	@Test
@@ -493,6 +566,309 @@ class AssistantServiceIntegrationTests {
 		assertThat(loaded.turns()).hasSize(4);
 	}
 
+	@Test
+	void handlesGreetingsWithoutLlmAndPreservesDailyQuota() throws Exception {
+		// Even when LLM kill-switch is OFF, greetings still answer instantly with suggested prompts
+		store.setLlmEnabled(false);
+
+		var hi = postChat("cust-a", "{\"message\":\"Xin chào!\"}");
+		assertThat(hi.statusCode()).isEqualTo(200);
+		JsonNode hiData = json.readTree(hi.body()).path("data");
+		assertThat(hiData.path("tier").asString()).isEqualTo("TIER_1_GREETING");
+		assertThat(hiData.path("fallback").asBoolean()).isFalse();
+		assertThat(hiData.path("answer").asString()).contains("tôi có thể giúp gì");
+		assertThat(hiData.path("products").size()).isZero();
+		assertThat(hiData.path("citations").size()).isZero();
+		assertThat(hiData.path("suggestedPrompts").size()).isGreaterThanOrEqualTo(3);
+		assertThat(LAST_GEMINI_PAYLOAD.get()).isNull();
+
+		var sellerHi = postChat("seller-1", "{\"message\":\"chào shop\"}");
+		assertThat(sellerHi.statusCode()).isEqualTo(200);
+		JsonNode sellerData = json.readTree(sellerHi.body()).path("data");
+		assertThat(sellerData.path("tier").asString()).isEqualTo("TIER_1_GREETING");
+		assertThat(sellerData.path("answer").asString()).contains("Người bán");
+		assertThat(sellerData.path("suggestedPrompts").size()).isGreaterThanOrEqualTo(3);
+
+		Integer quotaUsed = jdbc.queryForObject("SELECT COALESCE(SUM(llm_calls), 0) FROM assistant_daily_quota", Integer.class);
+		assertThat(quotaUsed).isZero();
+	}
+
+	@Test
+	void preventsContextBleedAndPreviousAnswerRepeatOnUnanswerableQuestions() throws Exception {
+		// Turn 1: shopping query returning PROD_IN_STOCK
+		var turn1 = postChat("cust-a", "{\"message\":\"laptop dưới 20 triệu\"}");
+		assertThat(turn1.statusCode()).isEqualTo(200);
+		JsonNode t1Data = json.readTree(turn1.body()).path("data");
+		String sessionId = t1Data.path("sessionId").asString();
+		String prevAnswer = t1Data.path("answer").asString();
+		assertThat(t1Data.path("products").size()).isEqualTo(1);
+
+		// Turn 2: unrelated out-of-scope question where mock LLM tries to parrot Turn 1's answer
+		GEMINI_OVERRIDE_REPLY.set("""
+				{"candidates":[{"finishReason":"STOP","content":{"parts":[
+				  {"functionCall":{"name":"answer","args":{"text":"%s","productIds":["%s"],"policyIds":[]}}}
+				]}}],"usageMetadata":{"promptTokenCount":90,"candidatesTokenCount":20}}
+				""".formatted(prevAnswer, PROD_IN_STOCK));
+
+		var turn2 = postChat("cust-a",
+				"{\"sessionId\":\"" + sessionId + "\",\"message\":\"hôm nay thời tiết ở Hà Nội có mưa không?\",\"shownProductIds\":[\"" + PROD_IN_STOCK + "\"]}");
+		assertThat(turn2.statusCode()).isEqualTo(200);
+		JsonNode t2Data = json.readTree(turn2.body()).path("data");
+		assertThat(t2Data.path("answer").asString()).doesNotContain(prevAnswer).contains("chưa có thông tin");
+		assertThat(t2Data.path("products").size()).isZero();
+		assertThat(t2Data.path("citations").size()).isZero();
+		assertThat(t2Data.path("suggestedPrompts").size()).isGreaterThanOrEqualTo(3);
+		// Previous shown product was NOT injected into unrelated weather turn
+		assertThat(LAST_GEMINI_PAYLOAD.get()).doesNotContain("Các sản phẩm đang hiển thị trong khung chat");
+		assertThat(LAST_GEMINI_PAYLOAD.get()).doesNotContain("Các mục chính sách liên quan đã tra trước");
+
+		// Turn 3: unanswerable question hitting LLM failure -> must NOT dump random/previous policy
+		GEMINI_OVERRIDE_REPLY.set("""
+				{"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"text":"partial"}]}}]}
+				""");
+		var turn3 = postChat("cust-a",
+				"{\"sessionId\":\"" + sessionId + "\",\"message\":\"công thức làm bánh mì hoa cúc\"}");
+		assertThat(turn3.statusCode()).isEqualTo(200);
+		JsonNode t3Data = json.readTree(turn3.body()).path("data");
+		assertThat(t3Data.path("fallback").asBoolean()).isTrue();
+		assertThat(t3Data.path("products").size()).isZero();
+		assertThat(t3Data.path("citations").size()).isZero();
+		assertThat(t3Data.path("answer").asString()).contains("chưa có thông tin");
+	}
+
+	@Test
+	void recommendsRelatedProductsWhenCustomerAsksWhatFitsThem() throws Exception {
+		// Case A: User is viewing PROD_IN_STOCK and asks for suitable products -> pre-fetches /related
+		GEMINI_OVERRIDE_REPLY.set("""
+				{"candidates":[{"finishReason":"STOP","content":{"parts":[
+				  {"functionCall":{"name":"answer","args":{"text":"Dựa trên sản phẩm bạn đang xem, đây là các sản phẩm liên quan đang còn hàng phù hợp để tham khảo:","productIds":["%s","%s"],"policyIds":[]}}}
+				]}}],"usageMetadata":{"promptTokenCount":120,"candidatesTokenCount":35}}
+				""".formatted(PROD_4, PROD_5));
+
+		var withCurrent = postChat("cust-a",
+				"{\"message\":\"sản phẩm nào phù hợp với tôi?\",\"currentProductId\":\"" + PROD_IN_STOCK + "\"}");
+		assertThat(withCurrent.statusCode()).isEqualTo(200);
+		JsonNode curData = json.readTree(withCurrent.body()).path("data");
+		assertThat(curData.path("tier").asString()).isEqualTo("TIER_3_LLM");
+		assertThat(curData.path("fallback").asBoolean()).isFalse();
+		assertThat(curData.path("products").size()).isEqualTo(2);
+		assertThat(curData.at("/products/0/productId").asString()).isEqualTo(PROD_4.toString());
+		assertThat(curData.path("suggestedPrompts").size()).isGreaterThanOrEqualTo(3);
+		assertThat(LAST_GEMINI_PAYLOAD.get()).contains("Sản phẩm khách hàng đang xem trên màn hình");
+
+		// Case B: Fresh session asking generically without product context -> pre-fetches top-rated in-stock products
+		GEMINI_OVERRIDE_REPLY.set("""
+				{"candidates":[{"finishReason":"STOP","content":{"parts":[
+				  {"functionCall":{"name":"answer","args":{"text":"Dưới đây là các sản phẩm được đánh giá cao đang còn hàng để bạn tham khảo. Bạn muốn chọn tầm giá nào?","productIds":[],"policyIds":[]}}}
+				]}}],"usageMetadata":{"promptTokenCount":110,"candidatesTokenCount":30}}
+				""");
+
+		var generic = postChat("cust-a", "{\"message\":\"gợi ý sản phẩm phù hợp với tôi\"}");
+		assertThat(generic.statusCode()).isEqualTo(200);
+		JsonNode genData = json.readTree(generic.body()).path("data");
+		assertThat(genData.path("tier").asString()).isEqualTo("TIER_3_LLM");
+		assertThat(genData.path("products").size()).isGreaterThan(0);
+		assertThat(genData.path("citations").size()).isZero();
+		assertThat(genData.path("suggestedPrompts").size()).isGreaterThanOrEqualTo(3);
+		assertThat(LAST_PRODUCT_QUERY.get()).contains("sort=ratingAverage,desc").doesNotContain("q=phu");
+	}
+
+	@Test
+	void personalizesRecommendationsFromCartOrdersAndRecentlyViewedWithoutLeakingPii() throws Exception {
+		UUID orderId = UUID.randomUUID();
+		CART_STUB_BODY.set("""
+				{"data":{"cartId":"%s","groups":[{"seller":{"sellerId":"%s","sellerName":"TechShop"},"items":[
+				  {"cartItemId":"%s","productId":"%s","productName":"Bàn phím cơ đang trong giỏ","unitPriceVnd":890000,"quantity":1}
+				]}]}}
+				""".formatted(UUID.randomUUID(), SELLER_1, UUID.randomUUID(), PROD_6));
+		ORDER_LIST_STUB_BODY.set("""
+				{"data":[
+				  {"orderId":"%s","status":"CONFIRMED","totalAmountVnd":14500000,"firstItem":{"productName":"Laptop Dell 14 đã mua"}}
+				],"meta":{}}
+				""".formatted(orderId));
+		ORDER_DETAIL_STUB_BODY.set("""
+				{"data":{"orderId":"%s","status":"CONFIRMED","items":[
+				  {"orderItemId":"%s","productId":"%s","productName":"Laptop Dell 14 đã mua","unitPriceVnd":14500000,"quantity":1}
+				],"shippingAddress":{
+				  "recipientName":"Nguyen Van Secret","recipientPhone":"0988111222","addressDetail":"123 Secret Street"
+				}}}
+				""".formatted(orderId, UUID.randomUUID(), PROD_IN_STOCK));
+
+		// Gemini returns plain text without explicit productIds -> orchestrator must still attach personalized related cards and strip citations
+		GEMINI_OVERRIDE_REPLY.set("""
+				{"candidates":[{"finishReason":"STOP","content":{"parts":[
+				  {"functionCall":{"name":"answer","args":{"text":"Dựa trên giỏ hàng và đơn hàng gần đây của bạn, dưới đây là các sản phẩm liên quan đang còn hàng:","productIds":[],"policyIds":["02-tim-kiem-san-pham-danh-gia#muc-1"]}}}
+				]}}],"usageMetadata":{"promptTokenCount":140,"candidatesTokenCount":35}}
+				""");
+
+		var resp = postChat("cust-a",
+				"{\"message\":\"gợi ý sản phẩm phù hợp với tôi\",\"recentlyViewedProductIds\":[\"" + PROD_5 + "\"]}");
+		assertThat(resp.statusCode()).isEqualTo(200);
+		JsonNode data = json.readTree(resp.body()).path("data");
+		assertThat(data.path("tier").asString()).isEqualTo("TIER_3_LLM");
+		assertThat(data.path("fallback").asBoolean()).isFalse();
+		assertThat(data.path("citations").size()).isZero();
+		// Excludes PROD_6 (in cart) & PROD_IN_STOCK (already purchased), returns related PROD_4 / PROD_5
+		assertThat(data.path("products").size()).isGreaterThan(0);
+		for (JsonNode card : data.path("products")) {
+			assertThat(card.path("productId").asString()).isNotEqualTo(PROD_6.toString());
+			assertThat(card.path("productId").asString()).isNotEqualTo(PROD_IN_STOCK.toString());
+		}
+
+		// User Bearer JWT propagated to cart-service & order-service, ZERO shippingAddress PII sent to Gemini
+		assertThat(LAST_CART_AUTH.get()).isEqualTo("Bearer cust-a");
+		assertThat(LAST_ORDER_AUTH.get()).isEqualTo("Bearer cust-a");
+		assertThat(LAST_GEMINI_PAYLOAD.get())
+				.contains("Bàn phím cơ đang trong giỏ")
+				.contains("Laptop Dell 14 đã mua")
+				.doesNotContain("Nguyen Van Secret")
+				.doesNotContain("0988111222")
+				.doesNotContain("123 Secret Street");
+
+		// SELLER recommendation must NOT call customer cart/order endpoints
+		LAST_CART_AUTH.set(null);
+		LAST_ORDER_AUTH.set(null);
+		var sellerResp = postChat("seller-1", "{\"message\":\"gợi ý sản phẩm phù hợp với tôi\"}");
+		assertThat(sellerResp.statusCode()).isEqualTo(200);
+		assertThat(LAST_CART_AUTH.get()).isNull();
+		assertThat(LAST_ORDER_AUTH.get()).isNull();
+	}
+
+	@Test
+	void cleanupJobPurgesOnlyStaleBucketsQuotasExpiredAndOrphanedEmptySessions() throws Exception {
+		long nowMinute = java.time.Instant.now().getEpochSecond() / 60L;
+		jdbc.update("INSERT INTO user_rate_limit_buckets (user_id, window_minute, request_count) VALUES (?, ?, 3)",
+				CUSTOMER_A, nowMinute - 180);
+		jdbc.update("INSERT INTO user_rate_limit_buckets (user_id, window_minute, request_count) VALUES (?, ?, 1)",
+				CUSTOMER_A, nowMinute);
+
+		java.time.LocalDate todayGmt7 = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+		jdbc.update("INSERT INTO assistant_daily_quota (user_id, usage_date, llm_calls) VALUES (?, ?, 12)",
+				CUSTOMER_A, java.sql.Date.valueOf(todayGmt7.minusDays(45)));
+		jdbc.update("INSERT INTO assistant_daily_quota (user_id, usage_date, llm_calls) VALUES (?, ?, 2)",
+				CUSTOMER_A, java.sql.Date.valueOf(todayGmt7));
+
+		// Active session with turns older than 2 hours -> MUST be preserved
+		var activeResp = postChat("cust-a", "{\"message\":\"phí vận chuyển trên sàn tính thế nào?\"}");
+		assertThat(activeResp.statusCode()).isEqualTo(200);
+		JsonNode activeData = json.readTree(activeResp.body()).path("data");
+		assertThat(activeData.path("tier").asString()).isEqualTo("TIER_1_POLICY");
+		assertThat(activeData.path("answer").asString()).contains("0 VND");
+		UUID activeSessionId = UUID.fromString(activeData.path("sessionId").asString());
+		jdbc.update("UPDATE chat_sessions SET updated_at = NOW() - INTERVAL '3 hours' WHERE session_id = ?", activeSessionId);
+
+		// Expired session -> MUST be purged
+		UUID expiredSessionId = UUID.randomUUID();
+		jdbc.update("""
+				INSERT INTO chat_sessions (session_id, owner_user_id, account_type, shown_product_ids, created_at, updated_at, expires_at)
+				VALUES (?, ?, 'CUSTOMER', '[]', NOW() - INTERVAL '4 hours', NOW() - INTERVAL '4 hours', NOW() - INTERVAL '1 hour')
+				""", expiredSessionId, CUSTOMER_A);
+
+		// Stale orphaned 0-turn session (2 hours old) -> MUST be purged
+		UUID staleEmptySessionId = UUID.randomUUID();
+		jdbc.update("""
+				INSERT INTO chat_sessions (session_id, owner_user_id, account_type, shown_product_ids, created_at, updated_at, expires_at)
+				VALUES (?, ?, 'CUSTOMER', '[]', NOW() - INTERVAL '2 hours', NOW() - INTERVAL '2 hours', NULL)
+				""", staleEmptySessionId, CUSTOMER_A);
+
+		// Fresh 0-turn session (5 minutes old, inside 1h grace) -> MUST be preserved
+		UUID freshEmptySessionId = UUID.randomUUID();
+		jdbc.update("""
+				INSERT INTO chat_sessions (session_id, owner_user_id, account_type, shown_product_ids, created_at, updated_at, expires_at)
+				VALUES (?, ?, 'CUSTOMER', '[]', NOW() - INTERVAL '5 minutes', NOW() - INTERVAL '5 minutes', NULL)
+				""", freshEmptySessionId, CUSTOMER_A);
+
+		CleanupStats stats = cleanupJob.runCleanupNow();
+		assertThat(stats.deletedRateLimitBuckets()).isEqualTo(1);
+		assertThat(stats.deletedDailyQuotas()).isEqualTo(1);
+		assertThat(stats.deletedExpiredSessions()).isEqualTo(1);
+		assertThat(stats.deletedEmptySessions()).isEqualTo(1);
+
+		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM user_rate_limit_buckets WHERE window_minute = ?", Integer.class, nowMinute))
+				.isEqualTo(1);
+		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM assistant_daily_quota WHERE usage_date = ?", Integer.class, java.sql.Date.valueOf(todayGmt7)))
+				.isEqualTo(1);
+		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM chat_sessions WHERE session_id = ?", Integer.class, activeSessionId))
+				.isEqualTo(1);
+		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM chat_sessions WHERE session_id = ?", Integer.class, freshEmptySessionId))
+				.isEqualTo(1);
+		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM chat_sessions WHERE session_id = ?", Integer.class, expiredSessionId))
+				.isZero();
+		assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM chat_sessions WHERE session_id = ?", Integer.class, staleEmptySessionId))
+				.isZero();
+	}
+
+	@Test
+	void executesRoleScopedOwnToolsEndToEndWithJwtPropagationAndZeroPiiLeak() throws Exception {
+		UUID orderId = UUID.randomUUID();
+		UUID checkoutId = UUID.randomUUID();
+		ORDER_LIST_STUB_BODY.set("""
+				{"data":[{"orderId":"%s","checkoutSessionId":"%s","status":"PACKING","totalAmountVnd":650000,"itemCount":1,"seller":{"sellerName":"TechShop"}}],"meta":{"totalItems":1}}
+				""".formatted(orderId, checkoutId));
+		ORDER_DETAIL_STUB_BODY.set("""
+				{"data":{"orderId":"%s","checkoutSessionId":"%s","status":"PACKING","totalAmountVnd":650000,
+				"items":[{"productId":"%s","productName":"Chuột không dây","unitPriceVnd":650000,"quantity":1}],
+				"shippingAddress":{"recipientName":"Hidden Name","recipientPhone":"0912345678","addressDetail":"42 Secret Rd"}}}
+				""".formatted(orderId, checkoutId, PROD_5));
+
+		// Customer round 1: calls get_my_orders + attempts forbidden get_seller_wallet; round 2: answers with live PACKING status
+		GEMINI_REPLY_QUEUE.add("""
+				{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[
+				  {"functionCall":{"id":"c_o1","name":"get_my_orders","args":{"limit":3}}},
+				  {"functionCall":{"id":"c_o2","name":"get_my_order_detail","args":{"orderId":"%s"}}},
+				  {"functionCall":{"id":"c_x1","name":"get_seller_wallet","args":{}}}
+				]}}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":30}}
+				""".formatted(orderId));
+		GEMINI_REPLY_QUEUE.add("""
+				{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[
+				  {"functionCall":{"id":"c_a1","name":"answer","args":{"text":"Đơn hàng gần nhất của bạn (Chuột không dây, 650.000đ) đang ở trạng thái **PACKING** (Đang đóng gói).","productIds":[],"policyIds":[]}}}
+				]}}],"usageMetadata":{"promptTokenCount":150,"candidatesTokenCount":30}}
+				""");
+
+		var custResp = postChat("cust-a", "{\"message\":\"đơn hàng mới nhất của tôi đang ở trạng thái nào?\"}");
+		assertThat(custResp.statusCode()).isEqualTo(200);
+		JsonNode custData = json.readTree(custResp.body()).path("data");
+		assertThat(custData.path("tier").asString()).isEqualTo("TIER_3_LLM");
+		assertThat(custData.path("fallback").asBoolean()).isFalse();
+		assertThat(custData.path("answer").asString()).contains("PACKING");
+		assertThat(custData.path("citations").size()).isZero();
+		assertThat(LAST_ORDER_AUTH.get()).isEqualTo("Bearer cust-a");
+		assertThat(LAST_FINANCE_AUTH.get()).isNull();
+		assertThat(LAST_GEMINI_PAYLOAD.get())
+				.contains("Chuột không dây")
+				.contains("forbidden_role")
+				.doesNotContain("Hidden Name")
+				.doesNotContain("0912345678")
+				.doesNotContain("42 Secret Rd");
+
+		// Seller round 1: calls get_seller_wallet + attempts forbidden get_my_cart; round 2: answers with wallet balance
+		LAST_CART_AUTH.set(null);
+		FINANCE_WALLET_STUB_BODY.set("""
+				{"data":{"pendingBalanceVnd":500000,"availableBalanceVnd":2400000,"totalWithdrawnVnd":1000000,"minWithdrawalVnd":10000,"canWithdraw":true,"isFrozen":false,"isSimulated":true}}
+				""");
+		GEMINI_REPLY_QUEUE.add("""
+				{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[
+				  {"functionCall":{"id":"s_w1","name":"get_seller_wallet","args":{}}},
+				  {"functionCall":{"id":"s_x1","name":"get_my_cart","args":{}}}
+				]}}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":25}}
+				""");
+		GEMINI_REPLY_QUEUE.add("""
+				{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[
+				  {"functionCall":{"id":"s_a1","name":"answer","args":{"text":"Số dư khả dụng hiện tại của bạn là **2.400.000đ** và số dư chờ quyết toán là **500.000đ** (chế độ mô phỏng).","productIds":[],"policyIds":[]}}}
+				]}}],"usageMetadata":{"promptTokenCount":150,"candidatesTokenCount":30}}
+				""");
+
+		var sellerResp = postChat("seller-1", "{\"message\":\"xem số dư ví hiện tại của tôi\"}");
+		assertThat(sellerResp.statusCode()).isEqualTo(200);
+		JsonNode sellerData = json.readTree(sellerResp.body()).path("data");
+		assertThat(sellerData.path("tier").asString()).isEqualTo("TIER_3_LLM");
+		assertThat(sellerData.path("fallback").asBoolean()).isFalse();
+		assertThat(sellerData.path("answer").asString()).contains("2.400.000đ");
+		assertThat(sellerData.path("citations").size()).isZero();
+		assertThat(LAST_FINANCE_AUTH.get()).isEqualTo("Bearer seller-1");
+		assertThat(LAST_CART_AUTH.get()).isNull();
+	}
+
 	private HttpResponse<String> postChat(String token, String jsonBody) throws Exception {
 		return send("POST", "/api/v1/assistant/chat", token, jsonBody);
 	}
@@ -566,6 +942,23 @@ class AssistantServiceIntegrationTests {
 				String query = exchange.getRequestURI().getRawQuery();
 				LAST_PRODUCT_QUERY.set(query);
 				String path = exchange.getRequestURI().getPath();
+				if (path.endsWith("/related")) {
+					replyJson(exchange, 200, """
+							{"data":[
+							  {"productId":"%s","productName":"Tai nghe có dây USB-C","priceVnd":179000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop"},
+							  {"productId":"%s","productName":"Chuột không dây","priceVnd":349000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop"}
+							]}
+							""".formatted(PROD_4, SELLER_1, PROD_5, SELLER_1));
+					return;
+				}
+				if (path.endsWith("/alternatives")) {
+					replyJson(exchange, 200, """
+							{"data":[
+							  {"productId":"%s","productName":"Laptop Dell 14","priceVnd":14500000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop"}
+							]}
+							""".formatted(PROD_IN_STOCK, SELLER_1));
+					return;
+				}
 				if (path.equals("/products/" + PROD_IN_STOCK)
 						|| path.equals("/products/" + PROD_4)
 						|| path.equals("/products/" + PROD_5)
@@ -637,6 +1030,33 @@ class AssistantServiceIntegrationTests {
 					replyJson(exchange, 200, "{\"data\":[],\"meta\":{}}");
 					return;
 				}
+				if (query != null && query.contains("sort=ratingAverage,asc") && query.contains("minRating=0.1")) {
+					replyJson(exchange, 200, """
+							{"data":[
+							  {"productId":"%s","productName":"Sản phẩm chưa đánh giá","priceVnd":59000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop","ratingAverage":0.0,"ratingCount":0,"soldCount":0},
+							  {"productId":"%s","productName":"Lót chuột 1 sao","priceVnd":99000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop","ratingAverage":1.0,"ratingCount":1,"soldCount":3}
+							],"meta":{}}
+							""".formatted(PROD_4, SELLER_1, PROD_5, SELLER_1));
+					return;
+				}
+				if (query != null && query.contains("sort=soldCount,desc") && query.contains("minSoldCount=1") && query.contains("minRating=3.0")) {
+					replyJson(exchange, 200, """
+							{"data":[
+							  {"productId":"%s","productName":"Wi-Fi 5 sao","priceVnd":650000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop","ratingAverage":5.0,"ratingCount":2,"soldCount":4},
+							  {"productId":"%s","productName":"Đèn ngủ 3 sao","priceVnd":249000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop","ratingAverage":3.0,"ratingCount":1,"soldCount":3}
+							],"meta":{}}
+							""".formatted(PROD_IN_STOCK, SELLER_1, PROD_6, SELLER_1));
+					return;
+				}
+				if (query != null && query.contains("sort=soldCount,desc") && query.contains("minSoldCount=1")) {
+					replyJson(exchange, 200, """
+							{"data":[
+							  {"productId":"%s","productName":"Laptop Dell 14","priceVnd":14500000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop","ratingAverage":4.8,"ratingCount":12,"soldCount":6},
+							  {"productId":"%s","productName":"Sản phẩm chưa bán","priceVnd":200000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop","soldCount":0}
+							],"meta":{}}
+							""".formatted(PROD_IN_STOCK, SELLER_1, PROD_4, SELLER_1));
+					return;
+				}
 				String body = """
 						{"data":[
 						  {"productId":"%s","productName":"Laptop Dell 14","priceVnd":14500000,"stockStatus":"IN_STOCK","sellerId":"%s","sellerName":"TechShop"},
@@ -657,12 +1077,93 @@ class AssistantServiceIntegrationTests {
 		}
 	}
 
+	private static HttpServer startCartStub() {
+		try {
+			HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+			server.createContext("/api/v1/cart", exchange -> {
+				LAST_CART_AUTH.set(exchange.getRequestHeaders().getFirst("Authorization"));
+				replyJson(exchange, 200, CART_STUB_BODY.get());
+			});
+			server.start();
+			Runtime.getRuntime().addShutdownHook(new Thread(() -> server.stop(0)));
+			return server;
+		}
+		catch (IOException ex) {
+			throw new ExceptionInInitializerError(ex);
+		}
+	}
+
+	private static HttpServer startOrderStub() {
+		try {
+			HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+			server.createContext("/api/v1/orders/me", exchange -> {
+				LAST_ORDER_AUTH.set(exchange.getRequestHeaders().getFirst("Authorization"));
+				String path = exchange.getRequestURI().getPath();
+				if (path.equals("/api/v1/orders/me")) {
+					replyJson(exchange, 200, ORDER_LIST_STUB_BODY.get());
+				}
+				else {
+					replyJson(exchange, 200, ORDER_DETAIL_STUB_BODY.get());
+				}
+			});
+			server.createContext("/api/v1/orders/seller/orders", exchange -> {
+				LAST_ORDER_AUTH.set(exchange.getRequestHeaders().getFirst("Authorization"));
+				replyJson(exchange, 200, SELLER_ORDER_LIST_STUB_BODY.get());
+			});
+			server.start();
+			Runtime.getRuntime().addShutdownHook(new Thread(() -> server.stop(0)));
+			return server;
+		}
+		catch (IOException ex) {
+			throw new ExceptionInInitializerError(ex);
+		}
+	}
+
+	private static HttpServer startPaymentStub() {
+		try {
+			HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+			server.createContext("/api/v1/payments/by-checkout", exchange -> {
+				LAST_PAYMENT_AUTH.set(exchange.getRequestHeaders().getFirst("Authorization"));
+				replyJson(exchange, 200, PAYMENT_STUB_BODY.get());
+			});
+			server.start();
+			Runtime.getRuntime().addShutdownHook(new Thread(() -> server.stop(0)));
+			return server;
+		}
+		catch (IOException ex) {
+			throw new ExceptionInInitializerError(ex);
+		}
+	}
+
+	private static HttpServer startFinanceStub() {
+		try {
+			HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+			server.createContext("/api/v1/finance/seller", exchange -> {
+				LAST_FINANCE_AUTH.set(exchange.getRequestHeaders().getFirst("Authorization"));
+				String path = exchange.getRequestURI().getPath();
+				if (path.endsWith("/wallet")) {
+					replyJson(exchange, 200, FINANCE_WALLET_STUB_BODY.get());
+				}
+				else {
+					replyJson(exchange, 200, "{\"data\":[],\"meta\":{\"totalItems\":0}}");
+				}
+			});
+			server.start();
+			Runtime.getRuntime().addShutdownHook(new Thread(() -> server.stop(0)));
+			return server;
+		}
+		catch (IOException ex) {
+			throw new ExceptionInInitializerError(ex);
+		}
+	}
+
 	private static HttpServer startGeminiStub() {
 		try {
 			HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
 			server.createContext("/v1beta/models/", exchange -> {
 				LAST_GEMINI_PAYLOAD.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
-				String override = GEMINI_OVERRIDE_REPLY.get();
+				String queued = GEMINI_REPLY_QUEUE.poll();
+				String override = queued != null ? queued : GEMINI_OVERRIDE_REPLY.get();
 				String body = override != null ? override : """
 						{"candidates":[{"finishReason":"STOP","content":{"parts":[
 						  {"functionCall":{"name":"answer","args":{"text":"Tôi chưa tìm thấy thông tin chính sách phù hợp cho câu hỏi này.","productIds":[],"policyIds":[]}}}

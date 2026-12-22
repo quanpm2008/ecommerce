@@ -47,3 +47,15 @@ Nếu tài khoản đang ở trạng thái `BANNED` do còn nghĩa vụ đơn h�
 
 ## 12. Thông báo đơn hàng và hoàn tiền được lưu trong bao lâu?
 Thông báo trong ứng dụng hiển thị tối đa **50 thông báo gần nhất** và lưu giữ trong **30 ngày**.
+
+## 13. Phí vận chuyển trên sàn được tính như thế nào?
+Ở phiên bản hiện tại, **phí vận chuyển luôn bằng 0 VND (miễn phí vận chuyển)** cho mọi đơn hàng.
+
+## 14. Sàn có hỗ trợ thanh toán khi nhận hàng (COD), mã giảm giá (voucher) hoặc xuất hóa đơn VAT không?
+Không. Ở phiên bản hiện tại (MVP), nền tảng thanh toán trực tuyến một lần qua bộ giả lập nội bộ và **chưa hỗ trợ thanh toán khi nhận hàng (COD)**, **chưa hỗ trợ mã giảm giá/voucher/khuyến mãi** và **chưa hỗ trợ xuất hóa đơn VAT**.
+
+## 15. Đơn hàng có mã vận đơn để tra cứu trên hãng vận chuyển không?
+Không. Hệ thống chưa tích hợp đơn vị vận chuyển ngoài và **không có mã vận đơn**; mỗi đơn hàng và phiên thanh toán được định danh bằng **UUID** và theo dõi trực tiếp theo trạng thái `PAID → PACKING → DELIVERED → CONFIRMED`.
+
+## 16. Đặt hàng xong có đổi được địa chỉ giao hàng không?
+Không. Hệ thống không hỗ trợ sửa trực tiếp địa chỉ giao hàng của đơn đã tạo. Nếu đơn vẫn đang ở trạng thái **`PAID`** (chưa chuyển sang đóng gói `PACKING`), bạn có thể hủy đơn với lý do *Đổi địa chỉ* rồi đặt lại đơn mới.

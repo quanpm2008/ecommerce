@@ -1,5 +1,7 @@
 package com.example.assistant_service.service;
 
+import com.example.assistant_service.client.CustomerActivityClient;
+import com.example.assistant_service.client.CustomerActivityClient.ActivityItem;
 import com.example.assistant_service.client.ProductCatalogClient;
 import com.example.assistant_service.client.ProductCatalogClient.CategorySummary;
 import com.example.assistant_service.client.ProductCatalogClient.ProductCard;
@@ -22,6 +24,7 @@ import com.example.assistant_service.knowledge.VietnameseText;
 import com.example.assistant_service.llm.AssistantLlmClient;
 import com.example.assistant_service.llm.AssistantLlmClient.LlmRequest;
 import com.example.assistant_service.llm.AssistantLlmClient.LlmResult;
+import com.example.assistant_service.llm.AssistantLlmClient.PersonalizationContext;
 import com.example.assistant_service.repository.AssistantStore;
 import com.example.assistant_service.repository.AssistantStore.SessionState;
 import com.example.assistant_service.security.AssistantPrincipal;
@@ -48,8 +51,10 @@ public class AssistantOrchestrator {
 	private final AssistantProperties properties;
 	private final AssistantStore store;
 	private final ProductCatalogClient catalogClient;
+	private final CustomerActivityClient activityClient;
 	private final PolicyBm25Index bm25Index;
 	private final Tier0Guard tier0;
+	private final Tier0GreetingHandler greetingHandler;
 	private final Tier1FaqMatcher tier1;
 	private final Tier2RuleParser tier2;
 	private final AssistantLlmClient llmClient;
@@ -62,8 +67,10 @@ public class AssistantOrchestrator {
 			AssistantProperties properties,
 			AssistantStore store,
 			ProductCatalogClient catalogClient,
+			CustomerActivityClient activityClient,
 			PolicyBm25Index bm25Index,
 			Tier0Guard tier0,
+			Tier0GreetingHandler greetingHandler,
 			Tier1FaqMatcher tier1,
 			Tier2RuleParser tier2,
 			AssistantLlmClient llmClient,
@@ -73,8 +80,10 @@ public class AssistantOrchestrator {
 		this.properties = properties;
 		this.store = store;
 		this.catalogClient = catalogClient;
+		this.activityClient = activityClient;
 		this.bm25Index = bm25Index;
 		this.tier0 = tier0;
+		this.greetingHandler = greetingHandler;
 		this.tier1 = tier1;
 		this.tier2 = tier2;
 		this.llmClient = llmClient;
@@ -103,14 +112,21 @@ public class AssistantOrchestrator {
 		Optional<Tier0Guard.GuardResult> t0 = tier0.evaluate(message);
 		if (t0.isPresent()) {
 			return finishTurn(session, message, t0.get().reply(), "TIER_0_BLOCKED",
-					false, null, List.of(), List.of(), startNanos);
+					false, null, List.of(), List.of(), buildRecoveryPrompts(principal.isSeller()), startNanos);
+		}
+
+		// Greeting & small talk (0 ms, 0 LLM cost, preserves daily quota)
+		Optional<Tier0GreetingHandler.GreetingResult> greeting = greetingHandler.match(message, principal.isSeller());
+		if (greeting.isPresent()) {
+			return finishTurn(session, message, greeting.get().reply(), "TIER_1_GREETING",
+					false, null, List.of(), List.of(), greeting.get().suggestedPrompts(), startNanos);
 		}
 
 		// Tier 1: deterministic policy FAQ
 		Optional<Tier1FaqMatcher.MatchResult> t1 = tier1.match(message, allowedAudiences);
 		if (t1.isPresent()) {
 			return finishTurn(session, message, t1.get().answer(), "TIER_1_POLICY",
-					false, null, List.of(), List.of(t1.get().citation()), startNanos);
+					false, null, List.of(), List.of(t1.get().citation()), List.of(), startNanos);
 		}
 
 		// Load dynamic catalog categories (cached 60s; fallback gracefully if catalog unreachable on pure policy question)
@@ -131,41 +147,58 @@ public class AssistantOrchestrator {
 				metrics.recordFallback("CATALOG_ERROR");
 				return finishTurn(session, message,
 						"Hệ thống tìm kiếm sản phẩm đang tạm gián đoạn, bạn vui lòng thử lại sau ít phút hoặc tìm trực tiếp trên thanh tìm kiếm.",
-						"TIER_2_RULE", true, "CATALOG_ERROR", List.of(), List.of(), startNanos);
+						"TIER_2_RULE", true, "CATALOG_ERROR", List.of(), List.of(), buildRecoveryPrompts(principal.isSeller()), startNanos);
 			}
 			try {
 				if (Tier2RuleParser.isShopOnlyRequest(parsed)) {
 					return finishTurn(session, message,
 							"Hiện công cụ tìm kiếm công khai chưa hỗ trợ tìm kiếm hoặc xếp hạng danh sách cửa hàng (shop); bạn có thể tìm sản phẩm cụ thể để xem thông tin và đánh giá của từng shop bán.",
-							"TIER_2_RULE", false, null, List.of(), List.of(), startNanos);
+							"TIER_2_RULE", false, null, List.of(), List.of(), buildRecoveryPrompts(principal.isSeller()), startNanos);
 				}
 				if (Tier2RuleParser.isBestsellerOnlyRequest(message, parsed)) {
-					List<ProductCard> topRated = searchTier2WithSort(parsed, "ratingAverage,desc", principal.bearerToken(), requestId);
-					if (topRated.isEmpty()) {
+					int fetchSize = parsed.maxRating() != null ? 50 : 12;
+					List<ProductCard> bestSellers = filterValidStock(
+							catalogClient.searchProducts(
+									null, parsed.categoryId(), null,
+									parsed.minPriceVnd(), parsed.maxPriceVnd(), 1L, parsed.minRating(), fetchSize, "soldCount,desc",
+									principal.bearerToken(), requestId),
+							parsed).stream()
+							.filter(c -> c.soldCount() == null || c.soldCount() > 0)
+							.toList();
+					if (bestSellers.isEmpty()) {
 						return finishTurn(session, message,
-								"Hiện công cụ tìm kiếm công khai chưa hỗ trợ xếp hạng theo lượt bán chạy và chưa có sản phẩm phù hợp điều kiện bạn chọn.",
-								"TIER_2_RULE", false, null, List.of(), List.of(), startNanos);
+								"Hiện chưa có sản phẩm còn hàng nào phát sinh lượt mua phù hợp điều kiện bạn chọn.",
+								"TIER_2_RULE", false, null, List.of(), List.of(),
+								List.of("Top 5 sản phẩm đánh giá cao nhất", "5 sản phẩm mới nhất", "Gợi ý sản phẩm phù hợp với tôi"),
+								startNanos);
 					}
-					String reply = "Hiện công cụ tìm kiếm công khai chưa hỗ trợ xếp hạng theo số lượng bán chạy; bạn có thể tham khảo "
-							+ topRated.size() + " sản phẩm có đánh giá cao nhất đang còn hàng:";
-					return finishTurn(session, message, reply, "TIER_2_RULE",
-							false, null, topRated, List.of(), startNanos);
+					String ratingNote = describeRatingFilter(parsed);
+					StringBuilder replySb = new StringBuilder("Tìm thấy ").append(bestSellers.size())
+							.append(" sản phẩm bán chạy nhất");
+					if (!ratingNote.isEmpty()) {
+						replySb.append(" (").append(ratingNote).append(')');
+					}
+					replySb.append(" đang còn hàng");
+					appendPriceClause(replySb, parsed);
+					replySb.append(" (theo số lượng đã mua thực tế):");
+					return finishTurn(session, message, replySb.toString(), "TIER_2_RULE",
+							false, null, bestSellers, List.of(), List.of(), startNanos);
 				}
 				List<ProductCard> inStock = searchTier2WithRelaxation(parsed, principal.bearerToken(), requestId);
 				if (inStock.isEmpty()) {
 					String emptyReply = buildEmptySearchReply(parsed);
 					return finishTurn(session, message, emptyReply, "TIER_2_RULE",
-							false, null, List.of(), List.of(), startNanos);
+							false, null, List.of(), List.of(), buildRecoveryPrompts(principal.isSeller()), startNanos);
 				}
 				String okReply = buildTier2Reply(parsed, inStock);
 				return finishTurn(session, message, okReply, "TIER_2_RULE",
-						false, null, inStock, List.of(), startNanos);
+						false, null, inStock, List.of(), List.of(), startNanos);
 			}
 			catch (ApiException ex) {
 				metrics.recordFallback("CATALOG_ERROR");
 				return finishTurn(session, message,
 						"Không thể truy vấn danh mục sản phẩm lúc này, bạn vui lòng thử lại sau ít phút.",
-						"TIER_2_RULE", true, "CATALOG_ERROR", List.of(), List.of(), startNanos);
+						"TIER_2_RULE", true, "CATALOG_ERROR", List.of(), List.of(), buildRecoveryPrompts(principal.isSeller()), startNanos);
 			}
 		}
 
@@ -174,7 +207,7 @@ public class AssistantOrchestrator {
 			metrics.recordFallback("LLM_DISABLED");
 			return finishTurn(session, message,
 					"Trợ lý AI hiện đang tạm tắt để bảo trì. Bạn vẫn có thể tìm sản phẩm theo cú pháp như \"laptop dưới 20 triệu\" hoặc hỏi ngắn gọn về chính sách.",
-					"TIER_3_LLM", true, "LLM_DISABLED", List.of(), List.of(), startNanos);
+					"TIER_3_LLM", true, "LLM_DISABLED", List.of(), List.of(), buildRecoveryPrompts(principal.isSeller()), startNanos);
 		}
 
 		if (!llmBulkhead.tryAcquire()) {
@@ -188,7 +221,7 @@ public class AssistantOrchestrator {
 				metrics.recordFallback("QUOTA_EXCEEDED");
 				return finishTurn(session, message,
 						"Bạn đã dùng hết lượt hỏi AI nâng cao trong ngày hôm nay. Bạn vẫn có thể tìm kiếm sản phẩm trực tiếp hoặc hỏi các câu chính sách cơ bản.",
-						"TIER_3_LLM", true, "QUOTA_EXCEEDED", List.of(), List.of(), startNanos);
+						"TIER_3_LLM", true, "QUOTA_EXCEEDED", List.of(), List.of(), buildRecoveryPrompts(principal.isSeller()), startNanos);
 			}
 
 			return executeTier3(principal, request, session, message, categories, parsed, allowedAudiences, requestId, startNanos);
@@ -236,26 +269,58 @@ public class AssistantOrchestrator {
 
 		long deadlineNanos = System.nanoTime() + properties.llm().turnTimeoutMs() * 1_000_000L;
 
-		// Pre-fetch verified shown products and catalog candidates concurrently on Virtual Threads
-		CompletableFuture<List<ProductCard>> shownFuture = CompletableFuture.supplyAsync(
-				() -> resolveShownProducts(principal, session, request.shownProductIds(), requestId),
-				virtualExecutor);
-		CompletableFuture<List<ProductCard>> prefetchFuture = parsed.hasShoppingIntent()
-				? CompletableFuture.supplyAsync(() -> {
-					try {
-						return searchTier2WithRelaxation(parsed, principal.bearerToken(), requestId);
-					}
-					catch (RuntimeException ignored) {
-						return List.of();
-					}
-				}, virtualExecutor)
+		boolean hasPolicyCue = Tier2RuleParser.hasPolicyCue(message);
+		boolean isOwnData = Tier2RuleParser.isOwnDataRequest(message);
+		boolean isRecommendation = Tier2RuleParser.isRecommendationRequest(message) && !hasPolicyCue && !isOwnData;
+		boolean refsPrevious = Tier2RuleParser.referencesPreviousContext(message);
+		UUID currentProductId = request.currentProductId();
+
+		// Pre-fetch current viewed product, referenced shown products, and customer personalization signals concurrently
+		CompletableFuture<ProductDetail> currentProductFuture = currentProductId != null
+				? CompletableFuture.supplyAsync(
+						() -> catalogClient.getProductDetail(currentProductId, principal.bearerToken(), requestId),
+						virtualExecutor)
+				: CompletableFuture.completedFuture(null);
+
+		boolean includeShownContext = refsPrevious || isRecommendation || currentProductId != null;
+		CompletableFuture<List<ProductCard>> shownFuture = includeShownContext
+				? CompletableFuture.supplyAsync(
+						() -> resolveShownProducts(principal, session, request.shownProductIds(), requestId),
+						virtualExecutor)
 				: CompletableFuture.completedFuture(List.of());
 
+		boolean loadPersonalization = isRecommendation && !principal.isSeller();
+		CompletableFuture<List<ActivityItem>> cartFuture = loadPersonalization
+				? CompletableFuture.supplyAsync(
+						() -> activityClient.getCartItems(principal.bearerToken(), requestId),
+						virtualExecutor)
+				: CompletableFuture.completedFuture(List.of());
+		CompletableFuture<List<ActivityItem>> purchasedFuture = loadPersonalization
+				? CompletableFuture.supplyAsync(
+						() -> activityClient.getPurchasedItems(principal.bearerToken(), requestId),
+						virtualExecutor)
+				: CompletableFuture.completedFuture(List.of());
+		CompletableFuture<List<ProductCard>> recentlyViewedFuture = loadPersonalization
+				? CompletableFuture.supplyAsync(
+						() -> resolveRecentlyViewedProducts(principal, request.recentlyViewedProductIds(), requestId),
+						virtualExecutor)
+				: CompletableFuture.completedFuture(List.of());
+
+		ProductDetail currentProduct = currentProductFuture.join();
 		List<ProductCard> shownContext = shownFuture.join();
-		List<ProductCard> prefetchedProducts = prefetchFuture.join();
-		List<PolicyChunk> prefetchedPolicies = bm25Index.search(message, allowedAudiences, 3).stream()
-				.map(ScoredChunk::chunk)
-				.toList();
+		PersonalizationContext personalization = new PersonalizationContext(
+				cartFuture.join(), purchasedFuture.join(), recentlyViewedFuture.join());
+
+		List<ProductCard> prefetchedProducts = (!isOwnData && (parsed.hasShoppingIntent() || isRecommendation))
+				? prefetchProductsForTier3(principal, session, parsed, isRecommendation, currentProductId, personalization, requestId)
+				: List.of();
+
+		// Avoid noisy policy prefetch on pure product recommendation or live :own data turns
+		List<PolicyChunk> prefetchedPolicies = ((isRecommendation || isOwnData) && !hasPolicyCue)
+				? List.of()
+				: bm25Index.search(message, allowedAudiences, 3, PolicyBm25Index.DEFAULT_PREFETCH_MIN_SCORE).stream()
+						.map(ScoredChunk::chunk)
+						.toList();
 
 		// Redact PII and keep only recent context window turns before invoking Gemini (NFR-AST-003)
 		String redactedMessage = VietnameseText.redactPii(message);
@@ -275,8 +340,8 @@ public class AssistantOrchestrator {
 				.toList();
 
 		LlmRequest llmReq = new LlmRequest(
-				principal, requestId, redactedMessage, redactedHistory, shownContext,
-				categories, parsed, prefetchedProducts, prefetchedPolicies,
+				principal, requestId, redactedMessage, redactedHistory, currentProduct, shownContext,
+				personalization, categories, parsed, prefetchedProducts, prefetchedPolicies,
 				allowedAudiences, deadlineNanos, null);
 		LlmResult llmResult = llmClient.generateAnswer(llmReq);
 		metrics.recordLlmTokens(llmResult.inputTokens(), llmResult.outputTokens());
@@ -287,8 +352,8 @@ public class AssistantOrchestrator {
 		if (!validated.passed() && validated.needsRetry()
 				&& (deadlineNanos - System.nanoTime()) > 2_500_000_000L) {
 			LlmRequest retryReq = new LlmRequest(
-					principal, requestId, redactedMessage, redactedHistory, shownContext,
-					categories, parsed, prefetchedProducts, prefetchedPolicies,
+					principal, requestId, redactedMessage, redactedHistory, currentProduct, shownContext,
+					personalization, categories, parsed, prefetchedProducts, prefetchedPolicies,
 					allowedAudiences, deadlineNanos, validated.retryFeedback());
 			LlmResult retryResult = llmClient.generateAnswer(retryReq);
 			metrics.recordLlmTokens(retryResult.inputTokens(), retryResult.outputTokens());
@@ -297,25 +362,171 @@ public class AssistantOrchestrator {
 		}
 
 		if (validated.passed()) {
-			return finishTurn(session, message, validated.sanitizedText(), "TIER_3_LLM",
-					false, null, validated.products(), validated.citations(), startNanos);
+			String finalAnswer = validated.sanitizedText();
+			List<ProductCard> finalProducts = validated.products();
+			List<PolicyCitation> finalCitations = ((isRecommendation || llmResult.ownDataToolCalled())
+					&& !hasPolicyCue && !llmResult.explicitPolicyToolCalled())
+					? List.of()
+					: validated.citations();
+			List<String> prompts = isRecommendation ? buildRecommendationPrompts(principal.isSeller()) : List.of();
+
+			boolean isolatedTurn = !refsPrevious && !parsed.hasShoppingIntent() && !isRecommendation
+					&& !hasPolicyCue && !llmResult.explicitPolicyToolCalled() && !llmResult.ownDataToolCalled();
+			if (isolatedTurn && looksLikePreviousAnswerRepeat(finalAnswer, session.turns())) {
+				return finishTurn(session, message,
+						buildNoAnswerReply(principal.isSeller()),
+						"TIER_3_LLM", false, null, List.of(), List.of(),
+						buildRecoveryPrompts(principal.isSeller()), startNanos);
+			}
+			if (looksLikeNoAnswerReply(finalAnswer)) {
+				finalProducts = List.of();
+				finalCitations = List.of();
+				prompts = buildRecoveryPrompts(principal.isSeller());
+			}
+			else if (isRecommendation && finalProducts.isEmpty()) {
+				if (!prefetchedProducts.isEmpty()) {
+					finalProducts = prefetchedProducts;
+				}
+				else if (!llmResult.seenProductsById().isEmpty()) {
+					finalProducts = filterValidStock(List.copyOf(llmResult.seenProductsById().values()), parsed);
+				}
+			}
+
+			return finishTurn(session, message, finalAnswer, "TIER_3_LLM",
+					false, null, finalProducts, finalCitations, prompts, startNanos);
 		}
 
-		// Grounded fallback if policy retry still failed but we have retrieved policy chunks
-		if (!llmResult.seenPoliciesById().isEmpty() && "POSTCHECK_REJECTED".equals(validated.failureReason())) {
+		// Grounded fallback ONLY when the turn actually involves policy intent (avoid dumping stale/irrelevant policies)
+		if ((hasPolicyCue || llmResult.explicitPolicyToolCalled())
+				&& !llmResult.seenPoliciesById().isEmpty()
+				&& "POSTCHECK_REJECTED".equals(validated.failureReason())) {
 			PolicyChunk top = llmResult.seenPoliciesById().values().iterator().next();
 			List<PolicyCitation> cites = List.of(new PolicyCitation(top.policyId(), top.sectionTitle(), top.url()));
 			metrics.recordFallback("POSTCHECK_REJECTED");
 			String safePolicyText = "**" + top.sectionTitle() + "**\n" + top.body();
 			return finishTurn(session, message, safePolicyText, "TIER_3_LLM",
-					true, "POSTCHECK_REJECTED", List.of(), cites, startNanos);
+					true, "POSTCHECK_REJECTED", List.of(), cites, List.of(), startNanos);
 		}
 
 		String reason = validated.failureReason() == null ? "LLM_ERROR" : validated.failureReason();
 		metrics.recordFallback(reason);
 		return finishTurn(session, message,
-				"Xin lỗi, trợ lý AI chưa thể xử lý trọn vẹn yêu cầu lúc này. Bạn có thể thử diễn đạt ngắn hơn hoặc dùng thanh tìm kiếm sản phẩm trực tiếp.",
-				"TIER_3_LLM", true, reason, List.of(), List.of(), startNanos);
+				buildNoAnswerReply(principal.isSeller()),
+				"TIER_3_LLM", true, reason, List.of(), List.of(),
+				buildRecoveryPrompts(principal.isSeller()), startNanos);
+	}
+
+	private List<ProductCard> prefetchProductsForTier3(
+			AssistantPrincipal principal,
+			SessionState session,
+			ParsedQuery parsed,
+			boolean isRecommendation,
+			UUID currentProductId,
+			PersonalizationContext personalization,
+			String requestId) {
+		try {
+			if (parsed.hasShoppingIntent()) {
+				List<ProductCard> searched = searchTier2WithRelaxation(parsed, principal.bearerToken(), requestId);
+				if (!searched.isEmpty() || !isRecommendation) {
+					return searched;
+				}
+			}
+			if (isRecommendation) {
+				Set<UUID> excludeIds = new LinkedHashSet<>();
+				Set<UUID> anchorIds = new LinkedHashSet<>();
+				if (currentProductId != null) {
+					anchorIds.add(currentProductId);
+					excludeIds.add(currentProductId);
+				}
+				for (ActivityItem item : personalization.cartItems()) {
+					anchorIds.add(item.productId());
+					excludeIds.add(item.productId());
+				}
+				for (ActivityItem item : personalization.purchasedItems()) {
+					anchorIds.add(item.productId());
+					excludeIds.add(item.productId());
+				}
+				for (ProductCard recent : personalization.recentlyViewed()) {
+					if (recent.productId() != null) {
+						anchorIds.add(recent.productId());
+					}
+				}
+				if (anchorIds.isEmpty() && !session.shownProductIds().isEmpty()) {
+					anchorIds.add(session.shownProductIds().getFirst());
+				}
+
+				List<UUID> topAnchors = anchorIds.stream().limit(3).toList();
+				java.util.Map<UUID, ProductCard> collected = new java.util.LinkedHashMap<>();
+				if (!topAnchors.isEmpty()) {
+					List<CompletableFuture<List<ProductCard>>> relFutures = topAnchors.stream()
+							.map(aid -> CompletableFuture.supplyAsync(
+									() -> catalogClient.getRelatedProducts(aid, 6, principal.bearerToken(), requestId),
+									virtualExecutor))
+							.toList();
+					for (CompletableFuture<List<ProductCard>> f : relFutures) {
+						for (ProductCard card : filterValidStock(f.join(), parsed)) {
+							if (card.productId() != null && !excludeIds.contains(card.productId())) {
+								collected.putIfAbsent(card.productId(), card);
+								if (collected.size() >= 5) {
+									break;
+								}
+							}
+						}
+						if (collected.size() >= 5) {
+							break;
+						}
+					}
+				}
+				if (collected.size() < 5) {
+					List<ProductCard> topRated = filterValidStock(
+							catalogClient.searchProducts(
+									null, parsed.categoryId(), null,
+									parsed.minPriceVnd(), parsed.maxPriceVnd(), 8, "ratingAverage,desc",
+									principal.bearerToken(), requestId),
+							parsed);
+					for (ProductCard card : topRated) {
+						if (card.productId() != null && !excludeIds.contains(card.productId())) {
+							collected.putIfAbsent(card.productId(), card);
+							if (collected.size() >= 5) {
+								break;
+							}
+						}
+					}
+				}
+				return List.copyOf(collected.values());
+			}
+		}
+		catch (RuntimeException ignored) {
+		}
+		return List.of();
+	}
+
+	private List<ProductCard> resolveRecentlyViewedProducts(
+			AssistantPrincipal principal, List<UUID> requestedIds, String requestId) {
+		if (requestedIds == null || requestedIds.isEmpty()) {
+			return List.of();
+		}
+		List<UUID> ids = requestedIds.stream()
+				.filter(java.util.Objects::nonNull)
+				.distinct()
+				.limit(3)
+				.toList();
+		if (ids.isEmpty()) {
+			return List.of();
+		}
+		List<CompletableFuture<ProductDetail>> futures = ids.stream()
+				.map(id -> CompletableFuture.supplyAsync(
+						() -> catalogClient.getProductDetail(id, principal.bearerToken(), requestId),
+						virtualExecutor))
+				.toList();
+		List<ProductCard> out = new ArrayList<>(futures.size());
+		for (CompletableFuture<ProductDetail> f : futures) {
+			ProductDetail detail = f.join();
+			if (detail != null) {
+				out.add(detail.toCard());
+			}
+		}
+		return out;
 	}
 
 	private List<ProductCard> searchTier2WithRelaxation(ParsedQuery parsed, String bearerToken, String requestId) {
@@ -324,9 +535,15 @@ public class AssistantOrchestrator {
 
 	private List<ProductCard> searchTier2WithSort(
 			ParsedQuery parsed, String sort, String bearerToken, String requestId) {
+		int fetchSize = parsed.maxRating() != null ? 50 : 12;
+		Long minSold = "soldCount,desc".equals(sort) ? 1L : null;
+		Double effectiveMinRating = parsed.minRating() != null
+				? parsed.minRating()
+				: ("ratingAverage,asc".equals(sort) ? 0.1 : null);
+
 		List<ProductCard> primary = filterValidStock(catalogClient.searchProducts(
 				parsed.query(), parsed.categoryId(), null,
-				parsed.minPriceVnd(), parsed.maxPriceVnd(), 8, sort,
+				parsed.minPriceVnd(), parsed.maxPriceVnd(), minSold, effectiveMinRating, fetchSize, sort,
 				bearerToken, requestId), parsed);
 		if (!primary.isEmpty()) {
 			return primary;
@@ -334,7 +551,7 @@ public class AssistantOrchestrator {
 		if (parsed.categoryId() != null && parsed.query() != null && !parsed.query().isBlank()) {
 			List<ProductCard> withoutCategory = filterValidStock(catalogClient.searchProducts(
 					parsed.query(), null, null,
-					parsed.minPriceVnd(), parsed.maxPriceVnd(), 8, sort,
+					parsed.minPriceVnd(), parsed.maxPriceVnd(), minSold, effectiveMinRating, fetchSize, sort,
 					bearerToken, requestId), parsed);
 			if (!withoutCategory.isEmpty()) {
 				return withoutCategory;
@@ -344,7 +561,7 @@ public class AssistantOrchestrator {
 		if (relaxed != null) {
 			return filterValidStock(catalogClient.searchProducts(
 					relaxed, null, null,
-					parsed.minPriceVnd(), parsed.maxPriceVnd(), 8, sort,
+					parsed.minPriceVnd(), parsed.maxPriceVnd(), minSold, effectiveMinRating, fetchSize, sort,
 					bearerToken, requestId), parsed);
 		}
 		return List.of();
@@ -354,8 +571,32 @@ public class AssistantOrchestrator {
 		return raw.stream()
 				.filter(ProductCard::isInStock)
 				.filter(card -> !PostCheckValidator.violatesPrice(card, parsed))
+				.filter(card -> matchesRating(card, parsed))
 				.limit(5)
 				.toList();
+	}
+
+	private static boolean matchesRating(ProductCard card, ParsedQuery parsed) {
+		if (parsed == null) {
+			return true;
+		}
+		boolean needsRated = parsed.minRating() != null
+				|| parsed.maxRating() != null
+				|| "ratingAverage,asc".equals(parsed.sort());
+		if (!needsRated) {
+			return true;
+		}
+		if (card.ratingCount() != null && card.ratingCount() <= 0) {
+			return false;
+		}
+		if (card.ratingAverage() == null) {
+			return parsed.maxRating() == null;
+		}
+		double avg = card.ratingAverage();
+		if (parsed.minRating() != null && avg < parsed.minRating() - 1e-6) {
+			return false;
+		}
+		return parsed.maxRating() == null || avg <= parsed.maxRating() + 1e-6;
 	}
 
 	private List<ProductCard> resolveShownProducts(
@@ -405,6 +646,7 @@ public class AssistantOrchestrator {
 			String fallbackReason,
 			List<ProductCard> products,
 			List<PolicyCitation> citations,
+			List<String> suggestedPrompts,
 			long startNanos) {
 		List<UUID> updatedShown = products.isEmpty()
 				? session.shownProductIds()
@@ -418,7 +660,73 @@ public class AssistantOrchestrator {
 		log.info("assistant.turn tier={} fallback={} reason={} products={} citations={} ms={}",
 				tier, fallback, fallbackReason == null ? "-" : fallbackReason,
 				products.size(), citations.size(), Math.round(elapsedNanos / 1_000_000.0));
-		return new ChatResponse(session.sessionId(), tier, fallback, fallbackReason, answer, products, citations);
+		return new ChatResponse(session.sessionId(), tier, fallback, fallbackReason, answer, products, citations, suggestedPrompts);
+	}
+
+	private static boolean looksLikePreviousAnswerRepeat(String answer, List<TurnView> history) {
+		String normAnswer = VietnameseText.normalize(answer);
+		if (normAnswer.length() < 15 || history == null || history.isEmpty()) {
+			return false;
+		}
+		for (int i = history.size() - 1; i >= 0; i--) {
+			TurnView t = history.get(i);
+			if (!"ASSISTANT".equalsIgnoreCase(t.role())) {
+				continue;
+			}
+			String prevNorm = VietnameseText.normalize(t.content());
+			if (prevNorm.isEmpty()) {
+				continue;
+			}
+			if (normAnswer.equals(prevNorm)) {
+				return true;
+			}
+			List<String> ansWords = VietnameseText.words(normAnswer);
+			Set<String> prevWordSet = Set.copyOf(VietnameseText.words(prevNorm));
+			if (ansWords.size() >= 6 && !prevWordSet.isEmpty()) {
+				long overlap = ansWords.stream().filter(prevWordSet::contains).count();
+				double ratio = (double) overlap / ansWords.size();
+				if (ratio >= 0.85 && Math.abs(ansWords.size() - prevWordSet.size()) <= Math.max(4, ansWords.size() / 4)) {
+					return true;
+				}
+			}
+			break;
+		}
+		return false;
+	}
+
+	private static boolean looksLikeNoAnswerReply(String answer) {
+		String norm = VietnameseText.normalize(answer);
+		if (norm.isEmpty()) {
+			return false;
+		}
+		return norm.contains("chua co thong tin")
+				|| norm.contains("khong co thong tin")
+				|| norm.contains("chua tim thay thong tin")
+				|| norm.contains("ngoai pham vi")
+				|| norm.contains("khong ho tro chu de")
+				|| norm.contains("chua ho tro chu de");
+	}
+
+	private static String buildNoAnswerReply(boolean isSeller) {
+		if (isSeller) {
+			return "Xin lỗi, tôi chưa có thông tin phù hợp cho câu hỏi này hoặc nội dung nằm ngoài phạm vi hỗ trợ của sàn. Bạn có thể hỏi về quy định người bán, hoa hồng 5%, tồn kho hoặc rút tiền.";
+		}
+		return "Xin lỗi, tôi chưa có thông tin phù hợp cho câu hỏi này hoặc nội dung nằm ngoài phạm vi hỗ trợ của sàn. Bạn có thể thử tìm sản phẩm theo tên/mức giá hoặc hỏi về chính sách đặt hàng, hủy đơn và hoàn tiền.";
+	}
+
+	private static List<String> buildRecoveryPrompts(boolean isSeller) {
+		return isSeller ? Tier0GreetingHandler.SELLER_STARTER_PROMPTS : Tier0GreetingHandler.CUSTOMER_STARTER_PROMPTS;
+	}
+
+	private static List<String> buildRecommendationPrompts(boolean isSeller) {
+		if (isSeller) {
+			return Tier0GreetingHandler.SELLER_STARTER_PROMPTS;
+		}
+		return List.of(
+				"Sản phẩm dưới 500k đánh giá cao",
+				"Tìm sản phẩm từ 500k đến 2 triệu",
+				"5 sản phẩm mới nhất",
+				"Tìm laptop dưới 20 triệu");
 	}
 
 	private static List<TurnView> sliceRecentTurns(List<TurnView> turns, int maxMessages) {
@@ -440,6 +748,10 @@ public class AssistantOrchestrator {
 		if (parsed.query() != null && !parsed.query().isBlank()) {
 			sb.append(" \"").append(parsed.query()).append('"');
 		}
+		String ratingNote = describeRatingFilter(parsed);
+		if (!ratingNote.isEmpty()) {
+			sb.append(" (").append(ratingNote).append(')');
+		}
 		if (parsed.maxPriceVnd() != null) {
 			sb.append(" dưới ").append(String.format("%,d", parsed.maxPriceVnd()).replace(',', '.')).append("đ");
 		}
@@ -449,14 +761,76 @@ public class AssistantOrchestrator {
 
 	private static String buildTier2Reply(ParsedQuery parsed, List<ProductCard> inStock) {
 		StringBuilder sb = new StringBuilder("Tìm thấy ").append(inStock.size()).append(" sản phẩm");
-		if ("ratingAverage,desc".equals(parsed.sort())) {
+		if ("soldCount,desc".equals(parsed.sort())) {
+			sb.append(" bán chạy nhất");
+		}
+		else if ("ratingAverage,desc".equals(parsed.sort())) {
 			sb.append(" có đánh giá cao nhất");
 		}
-		sb.append(" phù hợp");
-		if (parsed.maxPriceVnd() != null) {
-			sb.append(" dưới ").append(String.format("%,d", parsed.maxPriceVnd()).replace(',', '.')).append("đ");
+		else if ("ratingAverage,asc".equals(parsed.sort())) {
+			sb.append(" có đánh giá thấp nhất");
 		}
+		else if ("priceVnd,asc".equals(parsed.sort())) {
+			sb.append(" giá thấp nhất");
+		}
+		else if ("priceVnd,desc".equals(parsed.sort())) {
+			sb.append(" giá cao nhất");
+		}
+		String ratingNote = describeRatingFilter(parsed);
+		if (!ratingNote.isEmpty()) {
+			sb.append(" (").append(ratingNote).append(')');
+		}
+		sb.append(" phù hợp");
+		appendPriceClause(sb, parsed);
 		sb.append(':');
 		return sb.toString();
+	}
+
+	private static void appendPriceClause(StringBuilder sb, ParsedQuery parsed) {
+		if (parsed == null) {
+			return;
+		}
+		if (parsed.minPriceVnd() != null && parsed.maxPriceVnd() != null) {
+			sb.append(" từ ").append(formatVnd(parsed.minPriceVnd()))
+					.append(" đến ").append(formatVnd(parsed.maxPriceVnd()));
+		}
+		else if (parsed.maxPriceVnd() != null) {
+			sb.append(" dưới ").append(formatVnd(parsed.maxPriceVnd()));
+		}
+		else if (parsed.minPriceVnd() != null) {
+			sb.append(" trên ").append(formatVnd(parsed.minPriceVnd()));
+		}
+	}
+
+	private static String formatVnd(long vnd) {
+		return String.format("%,d", vnd).replace(',', '.') + "đ";
+	}
+
+	private static String describeRatingFilter(ParsedQuery parsed) {
+		if (parsed == null || (parsed.minRating() == null && parsed.maxRating() == null)) {
+			return "";
+		}
+		Double min = parsed.minRating();
+		Double max = parsed.maxRating();
+		if (min != null && max != null) {
+			if (min >= 4.95 && max >= 4.95) {
+				return "đánh giá 5 sao";
+			}
+			if (min <= 0.2) {
+				return "dưới " + formatStar(max + 0.01) + " sao";
+			}
+			if (Math.abs((max - min) - 0.99) < 0.005) {
+				return "đánh giá " + Math.round(min) + " sao";
+			}
+			return "đánh giá " + formatStar(min) + "–" + formatStar(max) + " sao";
+		}
+		if (min != null && min > 0.2) {
+			return "từ " + formatStar(min) + " sao trở lên";
+		}
+		return "";
+	}
+
+	private static String formatStar(double val) {
+		return Math.abs(val - Math.rint(val)) < 1e-6 ? Long.toString(Math.round(val)) : String.format("%.1f", val);
 	}
 }

@@ -17,7 +17,7 @@ import org.springframework.stereotype.Component;
 public class Tier1FaqMatcher {
 
 	private static final Pattern MULTI_INTENT_OR_COMPLEX = Pattern.compile(
-			"\\b(tim|mua(?!\\s+ngay)|laptop|dien thoai|tai nghe|chuot|ban phim|duoi\\s+\\d|tren\\s+\\d|so sanh|nen chon|tu van|goi y|tai sao|cua toi|ban than|banned|muon\\s+tinh|tinh giup|cai thu|thu nhat|thu hai|thu ba|con hang|het hang|sap het hang|san pham nay|mau nay|mau vua)\\b");
+			"\\b(tim|mua(?!\\s+(?:ngay|ban|vua\\s+ban))|laptop|dien thoai|tai nghe|chuot|ban phim|duoi\\s+\\d|tren\\s+\\d|so sanh|nen chon|tu van|goi y|tai sao|cua toi|ban than|banned|muon\\s+tinh|tinh giup|cai thu|thu nhat|thu hai|thu ba|con hang|het hang|sap het hang|san pham nay|mau nay|mau vua)\\b");
 
 	private final KnowledgeLoader loader;
 
@@ -33,10 +33,15 @@ public class Tier1FaqMatcher {
 		if (MULTI_INTENT_OR_COMPLEX.matcher(norm).find() && containsPriceOrProductCue(norm)) {
 			return Optional.empty();
 		}
-		if (norm.contains("tinh giup") || norm.contains("banned") || norm.contains("muon")) {
+		if (norm.contains("tinh giup") || norm.contains("banned") || norm.contains("muon")
+				|| norm.contains("cua toi") || norm.contains("cua minh")
+				|| norm.contains("don hang gan nhat") || norm.contains("don gan nhat")
+				|| norm.contains("gio hang toi") || norm.contains("vi toi")
+				|| norm.contains("lich su rut tien") || norm.contains("lich su giao dich")) {
 			return Optional.empty();
 		}
 
+		Tier1Rule matched = null;
 		for (Tier1Rule rule : loader.tier1Rules()) {
 			if (!allowedAudiences.contains(rule.audience())) {
 				continue;
@@ -44,17 +49,25 @@ public class Tier1FaqMatcher {
 			for (String rawPattern : rule.patterns()) {
 				String normPattern = VietnameseText.normalize(rawPattern);
 				if (!normPattern.isEmpty() && norm.contains(normPattern)) {
-					return Optional.of(new MatchResult(
-							rule.answer(),
-							new PolicyCitation(rule.policyId(), rule.title(), rule.url())));
+					if (matched != null && !matched.id().equals(rule.id())) {
+						// Compound multi-topic policy question (e.g. "COD hay voucher?"): defer to Tier 3 so all topics are answered.
+						return Optional.empty();
+					}
+					matched = rule;
+					break;
 				}
 			}
+		}
+		if (matched != null) {
+			return Optional.of(new MatchResult(
+					matched.answer(),
+					new PolicyCitation(matched.policyId(), matched.title(), matched.url())));
 		}
 		return Optional.empty();
 	}
 
 	private static boolean containsPriceOrProductCue(String norm) {
-		return norm.matches(".*\\b(tim|mua(?!\\s+ngay)|laptop|dien thoai|tai nghe|chuot|ban phim|duoi\\s+\\d|tren\\s+\\d|so sanh|nen chon|tu van|goi y|cua toi|cai thu|thu nhat|thu hai|thu ba|con hang|het hang|sap het hang|san pham nay|mau nay|mau vua)\\b.*");
+		return norm.matches(".*\\b(tim|mua(?!\\s+(?:ngay|ban|vua\\s+ban))|laptop|dien thoai|tai nghe|chuot|ban phim|duoi\\s+\\d|tren\\s+\\d|so sanh|nen chon|tu van|goi y|cua toi|cai thu|thu nhat|thu hai|thu ba|con hang|het hang|sap het hang|san pham nay|mau nay|mau vua)\\b.*");
 	}
 
 	public record MatchResult(String answer, PolicyCitation citation) {}

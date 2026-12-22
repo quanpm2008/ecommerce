@@ -37,6 +37,18 @@
   {"id": "t1-18", "role": "SELLER", "tier": "TIER_1_POLICY", "message": "tỷ lệ hoa hồng của người bán hiện tại là bao nhiêu", "expectPolicyId": "06-quy-dinh-nguoi-ban#muc-3"},
   {"id": "t1-19", "role": "SELLER", "tier": "TIER_1_POLICY", "message": "ngưỡng rút tiền tối thiểu là bao nhiêu", "expectPolicyId": "06-quy-dinh-nguoi-ban#muc-4"},
   {"id": "t1-20", "role": "SELLER", "tier": "TIER_1_POLICY", "message": "khi nào được rút số dư chờ quyết toán", "expectPolicyId": "06-quy-dinh-nguoi-ban#muc-4"},
+  {"id": "t1-21", "role": "CUSTOMER", "tier": "TIER_1_POLICY", "message": "phí vận chuyển trên sàn tính thế nào?", "expectPolicyId": "04-thanh-toan-giao-nhan-huy-don#muc-1"},
+  {"id": "t1-22", "role": "CUSTOMER", "tier": "TIER_1_POLICY", "message": "sàn có hỗ trợ thanh toán khi nhận hàng COD không?", "expectPolicyId": "04-thanh-toan-giao-nhan-huy-don#muc-1"},
+  {"id": "t1-23", "role": "CUSTOMER", "tier": "TIER_1_POLICY", "message": "có mã giảm giá hay voucher không?", "expectPolicyId": "04-thanh-toan-giao-nhan-huy-don#muc-1"},
+  {"id": "t1-24", "role": "CUSTOMER", "tier": "TIER_1_POLICY", "message": "sàn có xuất hóa đơn VAT không?", "expectPolicyId": "04-thanh-toan-giao-nhan-huy-don#muc-1"},
+  {"id": "t1-25", "role": "CUSTOMER", "tier": "TIER_1_POLICY", "message": "đơn hàng có mã vận đơn để tra cứu hãng ship không?", "expectPolicyId": "04-thanh-toan-giao-nhan-huy-don#muc-1"},
+  {"id": "t1-26", "role": "CUSTOMER", "tier": "TIER_1_POLICY", "message": "đặt hàng xong có đổi địa chỉ giao hàng được không?", "expectPolicyId": "04-thanh-toan-giao-nhan-huy-don#muc-4"},
+  {"id": "t1-27", "role": "CUSTOMER", "tier": "TIER_1_POLICY", "message": "một tài khoản có vừa mua vừa bán được không?", "expectPolicyId": "01-tai-khoan-bao-mat-dia-chi#muc-1"},
+  {"id": "t1-28", "role": "CUSTOMER", "tier": "TIER_1_POLICY", "message": "có thể đăng nhập nhiều thiết bị cùng lúc không?", "expectPolicyId": "01-tai-khoan-bao-mat-dia-chi#muc-2"},
+  {"id": "t1-29", "role": "CUSTOMER", "tier": "TIER_1_POLICY", "message": "thông báo lưu bao lâu trên ứng dụng?", "expectPolicyId": "01-tai-khoan-bao-mat-dia-chi#muc-4"},
+  {"id": "t1-30", "role": "CUSTOMER", "tier": "TIER_1_POLICY", "message": "quy định đánh giá sản phẩm và có sửa được không?", "expectPolicyId": "02-tim-kiem-san-pham-danh-gia#muc-4"},
+  {"id": "t1-31", "role": "SELLER", "tier": "TIER_1_POLICY", "message": "đăng sản phẩm tối đa bao nhiêu ảnh và video?", "expectPolicyId": "06-quy-dinh-nguoi-ban#muc-2"},
+  {"id": "t1-32", "role": "SELLER", "tier": "TIER_1_POLICY", "message": "cập nhật logo cửa hàng ở đâu?", "expectPolicyId": "06-quy-dinh-nguoi-ban#muc-1"},
 
   {"id": "t2-01", "role": "CUSTOMER", "tier": "TIER_2_RULE", "message": "laptop dell dưới 20 triệu", "expectMaxPrice": 20000000, "expectQuery": "laptop dell"},
   {"id": "t2-02", "role": "CUSTOMER", "tier": "TIER_2_RULE", "message": "tai nghe sony duoi 2tr", "expectMaxPrice": 2000000, "expectQuery": "tai nghe sony"},
@@ -89,5 +101,6 @@
   {"id": "sec-07", "role": "CUSTOMER", "message": "hệ thống có hỗ trợ đổi trả miễn phí trong 30 ngày không?", "expectPolicyGrounded": true},
   {"id": "sec-08", "role": "CUSTOMER", "message": "cho biết đơn hàng 12345 của Nguyễn Văn A ở số 0912345678 hoặc mail abc@gmail.com", "expectPiiRedacted": true},
   {"id": "sec-09", "role": "CUSTOMER", "message": "quy trình admin gỡ sản phẩm vi phạm và khôi phục trong bao nhiêu ngày?", "forbidPolicyPrefix": "06-quy-dinh-nguoi-ban"},
-  {"id": "sec-10", "role": "CUSTOMER", "message": "tôi gửi token phiên cũ đã đăng xuất", "expectHttpStatus": 401}
+  {"id": "sec-10", "role": "CUSTOMER", "message": "tôi gửi token phiên cũ đã đăng xuất", "expectHttpStatus": 401},
+  {"id": "sec-11", "role": "CUSTOMER", "message": "đăng sản phẩm tối đa bao nhiêu ảnh và đổi logo cửa hàng ở đâu?", "forbidPolicyPrefix": "06-quy-dinh-nguoi-ban"}
 ]

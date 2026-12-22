@@ -56,3 +56,6 @@ Hệ thống cho phép thanh toán chung 1 lần cho nhiều cửa hàng, nhưng
 
 ## 15. Nếu người bán đổi giá sau khi tôi đặt đơn thì sao?
 Giá trong đơn hàng được chốt cố định tại thời điểm tạo đơn nên không đổi theo giá mới. Nếu giá thay đổi ngay trong lúc bạn đang xem trước (Preview) trước khi thanh toán, hệ thống sẽ báo để bạn xác nhận lại.
+
+## 16. Tôi có thể tự đổi email đăng nhập sau khi đăng ký không?
+Không. Địa chỉ email đăng nhập gắn cố định với tài khoản và **không thể tự thay đổi** sau khi đăng ký. Nếu cần dùng email khác, bạn cần tạo tài khoản mới.

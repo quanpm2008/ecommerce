@@ -201,6 +201,47 @@ public class AssistantStore {
 	}
 
 	@Transactional
+	public CleanupStats cleanupStaleState(
+			Duration rateLimitRetention,
+			int quotaRetentionDays,
+			Duration emptySessionGrace) {
+		Instant now = clock.instant();
+		Duration safeRateRetention = (rateLimitRetention == null || rateLimitRetention.isNegative() || rateLimitRetention.isZero())
+				? Duration.ofHours(2)
+				: rateLimitRetention;
+		int safeQuotaDays = Math.max(1, quotaRetentionDays);
+		Duration safeEmptyGrace = (emptySessionGrace == null || emptySessionGrace.isNegative() || emptySessionGrace.isZero())
+				? Duration.ofHours(1)
+				: emptySessionGrace;
+
+		long rateCutoffMinute = now.minus(safeRateRetention).getEpochSecond() / 60L;
+		int deletedRateBuckets = jdbc.update(
+				"DELETE FROM user_rate_limit_buckets WHERE window_minute < ?",
+				rateCutoffMinute);
+
+		LocalDate quotaCutoffDate = LocalDate.now(clock.withZone(GMT_PLUS_7)).minusDays(safeQuotaDays);
+		int deletedDailyQuotas = jdbc.update(
+				"DELETE FROM assistant_daily_quota WHERE usage_date < ?",
+				Date.valueOf(quotaCutoffDate));
+
+		int deletedExpiredSessions = jdbc.update(
+				"DELETE FROM chat_sessions WHERE expires_at IS NOT NULL AND expires_at < ?",
+				Timestamp.from(now));
+
+		int deletedEmptySessions = jdbc.update("""
+				DELETE FROM chat_sessions s
+				WHERE s.updated_at < ?
+				  AND NOT EXISTS (SELECT 1 FROM chat_turns t WHERE t.session_id = s.session_id)
+				""", Timestamp.from(now.minus(safeEmptyGrace)));
+
+		return new CleanupStats(
+				deletedRateBuckets,
+				deletedDailyQuotas,
+				deletedExpiredSessions,
+				deletedEmptySessions);
+	}
+
+	@Transactional
 	public void appendTurnPair(
 			UUID sessionId,
 			UUID ownerUserId,
@@ -398,6 +439,17 @@ public class AssistantStore {
 			List<TurnView> turns) {}
 
 	public record SessionPage(List<SessionSummaryResponse> items, long totalItems) {}
+
+	public record CleanupStats(
+			int deletedRateLimitBuckets,
+			int deletedDailyQuotas,
+			int deletedExpiredSessions,
+			int deletedEmptySessions) {
+
+		public int totalDeleted() {
+			return deletedRateLimitBuckets + deletedDailyQuotas + deletedExpiredSessions + deletedEmptySessions;
+		}
+	}
 
 	private record SessionRow(
 			UUID sessionId,

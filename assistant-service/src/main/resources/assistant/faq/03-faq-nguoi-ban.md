@@ -40,3 +40,6 @@ Không. Lệnh cấm không đóng băng số dư khả dụng. Seller `BANNED` 
 
 ## 10. Thời hạn Seller phải xác nhận giao hàng là bao lâu?
 Bạn có **7 ngày** kể từ lúc đơn thanh toán thành công (`paid_at`) để chuyển trạng thái sang đã giao (`DELIVERED`) hoặc từ chối giao hàng (có nhập lý do tối đa 500 ký tự). Quá 7 ngày hệ thống tự hủy đơn và hoàn tiền cho khách.
+
+## 11. Người bán cập nhật logo cửa hàng ở đâu?
+Ảnh đại diện tài khoản (`avatar`) của Người bán được **dùng chung làm logo cửa hàng**. Bạn chỉ cần cập nhật ảnh đại diện trong hồ sơ tài khoản, không có mục tải logo riêng.
