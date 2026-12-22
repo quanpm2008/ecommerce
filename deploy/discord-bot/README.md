@@ -23,6 +23,9 @@ Người có quyền ghi vào repo vẫn chạy được `deploy.yml` trong tab 
 
 ## Cài đặt (một lần)
 
+Đã cài ngày 2026-12-23 cho server "Phát triển ứng dụng Cloud": app `Ecommerce Deploy`, Worker
+<https://ecommerce-deploy-bot.mynameisquangminh.workers.dev>. Các bước dưới đây để cài lại hoặc chuyển sang tài khoản khác.
+
 Cần `deploy.yml` mới đã có trên `main`, Node.js 22 trở lên và một tài khoản Cloudflare miễn phí.
 
 1. **Token GitHub**: người cài bot (phải có quyền ghi vào repo) tự tạo ở <https://github.com/settings/tokens/new>
@@ -45,14 +48,8 @@ Cần `deploy.yml` mới đã có trên `main`, Node.js 22 trở lên và một 
 
 6. **Nối Discord với Worker**: General Information > **Interactions Endpoint URL** = địa chỉ ở bước 5. Discord gọi thử
    ngay, lưu được nghĩa là chữ ký đúng.
-7. **Đăng ký lệnh** (chạy lại khi sửa `commands.json`):
-
-   ```bash
-   curl -X PUT "https://discord.com/api/v10/applications/<APPLICATION_ID>/guilds/<SERVER_ID>/commands" \
-     -H "Authorization: Bot $DISCORD_BOT_TOKEN" -H "Content-Type: application/json" --data @commands.json
-   ```
-
-   Bot Token chỉ dùng ở bước này, không đưa vào Worker hay git.
+7. **Đăng ký lệnh** (chạy lại khi sửa `commands.json`): `node register-commands.mjs`, dán Bot Token khi được hỏi. Đổi app hoặc
+   server thì sửa hai mã ở đầu file này. Bot Token chỉ dùng ở bước này, không đưa vào Worker hay git.
 8. **Thử**: `/status` → `/promote services:discovery-service` → đọc kế hoạch → `/cancel`. Sau đó mới thử `/confirm`.
 
 Khi có từ hai Release Manager, đặt `REQUIRE_SECOND_APPROVER = "true"` rồi `npx wrangler deploy` lại: người duyệt phải khác
