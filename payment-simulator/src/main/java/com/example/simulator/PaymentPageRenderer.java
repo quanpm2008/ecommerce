@@ -1,7 +1,10 @@
 package com.example.simulator;
 
 import java.net.URI;
-import java.text.NumberFormat;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Locale;
 
 import com.example.simulator.SimulatorModels.GatewayStatus;
@@ -12,159 +15,153 @@ public final class PaymentPageRenderer {
     }
 
     public static String renderPaymentPage(PaymentRecord payment, String notice, URI frontendReturnBaseUrl) {
-        String amountFormatted = NumberFormat.getIntegerInstance(Locale.US).format(payment.amountVnd) + " VND";
-        StringBuilder actions = new StringBuilder();
-        if (payment.status == GatewayStatus.PENDING) {
-            actions.append("""
-                    <form method="post" action="/pay/%s/confirm" class="actions">
-                        <button type="submit" name="action" value="SUCCESS" class="btn btn-primary">
-                            Xác nhận thanh toán (SUCCESS)
-                        </button>
-                        <button type="submit" name="action" value="FAILED" class="btn btn-danger-outline">
-                            Từ chối thanh toán (FAILED)
-                        </button>
-                    </form>
-                    """.formatted(escape(payment.token)));
-        } else {
-            String badgeClass = payment.status == GatewayStatus.SUCCESS ? "status-success" : "status-failed";
-            String resultTitle = payment.status == GatewayStatus.SUCCESS
-                    ? "Thanh toán giả lập thành công"
-                    : "Thanh toán giả lập thất bại";
-            String returnLinkHtml = "";
-            if (frontendReturnBaseUrl != null && payment.checkoutSessionId != null) {
-                String base = frontendReturnBaseUrl.toString();
-                String target = base.endsWith("/") ? base + payment.checkoutSessionId : base + "/" + payment.checkoutSessionId;
-                returnLinkHtml = """
-                        <div class="return-wrap">
-                            <a href="%s" data-return-link class="btn btn-dark btn-block">Quay về trang chi tiết phiên</a>
-                        </div>
-                        """.formatted(escape(target));
-            }
-            String errorRowHtml = payment.errorCode != null
-                    ? "<div class=\"result-row\"><span>Mã lỗi</span><code>" + escape(payment.errorCode) + "</code></div>"
-                    : "";
-            actions.append("""
-                    <div class="result-box %s">
-                        <div class="result-head">
-                            <strong>%s</strong>
-                            <span class="pill %s">%s</span>
-                        </div>
-                        <div class="result-rows">
-                            <div class="result-row">
-                                <span>Trạng thái kết thúc</span>
-                                <code>%s</code>
-                            </div>
-                            <div class="result-row">
-                                <span>Mã giao dịch provider</span>
-                                <code>%s</code>
-                            </div>
-                            <div class="result-row">
-                                <span>Thời điểm hoàn tất</span>
-                                <code>%s</code>
-                            </div>
-                            %s
-                        </div>
-                    </div>
-                    %s
-                    """.formatted(
-                    badgeClass,
-                    resultTitle,
-                    statusPillClass(payment.status),
-                    escape(payment.status.name()),
-                    escape(payment.status.name()),
-                    escape(payment.providerTransactionId),
-                    escape(String.valueOf(payment.completedAt)),
-                    errorRowHtml,
-                    returnLinkHtml
-            ));
-        }
-
+        String amountFormatted = formatVnd(payment.amountVnd);
         String noticeHtml = notice == null || notice.isBlank()
                 ? ""
                 : "<div class=\"notice\">" + escape(notice) + "</div>";
 
-        String statusPill = "<span class=\"pill %s\">%s</span>".formatted(
-                statusPillClass(payment.status),
-                escape(payment.status.name())
-        );
+        String card;
+        if (payment.status == GatewayStatus.PENDING) {
+            long expiresMs = payment.expiresAt != null ? payment.expiresAt.toEpochMilli() : 0L;
+            long initialSec = payment.expiresAt != null
+                    ? Math.max(0L, Duration.between(Instant.now(), payment.expiresAt).getSeconds())
+                    : 0L;
+            String countdownClass = initialSec <= 0
+                    ? "pill-failed"
+                    : (initialSec <= 120 ? "pill-urgent" : "pill-countdown");
+            String countdownHtml = payment.expiresAt == null
+                    ? ""
+                    : """
+                            <span class="pill %s" id="countdown-pill" data-expires-ms="%d">
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                    <circle cx="12" cy="12" r="9"></circle>
+                                    <path d="M12 7v5l3 2"></path>
+                                </svg>
+                                <span id="countdown-text">%s</span>
+                            </span>
+                            """.formatted(countdownClass, expiresMs, escape(formatInitialCountdown(initialSec)));
 
-        String card = """
-                <div class="card">
-                    <div class="card-top">
-                        <span class="pill pill-hero">Giả lập — không phát sinh tiền thật</span>
+            card = """
+                    <div class="card" data-payment-status="PENDING">
+                        <div class="title-row">
+                            <h1>Xác nhận thanh toán</h1>
+                            %s
+                        </div>
+                        <p class="subtitle">Kiểm tra số tiền và xác nhận để hoàn tất đặt hàng trên <strong>sàn.</strong></p>
+
+                        <div class="amount-box">
+                            <span class="amount-label">Tổng thanh toán</span>
+                            <div class="amount">%s</div>
+                        </div>
+
+                        %s
+
+                        <form method="post" action="/pay/%s/confirm" class="actions" id="pay-form">
+                            <button type="submit" name="action" value="SUCCESS" class="btn btn-primary btn-block">
+                                Thanh toán ngay
+                            </button>
+                            <button type="submit" name="action" value="FAILED" class="btn btn-secondary btn-block">
+                                Hủy giao dịch
+                            </button>
+                        </form>
+                    </div>
+                    """.formatted(
+                    countdownHtml,
+                    escape(amountFormatted),
+                    noticeHtml,
+                    escape(payment.token)
+            );
+        } else {
+            boolean isSuccess = payment.status == GatewayStatus.SUCCESS;
+            boolean isExpired = !isSuccess && "LINK_EXPIRED".equals(payment.errorCode);
+            boolean isCustomerCancelled = !isSuccess && "CUSTOMER_DECLINED".equals(payment.errorCode);
+            String iconWrapClass = isSuccess ? "state-icon state-icon-success" : "state-icon state-icon-failed";
+            String iconSvg = isSuccess
+                    ? """
+                            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M5 12l5 5l10 -10"></path>
+                            </svg>
+                            """
+                    : """
+                            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M18 6l-12 12"></path>
+                                <path d="M6 6l12 12"></path>
+                            </svg>
+                            """;
+            String resultTitle;
+            String resultSubtitle;
+            if (isSuccess) {
+                resultTitle = "Thanh toán thành công";
+                resultSubtitle = "Đơn hàng của bạn trên <strong>sàn.</strong> đã được ghi nhận và chuyển cho người bán chuẩn bị.";
+            } else if (isExpired) {
+                resultTitle = "Hết thời gian thanh toán";
+                resultSubtitle = "Thời gian giữ hàng đã kết thúc, chưa có khoản tiền nào được thanh toán.";
+            } else if (isCustomerCancelled) {
+                resultTitle = "Đã hủy giao dịch";
+                resultSubtitle = "Giao dịch đã được hủy, chưa có khoản tiền nào được thanh toán.";
+            } else {
+                resultTitle = "Thanh toán không thành công";
+                resultSubtitle = "Giao dịch chưa thể hoàn tất, chưa có khoản tiền nào bị trừ. Bạn có thể quay về <strong>sàn.</strong> để đặt lại.";
+            }
+            String amountLabel = isSuccess ? "Số tiền đã thanh toán" : "Số tiền giao dịch";
+
+            String returnLinkHtml = "";
+            if (frontendReturnBaseUrl != null && payment.checkoutSessionId != null) {
+                String base = frontendReturnBaseUrl.toString();
+                String target = base.endsWith("/") ? base + payment.checkoutSessionId : base + "/" + payment.checkoutSessionId;
+                String autoRedirectAttr = isSuccess ? " id=\"auto-return-link\" data-auto-return=\"3\"" : "";
+                String autoRedirectNote = isSuccess
+                        ? "<p class=\"auto-return-note\" id=\"auto-return-note\">Tự động quay về đơn hàng sau <span id=\"auto-return-sec\">3</span> giây...</p>"
+                        : "";
+                returnLinkHtml = """
+                        <div class="return-wrap">
+                            <a href="%s" data-return-link%s class="btn btn-dark btn-block">Quay về đơn hàng</a>
+                            %s
+                        </div>
+                        """.formatted(escape(target), autoRedirectAttr, autoRedirectNote);
+            }
+
+            card = """
+                    <div class="card card-result" data-payment-status="%s">
+                        <div class="%s">%s</div>
+                        <h1>%s</h1>
+                        <p class="subtitle">%s</p>
+
+                        <div class="amount-box amount-box-compact">
+                            <span class="amount-label">%s</span>
+                            <div class="amount amount-compact">%s</div>
+                        </div>
+
+                        %s
                         %s
                     </div>
-                    <h1>Xác nhận thanh toán</h1>
-                    <p class="subtitle">Kiểm tra thông tin giao dịch bên dưới trước khi gửi kết quả giả lập về hệ thống <strong>sàn.</strong></p>
-
-                    <div class="amount-box">
-                        <span class="amount-label">Số tiền cần thanh toán</span>
-                        <div class="amount">%s</div>
-                    </div>
-
-                    <div class="meta">
-                        <div class="meta-row">
-                            <span class="meta-label">Payment ID</span>
-                            <code>%s</code>
-                        </div>
-                        <div class="meta-row">
-                            <span class="meta-label">Checkout Session</span>
-                            <code>%s</code>
-                        </div>
-                        <div class="meta-row">
-                            <span class="meta-label">Trạng thái</span>
-                            <code>%s</code>
-                        </div>
-                        <div class="meta-row">
-                            <span class="meta-label">Hết hạn lúc</span>
-                            <code>%s</code>
-                        </div>
-                    </div>
-                    %s
-                    %s
-                </div>
-                """.formatted(
-                statusPill,
-                escape(amountFormatted),
-                escape(String.valueOf(payment.paymentId)),
-                escape(String.valueOf(payment.checkoutSessionId)),
-                escape(payment.status.name()),
-                escape(String.valueOf(payment.expiresAt)),
-                noticeHtml,
-                actions.toString()
-        );
+                    """.formatted(
+                    escape(payment.status.name()),
+                    iconWrapClass,
+                    iconSvg,
+                    resultTitle,
+                    resultSubtitle,
+                    amountLabel,
+                    escape(amountFormatted),
+                    noticeHtml,
+                    returnLinkHtml
+            );
+        }
 
         return renderShell("Cổng thanh toán giả lập — sàn.", frontendReturnBaseUrl, card);
     }
 
     public static String renderNotFound() {
-        String card = """
-                <div class="card card-empty">
-                    <div class="card-top">
-                        <span class="pill pill-hero">Giả lập — không phát sinh tiền thật</span>
-                        <span class="pill pill-muted">404</span>
-                    </div>
-                    <h1>Không tìm thấy phiên thanh toán giả lập</h1>
-                    <p class="subtitle">Liên kết thanh toán không tồn tại, đã hết hạn hoặc phiên giao dịch đã bị đóng.</p>
-                    <div class="return-wrap">
-                        <a href="__HOME_URL__" data-return-link class="btn btn-dark">Quay về trang chủ sàn.</a>
-                    </div>
-                </div>
-                """;
-        return renderShell("Không tìm thấy giao dịch — sàn.", null, card);
+        return renderNotFound(null);
     }
 
     public static String renderNotFound(URI frontendReturnBaseUrl) {
         String card = """
                 <div class="card card-empty">
-                    <div class="card-top">
-                        <span class="pill pill-hero">Giả lập — không phát sinh tiền thật</span>
-                        <span class="pill pill-muted">404</span>
-                    </div>
                     <h1>Không tìm thấy phiên thanh toán giả lập</h1>
-                    <p class="subtitle">Liên kết thanh toán không tồn tại, đã hết hạn hoặc phiên giao dịch đã bị đóng.</p>
+                    <p class="subtitle">Liên kết thanh toán không tồn tại, đã hết hạn hoặc đơn hàng đã được xử lý.</p>
                     <div class="return-wrap">
-                        <a href="__HOME_URL__" data-return-link class="btn btn-dark">Quay về trang chủ sàn.</a>
+                        <a href="__HOME_URL__" data-return-link class="btn btn-dark btn-block">Quay về trang chủ sàn.</a>
                     </div>
                 </div>
                 """;
@@ -233,18 +230,14 @@ public final class PaymentPageRenderer {
                             --btn-dark-text: #ffffff;
                             --success: #166534;
                             --success-soft: #e6f4ea;
-                            --success-border: #b7e4c7;
                             --warn: #a16207;
                             --warn-soft: #fef7e6;
                             --danger: #dc2626;
                             --danger-soft: #fef2f2;
-                            --danger-border: #fecaca;
-                            --danger-hover-border: #fca5a5;
                             --info: #1d4ed8;
                             --info-soft: #eff6ff;
                             --info-border: #dbeafe;
-                            --status-code-bg: rgba(255, 255, 255, 0.72);
-                            --card-shadow: 0 1px 2px rgba(24, 24, 27, 0.04);
+                            --card-shadow: 0 4px 20px rgba(24, 24, 27, 0.05);
                         }
                         .dark {
                             color-scheme: dark;
@@ -272,18 +265,14 @@ public final class PaymentPageRenderer {
                             --btn-dark-text: #18181b;
                             --success: #4ade80;
                             --success-soft: #12261a;
-                            --success-border: #1e462d;
                             --warn: #fbbf24;
                             --warn-soft: #292111;
                             --danger: #f87171;
                             --danger-soft: #2b1517;
-                            --danger-border: #5c2327;
-                            --danger-hover-border: #7f1d1d;
                             --info: #60a5fa;
                             --info-soft: #132036;
                             --info-border: #1e3a5f;
-                            --status-code-bg: rgba(0, 0, 0, 0.28);
-                            --card-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+                            --card-shadow: 0 14px 32px rgba(0, 0, 0, 0.45);
                         }
                         * { box-sizing: border-box; }
                         body {
@@ -381,63 +370,81 @@ public final class PaymentPageRenderer {
                         .main {
                             flex: 1;
                             display: flex;
-                            align-items: flex-start;
+                            align-items: center;
                             justify-content: center;
-                            padding: 36px 16px 48px;
+                            padding: 32px 16px 48px;
                         }
                         .card {
                             width: 100%;
-                            max-width: 560px;
+                            max-width: 440px;
                             background: var(--surface);
                             border: 1px solid var(--line);
                             border-radius: 16px;
                             padding: 28px;
                             box-shadow: var(--card-shadow);
                         }
-                        .card-top {
+                        .title-row {
                             display: flex;
                             align-items: center;
                             justify-content: space-between;
                             gap: 10px;
                             flex-wrap: wrap;
-                            margin-bottom: 16px;
+                            margin-bottom: 6px;
+                        }
+                        .title-row h1 {
+                            margin: 0;
                         }
                         .pill {
                             display: inline-flex;
                             align-items: center;
+                            gap: 5px;
                             border-radius: 999px;
                             padding: 4px 10px;
                             font-size: 12px;
                             font-weight: 600;
                             line-height: 1.3;
+                            font-variant-numeric: tabular-nums;
                         }
                         .pill-hero {
                             background: var(--hero-soft);
                             border: 1px solid var(--hero-border);
                             color: var(--hero-pill-text);
                         }
-                        .pill-pending {
+                        .pill-countdown {
+                            background: var(--soft);
+                            color: var(--text-2);
+                        }
+                        .pill-urgent {
                             background: var(--warn-soft);
                             color: var(--warn);
-                        }
-                        .pill-success {
-                            background: var(--success-soft);
-                            color: var(--success);
                         }
                         .pill-failed {
                             background: var(--danger-soft);
                             color: var(--danger);
                         }
-                        .pill-muted {
-                            background: var(--soft);
-                            color: var(--text-2);
+                        .state-icon {
+                            width: 48px;
+                            height: 48px;
+                            border-radius: 999px;
+                            display: inline-flex;
+                            align-items: center;
+                            justify-content: center;
+                            margin-bottom: 14px;
+                        }
+                        .state-icon-success {
+                            background: var(--success-soft);
+                            color: var(--success);
+                        }
+                        .state-icon-failed {
+                            background: var(--danger-soft);
+                            color: var(--danger);
                         }
                         h1 {
-                            font-size: 24px;
-                            line-height: 1.25;
+                            font-size: 22px;
+                            line-height: 1.3;
                             letter-spacing: -0.02em;
                             font-weight: 700;
-                            margin: 0 0 8px;
+                            margin: 0 0 6px;
                         }
                         .subtitle {
                             margin: 0;
@@ -446,63 +453,38 @@ public final class PaymentPageRenderer {
                             line-height: 1.55;
                         }
                         .amount-box {
-                            margin: 20px 0 18px;
+                            margin: 22px 0;
                             background: var(--soft);
                             border: 1px solid var(--line);
                             border-radius: 12px;
+                            padding: 20px 18px;
+                            text-align: center;
+                        }
+                        .amount-box-compact {
                             padding: 16px 18px;
+                            margin: 20px 0 0;
                         }
                         .amount-label {
                             display: block;
                             font-size: 12px;
                             font-weight: 500;
                             color: var(--text-3);
-                            margin-bottom: 4px;
+                            margin-bottom: 6px;
                         }
                         .amount {
-                            font-size: 30px;
-                            line-height: 1.2;
-                            letter-spacing: -0.02em;
+                            font-size: 34px;
+                            line-height: 1.15;
+                            letter-spacing: -0.025em;
                             font-weight: 700;
                             font-variant-numeric: tabular-nums;
                             color: var(--text);
                         }
-                        .meta {
-                            border: 1px solid var(--line);
-                            border-radius: 12px;
-                            padding: 4px 16px;
-                            background: var(--surface);
-                        }
-                        .meta-row {
-                            display: flex;
-                            align-items: center;
-                            justify-content: space-between;
-                            gap: 16px;
-                            padding: 10px 0;
-                            border-bottom: 1px solid var(--line);
-                            font-size: 13px;
-                        }
-                        .meta-row:last-child {
-                            border-bottom: none;
-                        }
-                        .meta-label {
-                            color: var(--text-3);
-                            font-weight: 500;
-                            flex-shrink: 0;
-                        }
-                        code {
-                            font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-                            font-size: 12px;
-                            background: var(--soft);
-                            color: var(--text);
-                            padding: 2px 7px;
-                            border-radius: 6px;
-                            word-break: break-all;
-                            text-align: right;
+                        .amount-compact {
+                            font-size: 26px;
                         }
                         .notice {
                             margin-top: 16px;
-                            padding: 12px 14px;
+                            padding: 11px 14px;
                             border-radius: 10px;
                             background: var(--info-soft);
                             border: 1px solid var(--info-border);
@@ -513,16 +495,16 @@ public final class PaymentPageRenderer {
                         }
                         .actions {
                             display: flex;
+                            flex-direction: column;
                             gap: 10px;
                             margin-top: 22px;
-                            flex-wrap: wrap;
                         }
                         .btn {
                             display: inline-flex;
                             align-items: center;
                             justify-content: center;
                             gap: 8px;
-                            height: 44px;
+                            height: 46px;
                             padding: 0 18px;
                             border-radius: 8px;
                             font-family: inherit;
@@ -530,11 +512,14 @@ public final class PaymentPageRenderer {
                             font-weight: 600;
                             text-decoration: none;
                             cursor: pointer;
-                            transition: background-color 0.18s ease, border-color 0.18s ease, opacity 0.18s ease;
-                            flex: 1;
-                            min-width: 190px;
+                            transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, opacity 0.18s ease;
+                        }
+                        .btn:focus-visible {
+                            outline: 2px solid var(--accent);
+                            outline-offset: 2px;
                         }
                         .btn:active { opacity: 0.9; }
+                        .btn:disabled { opacity: 0.6; cursor: not-allowed; }
                         .btn-block { width: 100%; }
                         .btn-primary {
                             border: none;
@@ -544,14 +529,14 @@ public final class PaymentPageRenderer {
                         .btn-primary:hover {
                             background: var(--btn-primary-hover);
                         }
-                        .btn-danger-outline {
+                        .btn-secondary {
                             border: 1px solid var(--line-strong);
                             background: var(--surface);
-                            color: var(--danger);
+                            color: var(--text-2);
                         }
-                        .btn-danger-outline:hover {
-                            background: var(--danger-soft);
-                            border-color: var(--danger-hover-border);
+                        .btn-secondary:hover {
+                            background: var(--soft);
+                            color: var(--text);
                         }
                         .btn-dark {
                             border: none;
@@ -562,50 +547,14 @@ public final class PaymentPageRenderer {
                             background: var(--btn-dark-hover);
                         }
                         .return-wrap {
-                            margin-top: 16px;
-                        }
-                        .result-box {
                             margin-top: 20px;
-                            padding: 16px 18px;
-                            border-radius: 12px;
-                            font-size: 13px;
                         }
-                        .result-head {
-                            display: flex;
-                            align-items: center;
-                            justify-content: space-between;
-                            gap: 8px;
-                            margin-bottom: 12px;
-                            font-size: 15px;
-                        }
-                        .result-rows {
-                            display: flex;
-                            flex-direction: column;
-                            gap: 8px;
-                        }
-                        .result-row {
-                            display: flex;
-                            align-items: center;
-                            justify-content: space-between;
-                            gap: 12px;
-                        }
-                        .status-success {
-                            background: var(--success-soft);
-                            border: 1px solid var(--success-border);
-                            color: var(--success);
-                        }
-                        .status-success code {
-                            background: var(--status-code-bg);
-                            color: var(--success);
-                        }
-                        .status-failed {
-                            background: var(--danger-soft);
-                            border: 1px solid var(--danger-border);
-                            color: var(--danger);
-                        }
-                        .status-failed code {
-                            background: var(--status-code-bg);
-                            color: var(--danger);
+                        .auto-return-note {
+                            margin: 10px 0 0;
+                            text-align: center;
+                            font-size: 12px;
+                            color: var(--text-3);
+                            font-variant-numeric: tabular-nums;
                         }
                         .footer {
                             border-top: 1px solid var(--line);
@@ -634,10 +583,8 @@ public final class PaymentPageRenderer {
                         }
                         @media (max-width: 540px) {
                             .nav-inner { padding: 0 16px; }
-                            .card { padding: 20px; border-radius: 14px; }
-                            .amount { font-size: 26px; }
-                            .meta-row, .result-row { flex-direction: column; align-items: flex-start; gap: 4px; }
-                            code { text-align: left; }
+                            .card { padding: 22px 20px; border-radius: 14px; }
+                            .amount { font-size: 28px; }
                         }
                     </style>
                 </head>
@@ -649,7 +596,7 @@ public final class PaymentPageRenderer {
                                 <span>sàn.</span>
                             </a>
                             <div class="nav-right">
-                                <span class="nav-sub">Cổng thanh toán giả lập</span>
+                                <span class="nav-sub">Thanh toán đơn hàng</span>
                                 <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Chuyển đổi giao diện sáng/tối" title="Chuyển đổi giao diện sáng/tối">
                                     <svg class="icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                                         <path d="M12 12m-4 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0"></path>
@@ -715,6 +662,45 @@ public final class PaymentPageRenderer {
                                     syncUi(true);
                                 });
                             }
+
+                            const pill = document.getElementById('countdown-pill');
+                            const text = document.getElementById('countdown-text');
+                            if (pill && text) {
+                                const expiresMs = Number(pill.getAttribute('data-expires-ms') || '0');
+                                const tick = () => {
+                                    const sec = Math.max(0, Math.floor((expiresMs - Date.now()) / 1000));
+                                    if (sec <= 0) {
+                                        text.textContent = 'Hết thời gian giữ hàng';
+                                        pill.className = 'pill pill-failed';
+                                        return false;
+                                    }
+                                    const m = Math.floor(sec / 60);
+                                    const s = String(sec % 60).padStart(2, '0');
+                                    text.textContent = 'Còn ' + m + ':' + s;
+                                    pill.className = sec <= 120 ? 'pill pill-urgent' : 'pill pill-countdown';
+                                    return true;
+                                };
+                                if (expiresMs > 0 && tick()) {
+                                    const timer = window.setInterval(() => {
+                                        if (!tick()) window.clearInterval(timer);
+                                    }, 1000);
+                                }
+                            }
+
+                            const autoLink = document.getElementById('auto-return-link');
+                            const autoSecEl = document.getElementById('auto-return-sec');
+                            if (autoLink && autoSecEl) {
+                                let left = Number(autoLink.getAttribute('data-auto-return') || '3');
+                                const redirectTimer = window.setInterval(() => {
+                                    left -= 1;
+                                    if (left <= 0) {
+                                        window.clearInterval(redirectTimer);
+                                        window.location.href = autoLink.getAttribute('href');
+                                    } else {
+                                        autoSecEl.textContent = String(left);
+                                    }
+                                }, 1000);
+                            }
                         })();
                     </script>
                 </body>
@@ -725,20 +711,27 @@ public final class PaymentPageRenderer {
                 .replace("__HOME_URL__", escape(homeUrl));
     }
 
+    private static String formatVnd(long amountVnd) {
+        DecimalFormatSymbols symbols = new DecimalFormatSymbols(Locale.ROOT);
+        symbols.setGroupingSeparator('.');
+        return new DecimalFormat("#,###", symbols).format(amountVnd) + "đ";
+    }
+
+    private static String formatInitialCountdown(long secondsLeft) {
+        if (secondsLeft <= 0) {
+            return "Hết thời gian giữ hàng";
+        }
+        long minutes = secondsLeft / 60;
+        long seconds = secondsLeft % 60;
+        return "Còn %d:%02d".formatted(minutes, seconds);
+    }
+
     private static String frontendOrigin(URI frontendReturnBaseUrl) {
         if (frontendReturnBaseUrl == null || frontendReturnBaseUrl.getScheme() == null
                 || frontendReturnBaseUrl.getAuthority() == null) {
             return "http://localhost:5173";
         }
         return frontendReturnBaseUrl.getScheme() + "://" + frontendReturnBaseUrl.getAuthority();
-    }
-
-    private static String statusPillClass(GatewayStatus status) {
-        return switch (status) {
-            case PENDING -> "pill-pending";
-            case SUCCESS -> "pill-success";
-            case FAILED -> "pill-failed";
-        };
     }
 
     private static String escape(String input) {
