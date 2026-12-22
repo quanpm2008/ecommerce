@@ -20,6 +20,15 @@ public class PolicyBm25Index {
 	private static final double K1 = 1.2;
 	private static final double B = 0.75;
 	private static final double CANONICAL_BOOST = 2.0;
+	public static final double DEFAULT_PREFETCH_MIN_SCORE = 3.5;
+	public static final double DEFAULT_TOOL_MIN_SCORE = 1.5;
+
+	private static final Set<String> QUERY_STOPWORDS = Set.of(
+			"la", "va", "cua", "co", "khong", "duoc", "cho", "toi", "minh", "ban", "em", "anh", "chi",
+			"nay", "kia", "do", "cac", "nhung", "mot", "nhieu", "rat", "da", "dang", "se", "thi", "ma",
+			"o", "tai", "tu", "den", "voi", "ve", "trong", "ngoai", "tren", "duoi", "nao", "gi", "sao",
+			"the", "hay", "hoac", "nhu", "bi", "nen", "can", "muon", "xin", "oi", "a", "nha", "nhe",
+			"de", "khi", "neu", "vi", "boi", "hom", "qua", "mai", "vua", "roi", "chua", "phai", "bao");
 
 	private final List<IndexedChunk> documents;
 	private final Map<String, Integer> docFrequencies;
@@ -61,6 +70,10 @@ public class PolicyBm25Index {
 	}
 
 	public List<ScoredChunk> search(String query, Set<String> allowedAudiences, int topK) {
+		return search(query, allowedAudiences, topK, DEFAULT_TOOL_MIN_SCORE);
+	}
+
+	public List<ScoredChunk> search(String query, Set<String> allowedAudiences, int topK, double minScore) {
 		if (query == null || query.isBlank() || documents.isEmpty() || allowedAudiences == null || allowedAudiences.isEmpty()) {
 			return List.of();
 		}
@@ -68,6 +81,8 @@ public class PolicyBm25Index {
 		if (queryWeights.isEmpty()) {
 			return List.of();
 		}
+		int originalUnigrams = countInformativeUnigrams(query);
+		boolean strictPrefetch = minScore >= DEFAULT_PREFETCH_MIN_SCORE;
 
 		int totalDocs = documents.size();
 		List<ScoredChunk> hits = new ArrayList<>();
@@ -76,6 +91,8 @@ public class PolicyBm25Index {
 				continue;
 			}
 			double score = 0.0;
+			int matchedTerms = 0;
+			int matchedBigrams = 0;
 			for (Map.Entry<String, Double> qTerm : queryWeights.entrySet()) {
 				Integer rawTf = doc.termFreq().get(qTerm.getKey());
 				if (rawTf == null || rawTf <= 0) {
@@ -86,12 +103,21 @@ public class PolicyBm25Index {
 				double tf = rawTf.doubleValue();
 				double norm = tf * (K1 + 1.0) / (tf + K1 * (1.0 - B + B * (doc.length() / avgDocLength)));
 				score += qTerm.getValue() * idf * norm;
+				matchedTerms++;
+				if (isContentBigram(qTerm.getKey())) {
+					matchedBigrams++;
+				}
 			}
-			if (score > 0.0) {
+			if (score > 0.0 && matchedTerms > 0) {
+				if (strictPrefetch && !meetsPrefetchRelevance(originalUnigrams, matchedTerms, matchedBigrams)) {
+					continue;
+				}
 				if (doc.chunk().isCanonical()) {
 					score *= CANONICAL_BOOST;
 				}
-				hits.add(new ScoredChunk(doc.chunk(), score));
+				if (score >= minScore) {
+					hits.add(new ScoredChunk(doc.chunk(), score));
+				}
 			}
 		}
 
@@ -99,22 +125,66 @@ public class PolicyBm25Index {
 		return hits.size() <= topK ? hits : hits.subList(0, topK);
 	}
 
+	private static boolean meetsPrefetchRelevance(int originalUnigrams, int matchedTerms, int matchedContentBigrams) {
+		if (matchedContentBigrams >= 1) {
+			return true;
+		}
+		return originalUnigrams <= 1 && matchedTerms >= 1;
+	}
+
+	private static boolean isContentBigram(String token) {
+		int sep = token.indexOf('_');
+		if (sep <= 0 || sep >= token.length() - 1) {
+			return false;
+		}
+		String left = token.substring(0, sep);
+		String right = token.substring(sep + 1);
+		return !QUERY_STOPWORDS.contains(left) && !QUERY_STOPWORDS.contains(right);
+	}
+
+	private static int countInformativeUnigrams(String query) {
+		int count = 0;
+		for (String word : VietnameseText.words(query)) {
+			if (!QUERY_STOPWORDS.contains(word)) {
+				count++;
+			}
+		}
+		return count;
+	}
+
 	private Map<String, Double> buildExpandedQuery(String query) {
 		Map<String, Double> weights = new LinkedHashMap<>();
 		for (String token : VietnameseText.tokenizeUnigramsAndBigrams(query)) {
-			weights.merge(token, 1.0, Math::max);
+			if (isInformativeQueryToken(token)) {
+				weights.merge(token, 1.0, Math::max);
+			}
 		}
 		String normalizedQuery = VietnameseText.normalize(query);
 		for (Map.Entry<String, List<String>> entry : normalizedSynonyms.entrySet()) {
 			if (normalizedQuery.contains(entry.getKey())) {
 				for (String alias : entry.getValue()) {
 					for (String token : VietnameseText.tokenizeUnigramsAndBigrams(alias)) {
-						weights.putIfAbsent(token, 0.45);
+						if (isInformativeQueryToken(token)) {
+							weights.putIfAbsent(token, 0.45);
+						}
 					}
 				}
 			}
 		}
 		return weights;
+	}
+
+	private static boolean isInformativeQueryToken(String token) {
+		if (token == null || token.isBlank()) {
+			return false;
+		}
+		int sep = token.indexOf('_');
+		if (sep < 0) {
+			return !QUERY_STOPWORDS.contains(token);
+		}
+		String left = token.substring(0, sep);
+		String right = token.substring(sep + 1);
+		return !(QUERY_STOPWORDS.contains(left) && QUERY_STOPWORDS.contains(right));
 	}
 
 	private static int addWeightedTerms(Map<String, Integer> tf, List<String> tokens, int weight) {

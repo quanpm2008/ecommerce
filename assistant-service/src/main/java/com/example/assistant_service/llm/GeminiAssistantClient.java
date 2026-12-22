@@ -1,5 +1,7 @@
 package com.example.assistant_service.llm;
 
+import com.example.assistant_service.client.CustomerActivityClient.ActivityItem;
+import com.example.assistant_service.client.OwnAccountDataClient;
 import com.example.assistant_service.client.ProductCatalogClient;
 import com.example.assistant_service.client.ProductCatalogClient.CategorySummary;
 import com.example.assistant_service.client.ProductCatalogClient.ProductCard;
@@ -14,6 +16,7 @@ import com.example.assistant_service.security.AssistantPrincipal;
 import com.example.assistant_service.service.Tier2RuleParser;
 import com.example.assistant_service.service.Tier2RuleParser.ParsedQuery;
 import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -42,10 +45,20 @@ import tools.jackson.databind.json.JsonMapper;
 public class GeminiAssistantClient implements AssistantLlmClient {
 
 	private static final Logger log = LoggerFactory.getLogger(GeminiAssistantClient.class);
+	private static final Set<String> OWN_DATA_TOOLS = Set.of(
+			"get_my_cart",
+			"get_my_orders",
+			"get_my_order_detail",
+			"get_my_payment",
+			"get_seller_orders",
+			"get_seller_wallet",
+			"get_seller_wallet_transactions",
+			"get_seller_withdrawals");
 
 	private final RestClient restClient;
 	private final AssistantProperties properties;
 	private final ProductCatalogClient catalogClient;
+	private final OwnAccountDataClient ownAccountDataClient;
 	private final PolicyBm25Index bm25Index;
 	private final ExecutorService virtualExecutor;
 	private final JsonMapper json;
@@ -54,11 +67,13 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 			RestClient.Builder directBuilder,
 			AssistantProperties properties,
 			ProductCatalogClient catalogClient,
+			OwnAccountDataClient ownAccountDataClient,
 			PolicyBm25Index bm25Index,
 			ExecutorService virtualExecutor,
 			JsonMapper json) {
 		this.properties = properties;
 		this.catalogClient = catalogClient;
+		this.ownAccountDataClient = ownAccountDataClient;
 		this.bm25Index = bm25Index;
 		this.virtualExecutor = virtualExecutor;
 		this.json = json;
@@ -81,6 +96,9 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 		}
 
 		Map<UUID, ProductCard> seenProducts = new LinkedHashMap<>();
+		if (request.currentProduct() != null && request.currentProduct().productId() != null) {
+			seenProducts.put(request.currentProduct().productId(), request.currentProduct().toCard());
+		}
 		for (ProductCard card : request.shownProducts()) {
 			if (card.productId() != null) {
 				seenProducts.put(card.productId(), card);
@@ -100,57 +118,80 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 		List<Object> contents = new ArrayList<>(buildInitialContents(request));
 		int totalIn = 0;
 		int totalOut = 0;
+		boolean explicitPolicyToolCalled = false;
 		boolean policyToolCalled = !seenPolicies.isEmpty();
+		boolean ownDataToolCalled = false;
 		int maxRounds = Math.max(1, properties.llm().maxToolRounds()) + 1;
 		boolean retriedTransient503 = false;
 
 		for (int round = 0; round < maxRounds; round++) {
 			if (System.nanoTime() >= request.deadlineNanos()) {
-				return LlmResult.failure("TIMEOUT", true, false, false, seenProducts, seenPolicies, totalIn, totalOut);
+				return LlmResult.failure("TIMEOUT", true, false, false, seenProducts, seenPolicies,
+						totalIn, totalOut, explicitPolicyToolCalled);
 			}
 			boolean forceAnswer = (round == maxRounds - 1);
 			Map<String, Object> body = buildRequestPayload(request, contents, forceAnswer);
 			JsonNode response;
 			try {
-				String raw = restClient.post()
+				byte[] rawBytes = restClient.post()
 						.uri("/v1beta/models/{model}:generateContent", properties.llm().model())
 						.header("x-goog-api-key", apiKey)
+						.header("Accept", MediaType.APPLICATION_JSON_VALUE)
 						.contentType(MediaType.APPLICATION_JSON)
 						.body(body)
 						.retrieve()
-						.body(String.class);
+						.body(byte[].class);
+				String raw = rawBytes == null ? "" : new String(rawBytes, StandardCharsets.UTF_8);
+				if (raw.isBlank()) {
+					throw new IllegalStateException("Empty Gemini response body");
+				}
 				response = json.readTree(raw);
 			}
 			catch (ResourceAccessException ex) {
 				boolean isTimeout = ex.getCause() instanceof SocketTimeoutException;
 				log.warn("Gemini API access error round={} timeout={} msg={}", round, isTimeout, ex.getMessage());
 				return LlmResult.failure(isTimeout ? "TIMEOUT" : "LLM_ERROR", isTimeout, false, false,
-						seenProducts, seenPolicies, totalIn, totalOut);
+						seenProducts, seenPolicies, totalIn, totalOut, explicitPolicyToolCalled);
 			}
 			catch (RestClientResponseException ex) {
 				int status = ex.getStatusCode().value();
 				log.warn("Gemini API HTTP error round={} status={} body={}",
 						round, status, truncate(ex.getResponseBodyAsString(), 240));
-				if (status == 503 && !retriedTransient503 && (request.deadlineNanos() - System.nanoTime()) > 2_500_000_000L) {
+				if ((status == 503 || status == 502 || status == 500) && !retriedTransient503
+						&& (request.deadlineNanos() - System.nanoTime()) > 2_500_000_000L) {
 					retriedTransient503 = true;
 					try {
 						Thread.sleep(500);
 					}
 					catch (InterruptedException ie) {
 						Thread.currentThread().interrupt();
-						return LlmResult.failure("LLM_ERROR", false, false, false, seenProducts, seenPolicies, totalIn, totalOut);
+						return LlmResult.failure("LLM_ERROR", false, false, false,
+								seenProducts, seenPolicies, totalIn, totalOut, explicitPolicyToolCalled);
 					}
 					round--;
 					continue;
 				}
 				return LlmResult.failure("LLM_ERROR", false, false, false,
-						seenProducts, seenPolicies, totalIn, totalOut);
+						seenProducts, seenPolicies, totalIn, totalOut, explicitPolicyToolCalled);
 			}
 			catch (RuntimeException ex) {
 				log.warn("Gemini API unexpected error round={} type={} msg={}",
 						round, ex.getClass().getSimpleName(), ex.getMessage());
+				if (!retriedTransient503 && (request.deadlineNanos() - System.nanoTime()) > 2_500_000_000L) {
+					retriedTransient503 = true;
+					try {
+						Thread.sleep(500);
+					}
+					catch (InterruptedException ie) {
+						Thread.currentThread().interrupt();
+						return LlmResult.failure("LLM_ERROR", false, false, false,
+								seenProducts, seenPolicies, totalIn, totalOut, explicitPolicyToolCalled);
+					}
+					round--;
+					continue;
+				}
 				return LlmResult.failure("LLM_ERROR", false, false, false,
-						seenProducts, seenPolicies, totalIn, totalOut);
+						seenProducts, seenPolicies, totalIn, totalOut, explicitPolicyToolCalled);
 			}
 
 			JsonNode usage = response.path("usageMetadata");
@@ -179,11 +220,11 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 				String fallbackText = extractText(parts);
 				if (fallbackText.isBlank()) {
 					return LlmResult.failure("LLM_ERROR", false, false, true,
-							seenProducts, seenPolicies, totalIn, totalOut);
+							seenProducts, seenPolicies, totalIn, totalOut, explicitPolicyToolCalled);
 				}
 				return new LlmResult(true, false, false, false, null, fallbackText,
 						List.of(), List.of(), Map.copyOf(seenProducts), Map.copyOf(seenPolicies),
-						totalIn, totalOut, policyToolCalled);
+						totalIn, totalOut, policyToolCalled, explicitPolicyToolCalled, ownDataToolCalled);
 			}
 
 			for (FunctionCall call : calls) {
@@ -193,7 +234,7 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 					List<String> claimedPolicies = parseStringArray(call.args().path("policyIds"));
 					return new LlmResult(true, false, false, false, null, answerText,
 							claimedProducts, claimedPolicies, Map.copyOf(seenProducts), Map.copyOf(seenPolicies),
-							totalIn, totalOut, policyToolCalled);
+							totalIn, totalOut, policyToolCalled, explicitPolicyToolCalled, ownDataToolCalled);
 				}
 			}
 
@@ -209,6 +250,10 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 				ToolOutput output = future.join();
 				if ("get_policy".equals(output.name())) {
 					policyToolCalled = true;
+					explicitPolicyToolCalled = true;
+				}
+				if (OWN_DATA_TOOLS.contains(output.name())) {
+					ownDataToolCalled = true;
 				}
 				Map<String, Object> fnResp = new LinkedHashMap<>();
 				fnResp.put("name", output.name());
@@ -236,29 +281,47 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 				String catName = call.args().path("categoryName").asString("");
 				Long argMin = call.args().hasNonNull("minPriceVnd") ? call.args().path("minPriceVnd").asLong() : null;
 				Long argMax = call.args().hasNonNull("maxPriceVnd") ? call.args().path("maxPriceVnd").asLong() : null;
+				Long argMinSold = call.args().hasNonNull("minSoldCount") ? call.args().path("minSoldCount").asLong() : null;
+				Double argMinRating = call.args().hasNonNull("minRating") ? call.args().path("minRating").asDouble() : null;
+				Double argMaxRating = call.args().hasNonNull("maxRating") ? call.args().path("maxRating").asDouble() : null;
 				String sort = call.args().path("sort").asString("createdAt,desc");
+				if ("ratingAverage,asc".equals(sort) && (argMinRating == null || argMinRating <= 0)) {
+					argMinRating = 0.1;
+				}
+				int fetchSize = argMaxRating != null ? 50 : 10;
 
 				// Hard price constraints from the user's message override model args (REQ-AST-005).
 				Long effectiveMin = clampMin(argMin, request.parsedHints().minPriceVnd());
 				Long effectiveMax = clampMax(argMax, request.parsedHints().maxPriceVnd());
+				Double finalMinRating = argMinRating;
+				Double finalMaxRating = argMaxRating;
 
 				UUID categoryId = resolveCategoryId(catName, request.categories());
 				try {
 					List<ProductCard> results = catalogClient.searchProducts(
-							query, categoryId, null, effectiveMin, effectiveMax, 8, sort,
+							query, categoryId, null, effectiveMin, effectiveMax, argMinSold, finalMinRating, fetchSize, sort,
 							principal.bearerToken(), request.requestId());
 					if (results.isEmpty() && categoryId != null && query != null && !query.isBlank()) {
 						results = catalogClient.searchProducts(
-								query, null, null, effectiveMin, effectiveMax, 8, sort,
+								query, null, null, effectiveMin, effectiveMax, argMinSold, finalMinRating, fetchSize, sort,
 								principal.bearerToken(), request.requestId());
 					}
 					if (results.isEmpty()) {
 						String relaxed = Tier2RuleParser.relaxQuery(query);
 						if (relaxed != null) {
 							results = catalogClient.searchProducts(
-									relaxed, null, null, effectiveMin, effectiveMax, 8, sort,
+									relaxed, null, null, effectiveMin, effectiveMax, argMinSold, finalMinRating, fetchSize, sort,
 									principal.bearerToken(), request.requestId());
 						}
+					}
+					if (finalMaxRating != null || finalMinRating != null) {
+						results = results.stream()
+								.filter(c -> c.ratingCount() == null || c.ratingCount() > 0)
+								.filter(c -> c.ratingAverage() == null || (
+										(finalMinRating == null || c.ratingAverage() >= finalMinRating - 1e-6)
+										&& (finalMaxRating == null || c.ratingAverage() <= finalMaxRating + 1e-6)))
+								.limit(8)
+								.toList();
 					}
 					synchronized (seenProducts) {
 						for (ProductCard card : results) {
@@ -274,10 +337,18 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 				}
 			}
 			case "get_products" -> {
-				List<UUID> ids = parseUuidArray(call.args().path("productIds"));
+				List<UUID> ids = parseUuidArray(call.args().path("productIds")).stream()
+						.distinct()
+						.limit(4)
+						.toList();
+				List<CompletableFuture<ProductDetail>> detailFutures = ids.stream()
+						.map(id -> CompletableFuture.supplyAsync(
+								() -> catalogClient.getProductDetail(id, principal.bearerToken(), request.requestId()),
+								virtualExecutor))
+						.toList();
 				List<ProductDetail> details = new ArrayList<>();
-				for (int i = 0; i < Math.min(ids.size(), 4); i++) {
-					ProductDetail detail = catalogClient.getProductDetail(ids.get(i), principal.bearerToken(), request.requestId());
+				for (CompletableFuture<ProductDetail> f : detailFutures) {
+					ProductDetail detail = f.join();
 					if (detail != null) {
 						details.add(detail);
 						synchronized (seenProducts) {
@@ -287,9 +358,41 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 				}
 				yield new ToolOutput("get_products", call.id(), Map.of("products", details));
 			}
+			case "get_related_products" -> {
+				UUID targetId = parseSingleUuid(call.args().path("productId"));
+				if (targetId == null) {
+					yield new ToolOutput("get_related_products", call.id(), Map.of("products", List.of()));
+				}
+				List<ProductCard> related = catalogClient.getRelatedProducts(
+						targetId, 6, principal.bearerToken(), request.requestId());
+				synchronized (seenProducts) {
+					for (ProductCard card : related) {
+						if (card.productId() != null) {
+							seenProducts.put(card.productId(), card);
+						}
+					}
+				}
+				yield new ToolOutput("get_related_products", call.id(), Map.of("products", related));
+			}
+			case "get_alternative_products" -> {
+				UUID targetId = parseSingleUuid(call.args().path("productId"));
+				if (targetId == null) {
+					yield new ToolOutput("get_alternative_products", call.id(), Map.of("products", List.of()));
+				}
+				List<ProductCard> alternatives = catalogClient.getAlternatives(
+						targetId, 6, principal.bearerToken(), request.requestId());
+				synchronized (seenProducts) {
+					for (ProductCard card : alternatives) {
+						if (card.productId() != null) {
+							seenProducts.put(card.productId(), card);
+						}
+					}
+				}
+				yield new ToolOutput("get_alternative_products", call.id(), Map.of("products", alternatives));
+			}
 			case "get_policy" -> {
 				String query = call.args().path("query").asString("");
-				List<ScoredChunk> hits = bm25Index.search(query, request.allowedAudiences(), 4);
+				List<ScoredChunk> hits = bm25Index.search(query, request.allowedAudiences(), 4, PolicyBm25Index.DEFAULT_TOOL_MIN_SCORE);
 				List<Map<String, String>> chunks = new ArrayList<>();
 				synchronized (seenPolicies) {
 					for (ScoredChunk hit : hits) {
@@ -302,6 +405,73 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 					}
 				}
 				yield new ToolOutput("get_policy", call.id(), Map.of("policies", chunks));
+			}
+			case "get_my_cart" -> {
+				if (principal.isSeller()) {
+					yield new ToolOutput("get_my_cart", call.id(), Map.of("error", "forbidden_role"));
+				}
+				yield new ToolOutput("get_my_cart", call.id(),
+						ownAccountDataClient.getCustomerCart(principal.bearerToken(), request.requestId()));
+			}
+			case "get_my_orders" -> {
+				if (principal.isSeller()) {
+					yield new ToolOutput("get_my_orders", call.id(), Map.of("error", "forbidden_role"));
+				}
+				String status = call.args().path("status").asString("");
+				String query = call.args().path("query").asString("");
+				int limit = call.args().path("limit").asInt(5);
+				yield new ToolOutput("get_my_orders", call.id(),
+						ownAccountDataClient.getCustomerOrders(status, query, limit, principal.bearerToken(), request.requestId()));
+			}
+			case "get_my_order_detail" -> {
+				if (principal.isSeller()) {
+					yield new ToolOutput("get_my_order_detail", call.id(), Map.of("error", "forbidden_role"));
+				}
+				UUID orderId = parseSingleUuid(call.args().path("orderId"));
+				yield new ToolOutput("get_my_order_detail", call.id(),
+						ownAccountDataClient.getCustomerOrderDetail(orderId, principal.bearerToken(), request.requestId()));
+			}
+			case "get_my_payment" -> {
+				if (principal.isSeller()) {
+					yield new ToolOutput("get_my_payment", call.id(), Map.of("error", "forbidden_role"));
+				}
+				UUID checkoutSessionId = parseSingleUuid(call.args().path("checkoutSessionId"));
+				yield new ToolOutput("get_my_payment", call.id(),
+						ownAccountDataClient.getCustomerPaymentByCheckout(checkoutSessionId, principal.bearerToken(), request.requestId()));
+			}
+			case "get_seller_orders" -> {
+				if (!principal.isSeller()) {
+					yield new ToolOutput("get_seller_orders", call.id(), Map.of("error", "forbidden_role"));
+				}
+				String status = call.args().path("status").asString("");
+				String query = call.args().path("query").asString("");
+				int limit = call.args().path("limit").asInt(5);
+				yield new ToolOutput("get_seller_orders", call.id(),
+						ownAccountDataClient.getSellerOrders(status, query, limit, principal.bearerToken(), request.requestId()));
+			}
+			case "get_seller_wallet" -> {
+				if (!principal.isSeller()) {
+					yield new ToolOutput("get_seller_wallet", call.id(), Map.of("error", "forbidden_role"));
+				}
+				yield new ToolOutput("get_seller_wallet", call.id(),
+						ownAccountDataClient.getSellerWallet(principal.bearerToken(), request.requestId()));
+			}
+			case "get_seller_wallet_transactions" -> {
+				if (!principal.isSeller()) {
+					yield new ToolOutput("get_seller_wallet_transactions", call.id(), Map.of("error", "forbidden_role"));
+				}
+				String type = call.args().path("type").asString("");
+				int limit = call.args().path("limit").asInt(5);
+				yield new ToolOutput("get_seller_wallet_transactions", call.id(),
+						ownAccountDataClient.getSellerWalletTransactions(type, limit, principal.bearerToken(), request.requestId()));
+			}
+			case "get_seller_withdrawals" -> {
+				if (!principal.isSeller()) {
+					yield new ToolOutput("get_seller_withdrawals", call.id(), Map.of("error", "forbidden_role"));
+				}
+				int limit = call.args().path("limit").asInt(5);
+				yield new ToolOutput("get_seller_withdrawals", call.id(),
+						ownAccountDataClient.getSellerWithdrawals(limit, principal.bearerToken(), request.requestId()));
 			}
 			default -> new ToolOutput(call.name(), call.id(), Map.of("error", "unknown_tool"));
 		};
@@ -326,7 +496,7 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 		Map<String, Object> payload = new LinkedHashMap<>();
 		payload.put("systemInstruction", Map.of("parts", List.of(Map.of("text", buildSystemPrompt(request)))));
 		payload.put("contents", contents);
-		payload.put("tools", List.of(Map.of("functionDeclarations", toolDeclarations(request.categories()))));
+		payload.put("tools", List.of(Map.of("functionDeclarations", toolDeclarations(request.categories(), request.principal()))));
 		payload.put("toolConfig", Map.of("functionCallingConfig", fcConfig));
 		payload.put("generationConfig", generationConfig);
 		return payload;
@@ -336,15 +506,21 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 		String roleDesc = request.principal().isSeller()
 				? "Người dùng hiện tại là Người bán (SELLER)."
 				: "Người dùng hiện tại là Khách hàng (CUSTOMER).";
+		String ownToolsHint = request.principal().isSeller()
+				? "`get_seller_orders`, `get_seller_wallet`, `get_seller_wallet_transactions`, `get_seller_withdrawals`"
+				: "`get_my_cart`, `get_my_orders`, `get_my_order_detail`, `get_my_payment`";
 		StringBuilder sb = new StringBuilder();
 		sb.append("Bạn là trợ lý mua sắm và giải đáp chính sách của sàn thương mại điện tử đa người bán. ")
 				.append(roleDesc).append('\n')
 				.append("Quy tắc bắt buộc:\n")
 				.append("1. Trả lời bằng tiếng Việt rõ ràng, ngắn gọn (dùng in đậm hoặc danh sách gạch đầu dòng, KHÔNG dùng bảng Markdown và KHÔNG tự chèn link URL).\n")
-				.append("2. Chỉ được nhắc tên, giá, tồn kho của sản phẩm trả về từ công cụ `search_products`/`get_products` hoặc dữ liệu đính kèm lượt này. Không gợi ý sản phẩm hết hàng (`OUT_OF_STOCK`). Khi gọi `search_products`, ưu tiên từ khóa ngắn là tên loại sản phẩm/hãng (vd: `laptop`, `tai nghe`, `chuột`, `nồi chiên`, `xe đẩy`); nếu kết quả rỗng khi kèm từ mô tả hoặc giá mềm (`tầm/khoảng...`), thử gọi lại với từ khóa ngắn hơn. Dùng `sort=ratingAverage,desc` cho câu hỏi đánh giá cao nhất (`search_products` chưa có xếp hạng theo lượt bán chạy, nên nói rõ giới hạn này nếu được hỏi bán chạy nhất toàn sàn).\n")
-				.append("3. Trước khi nêu bất kỳ quy định, thời hạn, phí hay chính sách nào, PHẢI đọc từ `get_policy` hoặc dữ liệu chính sách đính kèm; tuyệt đối không tự bịa chính sách như hoàn tiền hay đổi trả sau khi đã giao (MVP chưa hỗ trợ đổi trả sau `DELIVERED`/`CONFIRMED`).\n")
-				.append("4. Không truy cập đơn hàng/ví cá nhân của người dùng hay người khác.\n")
-				.append("5. Luôn kết thúc bằng cách gọi tool `answer` với `text`, `productIds` (tối đa 5 UUID thật), `policyIds` (tối đa 3 mã chính sách thật).");
+				.append("2. Chỉ được nhắc tên, giá, tồn kho của sản phẩm trả về từ công cụ `search_products`/`get_products`/`get_related_products`/`get_alternative_products` hoặc dữ liệu đính kèm lượt này. Không gợi ý sản phẩm hết hàng (`OUT_OF_STOCK`). Dùng `sort=soldCount,desc` kèm `minSoldCount=1` cho câu hỏi sản phẩm bán chạy nhất, `sort=ratingAverage,desc` cho đánh giá cao nhất, `sort=ratingAverage,asc` kèm `minRating=0.1` cho đánh giá thấp nhất (chỉ tính sản phẩm đã có đánh giá), và dùng `minRating`/`maxRating` khi khách lọc theo số sao cụ thể (ví dụ 3 sao thì `minRating=3, maxRating=3.99`). Nếu tiêu chí yêu cầu chưa được hỗ trợ (như xếp hạng cửa hàng/shop) hoặc không có sản phẩm nào khớp, chỉ trả lời rõ ràng là không có/chưa hỗ trợ và để `productIds: []`, KHÔNG tự ý thay thế bằng danh sách sản phẩm khác. Nếu sản phẩm khách hỏi đã hết hàng, hãy gọi `get_alternative_products` để gợi ý mẫu thay thế còn hàng. Khi khách hỏi sản phẩm phù hợp với bản thân hoặc sản phẩm liên quan/quan tâm/đã mua, hãy dựa vào ngữ cảnh sản phẩm đang xem, trong giỏ hàng, đã mua gần đây hoặc vừa xem (nếu có đính kèm) cùng kết quả sản phẩm gợi ý sẵn có để đề xuất 3–5 sản phẩm liên quan đang còn hàng (nói rõ gợi ý dựa trên nhóm nào như giỏ hàng / đơn gần đây / vừa xem, hoặc đánh giá cao nhất nếu khách chưa có lịch sử), nêu ngắn gọn lý do và hỏi nhẹ thêm 1–2 tiêu chí (ngân sách, nhu cầu) nếu cần lọc sâu hơn.\n")
+				.append("3. Trước khi nêu bất kỳ quy định, thời hạn, phí hay chính sách nào, PHẢI đọc từ `get_policy` hoặc dữ liệu chính sách đính kèm; tuyệt đối không tự bịa chính sách như hoàn tiền hay đổi trả sau khi đã giao (MVP chưa hỗ trợ đổi trả sau `DELIVERED`/`CONFIRMED`). Với câu hỏi thuần gợi ý/tìm sản phẩm, KHÔNG tự gắn `policyIds` không cần thiết.\n")
+				.append("4. DỮ LIỆU CÁ NHÂN (`:own`, CHỈ ĐỌC): Khi người dùng hỏi về dữ liệu CỦA CHÍNH HỌ, hãy gọi đúng công cụ được cấp cho vai trò hiện tại (")
+				.append(ownToolsHint)
+				.append(") và tóm tắt trung thực số liệu trả về (ghi chú chế độ mô phỏng nếu có `isSimulated=true`). Tuyệt đối KHÔNG tự bịa trạng thái hay số tiền nếu công cụ báo lỗi/rỗng; KHÔNG truy cập dữ liệu người dùng khác; KHÔNG thực hiện thao tác ghi/hủy/rút tiền hộ; và KHÔNG yêu cầu hay hiển thị địa chỉ nhận hàng chi tiết, số điện thoại hoặc email.\n")
+				.append("5. QUAN TRỌNG VỀ NGỮ CẢNH & CÂU HỎI KHÔNG CÓ THÔNG TIN: Luôn chỉ trả lời đúng câu hỏi ở lượt HIỆN TẠI. Nếu câu hỏi hiện tại đổi chủ đề, nằm ngoài phạm vi mua sắm/chính sách của sàn (ví dụ thời tiết, tin tức, toán học, nấu ăn...) hoặc không tìm thấy dữ liệu phù hợp từ công cụ, PHẢI nói rõ là tôi chưa có thông tin hoặc chưa hỗ trợ chủ đề này và mời khách hỏi về sản phẩm/chính sách của sàn; TUYỆT ĐỐI KHÔNG lặp lại câu trả lời, sản phẩm (`productIds: []`) hay chính sách (`policyIds: []`) của câu hỏi trước.\n")
+				.append("6. Luôn kết thúc bằng cách gọi tool `answer` với `text`, `productIds` (tối đa 5 UUID thật), `policyIds` (tối đa 3 mã chính sách thật).");
 		if (request.correctiveFeedback() != null && !request.correctiveFeedback().isBlank()) {
 			sb.append("\nLƯU Ý SỬA LỖI HẬU KIỂM: ").append(request.correctiveFeedback());
 		}
@@ -359,6 +535,21 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 		}
 
 		StringBuilder currentTurn = new StringBuilder(request.redactedMessage());
+		if (request.currentProduct() != null && request.currentProduct().productId() != null) {
+			ProductDetail cur = request.currentProduct();
+			currentTurn.append("\n\n[Sản phẩm khách hàng đang xem trên màn hình]:\n")
+					.append("- id=").append(cur.productId())
+					.append(", tên=").append(cur.productName())
+					.append(", giá=").append(cur.priceVnd()).append("đ")
+					.append(", trạng thái=").append(cur.stockStatus());
+			if (cur.category() != null && cur.category().categoryName() != null) {
+				currentTurn.append(", ngành hàng=").append(cur.category().categoryName());
+			}
+			if (cur.seller() != null && cur.seller().sellerName() != null) {
+				currentTurn.append(", shop=").append(cur.seller().sellerName());
+			}
+			currentTurn.append('\n');
+		}
 		if (!request.shownProducts().isEmpty()) {
 			currentTurn.append("\n\n[Các sản phẩm đang hiển thị trong khung chat theo thứ tự]:\n");
 			for (int i = 0; i < request.shownProducts().size(); i++) {
@@ -368,6 +559,39 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 						.append(", giá=").append(c.priceVnd()).append("đ")
 						.append(", trạng thái=").append(c.stockStatus())
 						.append(", shop=").append(c.sellerName()).append('\n');
+			}
+		}
+		if (request.personalization() != null && !request.personalization().isEmpty()) {
+			currentTurn.append("\n[Ngữ cảnh quan tâm & mua sắm của chính khách hàng (chỉ gồm sản phẩm, không PII)]:\n");
+			if (!request.personalization().cartItems().isEmpty()) {
+				currentTurn.append("- Sản phẩm đang trong giỏ hàng:\n");
+				for (ActivityItem item : request.personalization().cartItems()) {
+					currentTurn.append("  * id=").append(item.productId())
+							.append(", tên=").append(item.productName());
+					if (item.unitPriceVnd() != null) {
+						currentTurn.append(", giá=").append(item.unitPriceVnd()).append("đ");
+					}
+					currentTurn.append('\n');
+				}
+			}
+			if (!request.personalization().purchasedItems().isEmpty()) {
+				currentTurn.append("- Sản phẩm đã mua gần đây:\n");
+				for (ActivityItem item : request.personalization().purchasedItems()) {
+					currentTurn.append("  * id=").append(item.productId())
+							.append(", tên=").append(item.productName());
+					if (item.unitPriceVnd() != null) {
+						currentTurn.append(", giá=").append(item.unitPriceVnd()).append("đ");
+					}
+					currentTurn.append('\n');
+				}
+			}
+			if (!request.personalization().recentlyViewed().isEmpty()) {
+				currentTurn.append("- Sản phẩm vừa xem gần đây:\n");
+				for (ProductCard card : request.personalization().recentlyViewed()) {
+					currentTurn.append("  * id=").append(card.productId())
+							.append(", tên=").append(card.productName())
+							.append(", giá=").append(card.priceVnd()).append("đ\n");
+				}
 			}
 		}
 		if (!request.prefetchedProducts().isEmpty()) {
@@ -406,50 +630,134 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 		return requested == null ? hardMax : Math.min(requested, hardMax);
 	}
 
-	private static List<Map<String, Object>> toolDeclarations(List<CategorySummary> categories) {
+	private static List<Map<String, Object>> toolDeclarations(
+			List<CategorySummary> categories, AssistantPrincipal principal) {
 		List<String> catNames = categories.stream().map(CategorySummary::categoryName).toList();
 		Map<String, Object> catProp = catNames.isEmpty()
 				? Map.of("type", "STRING", "description", "Tên ngành hàng")
 				: Map.of("type", "STRING", "enum", catNames, "description", "Tên ngành hàng");
 
-		return List.of(
-				Map.of(
-						"name", "search_products",
-						"description", "Tìm kiếm sản phẩm công khai đang bán trên sàn theo từ khóa, ngành hàng và khoảng giá VND.",
-						"parameters", Map.of(
-								"type", "OBJECT",
-								"properties", Map.of(
-										"query", Map.of("type", "STRING", "description", "Từ khóa tên sản phẩm hoặc cửa hàng"),
-										"categoryName", catProp,
-										"minPriceVnd", Map.of("type", "INTEGER", "description", "Giá tối thiểu VND"),
-										"maxPriceVnd", Map.of("type", "INTEGER", "description", "Giá tối đa VND"),
-										"sort", Map.of("type", "STRING", "enum", List.of("createdAt,desc", "priceVnd,asc", "priceVnd,desc", "ratingAverage,desc"))))),
-				Map.of(
-						"name", "get_products",
-						"description", "Xem chi tiết tối đa 4 sản phẩm theo productIds.",
-						"parameters", Map.of(
-								"type", "OBJECT",
-								"properties", Map.of(
-										"productIds", Map.of("type", "ARRAY", "items", Map.of("type", "STRING"))),
-								"required", List.of("productIds"))),
-				Map.of(
-						"name", "get_policy",
-						"description", "Tra cứu quy định và chính sách của sàn trước khi trả lời về chính sách.",
-						"parameters", Map.of(
-								"type", "OBJECT",
-								"properties", Map.of(
-										"query", Map.of("type", "STRING", "description", "Từ khóa chính sách cần tra")),
-								"required", List.of("query"))),
-				Map.of(
-						"name", "answer",
-						"description", "Công cụ kết thúc bắt buộc chứa câu trả lời cuối cùng, ID sản phẩm và mã chính sách đã trích.",
-						"parameters", Map.of(
-								"type", "OBJECT",
-								"properties", Map.of(
-										"text", Map.of("type", "STRING", "description", "Câu trả lời bằng tiếng Việt cho người dùng"),
-										"productIds", Map.of("type", "ARRAY", "items", Map.of("type", "STRING")),
-										"policyIds", Map.of("type", "ARRAY", "items", Map.of("type", "STRING"))),
-								"required", List.of("text"))));
+		List<Map<String, Object>> declarations = new ArrayList<>();
+		declarations.add(Map.of(
+				"name", "search_products",
+				"description", "Tìm kiếm sản phẩm công khai đang bán trên sàn theo từ khóa, ngành hàng và khoảng giá VND.",
+				"parameters", Map.of(
+						"type", "OBJECT",
+						"properties", Map.of(
+								"query", Map.of("type", "STRING", "description", "Từ khóa tên sản phẩm hoặc cửa hàng"),
+								"categoryName", catProp,
+								"minPriceVnd", Map.of("type", "INTEGER", "description", "Giá tối thiểu VND"),
+								"maxPriceVnd", Map.of("type", "INTEGER", "description", "Giá tối đa VND"),
+								"minSoldCount", Map.of("type", "INTEGER", "description", "Số lượng đã bán tối thiểu (vd 1 cho sản phẩm bán chạy)"),
+								"minRating", Map.of("type", "NUMBER", "description", "Điểm đánh giá tối thiểu (0.1 để bỏ sản phẩm chưa có đánh giá, hoặc 1-5 sao)"),
+								"maxRating", Map.of("type", "NUMBER", "description", "Điểm đánh giá tối đa (vd 3.99 khi lọc đúng 3 sao)"),
+								"sort", Map.of("type", "STRING", "enum", List.of("createdAt,desc", "priceVnd,asc", "priceVnd,desc", "ratingAverage,desc", "ratingAverage,asc", "soldCount,desc"))))));
+		declarations.add(Map.of(
+				"name", "get_products",
+				"description", "Xem chi tiết tối đa 4 sản phẩm theo productIds.",
+				"parameters", Map.of(
+						"type", "OBJECT",
+						"properties", Map.of(
+								"productIds", Map.of("type", "ARRAY", "items", Map.of("type", "STRING"))),
+						"required", List.of("productIds"))));
+		declarations.add(Map.of(
+				"name", "get_related_products",
+				"description", "Lấy danh sách sản phẩm liên quan cùng danh mục (ưu tiên còn hàng) từ một productId.",
+				"parameters", Map.of(
+						"type", "OBJECT",
+						"properties", Map.of(
+								"productId", Map.of("type", "STRING", "description", "UUID sản phẩm làm gốc để tìm sản phẩm liên quan")),
+						"required", List.of("productId"))));
+		declarations.add(Map.of(
+				"name", "get_alternative_products",
+				"description", "Lấy danh sách sản phẩm thay thế đang còn hàng khi một sản phẩm bị hết hàng.",
+				"parameters", Map.of(
+						"type", "OBJECT",
+						"properties", Map.of(
+								"productId", Map.of("type", "STRING", "description", "UUID sản phẩm hết hàng cần tìm mẫu thay thế")),
+						"required", List.of("productId"))));
+		declarations.add(Map.of(
+				"name", "get_policy",
+				"description", "Tra cứu quy định và chính sách của sàn trước khi trả lời về chính sách.",
+				"parameters", Map.of(
+						"type", "OBJECT",
+						"properties", Map.of(
+								"query", Map.of("type", "STRING", "description", "Từ khóa chính sách cần tra")),
+						"required", List.of("query"))));
+
+		if (principal != null && !principal.isSeller()) {
+			declarations.add(Map.of(
+					"name", "get_my_cart",
+					"description", "Xem giỏ hàng hiện tại của chính Khách hàng đang đăng nhập (chỉ đọc).",
+					"parameters", Map.of("type", "OBJECT", "properties", Map.of())));
+			declarations.add(Map.of(
+					"name", "get_my_orders",
+					"description", "Xem tối đa 5 đơn hàng gần đây của chính Khách hàng đang đăng nhập (chỉ đọc, có thể lọc theo trạng thái).",
+					"parameters", Map.of(
+							"type", "OBJECT",
+							"properties", Map.of(
+									"status", Map.of("type", "STRING", "enum", List.of("AWAITING_PAYMENT", "PAID", "PACKING", "DELIVERED", "CONFIRMED", "CANCELLED")),
+									"query", Map.of("type", "STRING", "description", "Từ khóa tên shop hoặc UUID đơn hàng"),
+									"limit", Map.of("type", "INTEGER", "description", "Số đơn tối đa cần lấy (1-5)")))));
+			declarations.add(Map.of(
+					"name", "get_my_order_detail",
+					"description", "Xem chi tiết sản phẩm, trạng thái và hoàn tiền của một đơn hàng thuộc chính Khách hàng (không gồm địa chỉ/SĐT).",
+					"parameters", Map.of(
+							"type", "OBJECT",
+							"properties", Map.of(
+									"orderId", Map.of("type", "STRING", "description", "UUID đơn hàng của khách")),
+							"required", List.of("orderId"))));
+			declarations.add(Map.of(
+					"name", "get_my_payment",
+					"description", "Xem trạng thái thanh toán và hoàn tiền theo checkoutSessionId của chính Khách hàng (chỉ đọc).",
+					"parameters", Map.of(
+							"type", "OBJECT",
+							"properties", Map.of(
+									"checkoutSessionId", Map.of("type", "STRING", "description", "UUID phiên thanh toán lấy từ đơn hàng")),
+							"required", List.of("checkoutSessionId"))));
+		}
+		else if (principal != null && principal.isSeller()) {
+			declarations.add(Map.of(
+					"name", "get_seller_orders",
+					"description", "Xem tối đa 5 đơn hàng gần đây của chính Người bán đang đăng nhập (chỉ đọc, không chứa PII người mua).",
+					"parameters", Map.of(
+							"type", "OBJECT",
+							"properties", Map.of(
+									"status", Map.of("type", "STRING", "enum", List.of("PAID", "PACKING", "DELIVERED", "CONFIRMED", "CANCELLED")),
+									"query", Map.of("type", "STRING", "description", "UUID đơn hàng hoặc từ khóa"),
+									"limit", Map.of("type", "INTEGER", "description", "Số đơn tối đa cần lấy (1-5)")))));
+			declarations.add(Map.of(
+					"name", "get_seller_wallet",
+					"description", "Xem số dư ví hiện tại (số dư chờ, khả dụng, tổng đã rút, điều kiện rút tiền) của chính Người bán đang đăng nhập.",
+					"parameters", Map.of("type", "OBJECT", "properties", Map.of())));
+			declarations.add(Map.of(
+					"name", "get_seller_wallet_transactions",
+					"description", "Xem tối đa 5 biến động sổ ví gần nhất của chính Người bán đang đăng nhập.",
+					"parameters", Map.of(
+							"type", "OBJECT",
+							"properties", Map.of(
+									"type", Map.of("type", "STRING", "enum", List.of("ESCROW_CREDIT", "ESCROW_RELEASE", "ESCROW_REFUND", "WITHDRAWAL")),
+									"limit", Map.of("type", "INTEGER", "description", "Số giao dịch tối đa cần lấy (1-5)")))));
+			declarations.add(Map.of(
+					"name", "get_seller_withdrawals",
+					"description", "Xem tối đa 5 giao dịch rút tiền gần nhất của chính Người bán đang đăng nhập.",
+					"parameters", Map.of(
+							"type", "OBJECT",
+							"properties", Map.of(
+									"limit", Map.of("type", "INTEGER", "description", "Số giao dịch rút tối đa cần lấy (1-5)")))));
+		}
+
+		declarations.add(Map.of(
+				"name", "answer",
+				"description", "Công cụ kết thúc bắt buộc chứa câu trả lời cuối cùng, ID sản phẩm và mã chính sách đã trích.",
+				"parameters", Map.of(
+						"type", "OBJECT",
+						"properties", Map.of(
+								"text", Map.of("type", "STRING", "description", "Câu trả lời bằng tiếng Việt cho người dùng"),
+								"productIds", Map.of("type", "ARRAY", "items", Map.of("type", "STRING")),
+								"policyIds", Map.of("type", "ARRAY", "items", Map.of("type", "STRING"))),
+						"required", List.of("text"))));
+		return List.copyOf(declarations);
 	}
 
 	private static UUID resolveCategoryId(String categoryName, List<CategorySummary> categories) {
@@ -489,6 +797,19 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 			}
 		}
 		return sb.toString().trim();
+	}
+
+	private static UUID parseSingleUuid(JsonNode node) {
+		if (node == null || node.isNull()) {
+			return null;
+		}
+		try {
+			String raw = node.asString("").strip();
+			return raw.isEmpty() ? null : UUID.fromString(raw);
+		}
+		catch (IllegalArgumentException ignored) {
+			return null;
+		}
 	}
 
 	private static List<UUID> parseUuidArray(JsonNode node) {

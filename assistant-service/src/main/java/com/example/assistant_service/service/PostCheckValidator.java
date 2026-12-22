@@ -38,6 +38,9 @@ public class PostCheckValidator {
 	private static final Pattern NEGATION_PREFIX = Pattern.compile(
 			"\\b(khong|chua|cam|khong the|chua ho tro|khong ho tro|khong ap dung|khong duoc)\\b");
 
+	private static final Pattern NO_INFO_OR_OUT_OF_SCOPE = Pattern.compile(
+			"\\b(chua co thong tin|khong co thong tin|chua tim thay thong tin|ngoai pham vi|khong ho tro chu de|chua ho tro chu de)\\b");
+
 	private final AssistantMetrics metrics;
 
 	public PostCheckValidator(AssistantMetrics metrics) {
@@ -89,7 +92,8 @@ public class PostCheckValidator {
 		}
 
 		// 3. Policy consistency & contradiction verification
-		PolicyAudit audit = auditPolicyText(sanitizedText, llm.seenPoliciesById(), llm.policyToolCalled());
+		PolicyAudit audit = auditPolicyText(
+				sanitizedText, llm.seenPoliciesById(), llm.policyToolCalled(), llm.ownDataToolCalled());
 		if (!audit.passed()) {
 			return ValidationOutcome.fail("POSTCHECK_REJECTED", true, audit.feedback());
 		}
@@ -115,7 +119,10 @@ public class PostCheckValidator {
 	}
 
 	private static PolicyAudit auditPolicyText(
-			String text, java.util.Map<String, PolicyChunk> seenPolicies, boolean policyToolCalled) {
+			String text,
+			java.util.Map<String, PolicyChunk> seenPolicies,
+			boolean policyToolCalled,
+			boolean ownDataToolCalled) {
 		String norm = VietnameseText.normalize(text);
 		String withoutSpecs = HARDWARE_SPEC.matcher(norm).replaceAll(" ");
 		boolean mentionsPolicy = POLICY_MENTION.matcher(withoutSpecs).find();
@@ -129,6 +136,16 @@ public class PostCheckValidator {
 			if (!NEGATION_PREFIX.matcher(contextWindow).find()) {
 				extractedNumbers.add(timeMatcher.group(1) + " " + timeMatcher.group(2));
 			}
+		}
+
+		if (extractedNumbers.isEmpty() && NO_INFO_OR_OUT_OF_SCOPE.matcher(withoutSpecs).find()) {
+			return new PolicyAudit(true, false, null);
+		}
+
+		// When the turn answered from live :own account tools (order/cart/payment/wallet status) without
+		// making ungrounded policy duration/percentage claims, do not force a redundant get_policy call.
+		if (ownDataToolCalled && extractedNumbers.isEmpty() && (!policyToolCalled || seenPolicies.isEmpty())) {
+			return new PolicyAudit(true, false, null);
 		}
 
 		if ((mentionsPolicy || !extractedNumbers.isEmpty()) && (!policyToolCalled || seenPolicies.isEmpty())) {

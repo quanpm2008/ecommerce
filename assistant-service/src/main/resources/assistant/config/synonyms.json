@@ -13,5 +13,20 @@
   "tai khoan": ["ban", "cam", "banned", "disabled", "dang nhap", "google"],
   "gio hang": ["cart", "mua ngay", "buy_now", "99", "50"],
   "danh gia": ["review", "binh luan", "sao", "video"],
-  "thong bao": ["in-app", "email", "50 thong bao", "30 ngay"]
+  "thong bao": ["in-app", "email", "50 thong bao", "30 ngay"],
+  "cod": ["thanh toan khi nhan hang", "thu ho", "tra tien mat", "gia lap"],
+  "voucher": ["ma giam gia", "khuyen mai", "coupon", "uu dai"],
+  "freeship": ["mien phi van chuyen", "phi ship", "phi van chuyen", "0 vnd"],
+  "vat": ["hoa don do", "hoa don vat", "hoa don dien tu", "xuat hoa don"],
+  "van don": ["ma van don", "tracking", "uuid", "don vi van chuyen"],
+  "doi dia chi": ["sua dia chi", "huy don", "paid", "dat lai"],
+  "logo": ["avatar", "anh dai dien", "logo cua hang", "ho so"],
+  "phien dang nhap": ["dang xuat", "thiet bi khac", "1 phien", "thu hoi"],
+  "tach don": ["nhieu cua hang", "nhieu shop", "phien thanh toan", "awaiting_payment"],
+  "chot gia": ["doi gia", "preview", "xem truoc", "giu cho"],
+  "ton kho": ["giu cho", "kha dung", "sap het hang", "5 san pham"],
+  "go san pham": ["vi pham", "khoi phuc", "30 ngay", "hidden"],
+  "nguoi ban": ["seller", "shop", "cua hang", "gian hang", "approved"],
+  "tu choi": ["rejected", "tu choi giao", "500 ky tu", "hoan tien"],
+  "han 7 ngay": ["qua han", "tu dong xac nhan", "24 gio", "confirmed"]
 }

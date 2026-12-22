@@ -18,6 +18,7 @@ sources:
 - Tài khoản Người bán (`SELLER`) độc lập hoàn toàn với tài khoản Khách hàng (`CUSTOMER`).
 - Tên cửa hàng không được trùng với tên của các Người bán đang chờ duyệt (`PENDING`) hoặc đã được duyệt (`APPROVED`).
 - Hồ sơ đang chờ duyệt hoặc bị từ chối (`REJECTED`) chưa thể đăng nhập để bán hàng. Nếu hồ sơ bị từ chối (vì thông tin đăng ký không chính xác/không nhất quán, thông tin gian hàng không phù hợp hoặc lý do khác), Người bán có thể xác minh lại email để nộp hồ sơ đăng ký mới.
+- **Ảnh đại diện & Logo cửa hàng:** Ảnh đại diện (`avatar`) của tài khoản Người bán được dùng chung làm **logo cửa hàng** (cập nhật qua hồ sơ tài khoản, không có mục tải logo riêng).
 
 ## 2. Quy định đăng sản phẩm & quản lý tồn kho
 
