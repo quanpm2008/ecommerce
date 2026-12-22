@@ -54,6 +54,34 @@ Chế độ chạy của `performance.js`:
 
 ### So sánh các mức người dùng đồng thời trên local
 
+#### Cấu hình pool và môi trường tải riêng
+
+[compose.load.yaml](../compose.load.yaml) dành cho một project Docker local có PostgreSQL riêng. Compose dev mặc định giữ pool 1/service trên DB dùng chung. Overlay production cấu hình pool theo bảng bên dưới khi không truyền biến ghi đè; áp dụng cùng cấu hình tối đa trong stack tải riêng. Đặt `DB_POOL_SIZE` để ghi đè mặc định chung trong dev/production hoặc dùng `{SERVICE}_DB_POOL_SIZE` để chỉnh từng service (ví dụ `PRODUCT_DB_POOL_SIZE`).
+
+| Service | Pool tối đa đề xuất ban đầu (mỗi instance) |
+| --- | ---: |
+| Product | 12 |
+| Order | 10 |
+| Identity | 8 |
+| Cart, Payment | 6 mỗi service |
+| Finance, Notification, Assistant | 5 mỗi service |
+| Simulator | 2 |
+
+Tổng trần runtime là 59 kết nối cho một instance mỗi service; cần cộng kết nối Flyway, quản trị, monitoring và replica chạy đồng thời. Cấu hình dành cho DB có đủ ngân sách, ví dụ PostgreSQL riêng với `max_connections=100`. Không dùng mặc định này cho Supabase Session Pooler gói giới hạn 15 kết nối. Xác minh giới hạn DB thực tế trước khi triển khai, và điều chỉnh theo số connection đang hoạt động, thời gian chờ Hikari và throughput.
+
+Khởi động môi trường tải với project riêng, từ thư mục gốc (cần `.env` chứa cấu hình nội bộ hợp lệ và dữ liệu fixture, xem phần kịch bản). Gateway QA chỉ nghe loopback `28081`; Product metrics port `28087`; Simulator `28089`. PostgreSQL và broker nằm trong network của project. Rate limit thường của Gateway QA mặc định 60.000 token/phút/IP để tạo tải từ một máy; production giữ chính sách NFR-SCAL-03. Nếu DB mới trống, đặt `LOAD_ADMIN_EMAIL` và `LOAD_ADMIN_PASSWORD` cho Admin QA trước khi khởi động Identity, rồi tạo Seller được duyệt và sản phẩm bán được qua API trước bài Catalog.
+
+```powershell
+docker compose -p ecommerce-load -f compose.yaml -f compose.load.yaml up -d --wait database
+docker compose -p ecommerce-load -f compose.yaml -f compose.load.yaml up -d
+curl.exe -fsS http://localhost:28081/api/v1/categories
+.\deploy\performance-local.ps1 -BaseUrl http://127.0.0.1:28081
+```
+
+Để tạo baseline trên cùng môi trường, đặt `$env:LOAD_DB_POOL_SIZE = '1'` rồi chạy lại `docker compose ... up -d` với hai file trên. Sau đó bỏ biến (`Remove-Item Env:LOAD_DB_POOL_SIZE`) và dùng lại `up -d` để so sánh cấu hình theo service. Giữ cùng dữ liệu, thời lượng, nhịp nghỉ và cấu hình Gateway. Dừng riêng stack bằng `docker compose -p ecommerce-load -f compose.yaml -f compose.load.yaml stop` sau khi hoàn tất. Cấu hình local giữ min-idle=0 và idle timeout 10 giây để so sánh riêng maximum pool size. Production mặc định min-idle=1 và idle timeout 5 phút nhằm giữ kết nối qua các khoảng nghỉ ngắn. Cần đo lại trên AWS với cấu hình production. Các giới hạn LLM và auth vẫn có hiệu lực tương ứng với cấu hình môi trường.
+
+#### Chạy các mức VU
+
 `performance-local.ps1` chạy từng mức VU riêng biệt với cùng tập API, dữ liệu và thời gian đo. Trong mỗi lượt, một VU gửi một thao tác, đợi phản hồi, nghỉ mặc định 1 giây rồi tiếp tục. Với checkout, thao tác gồm hai request song song. Tổng request/giây phụ thuộc vào thời gian phản hồi; VU là người dùng ảo đang hoạt động đồng thời.
 
 | Mức | VU đo lần lượt | Thời gian mỗi mức | Mục tiêu |

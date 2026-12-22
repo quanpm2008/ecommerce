@@ -22,10 +22,11 @@ x-health: &health
 x-jvm: &jvm
   # No container memory limit is set, so size the heap explicitly (11 JVMs and OpenSearch share the VM).
   JAVA_OPTS: ${JAVA_OPTS:--Xms64m -Xmx384m -XX:+UseSerialGC}
-  # Connections per service. Every service shares one PostgreSQL, whose connection limit is small on a hosted plan
-  # (NFR-PERF-09: 5-15 per service), and Hikari's own default keeps 10 open per service even when idle.
+  # Connections per service (NFR-PERF-09). Allocate more to hot paths below; size the full connection budget for the DB.
+  # An explicit DB_POOL_SIZE overrides the default for all services without a service-specific override.
   SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${DB_POOL_SIZE:-5}
   SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: ${DB_MIN_IDLE:-1}
+  SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT: ${DB_POOL_IDLE_TIMEOUT:-300000}
 
 services:
   discovery-service:
@@ -50,6 +51,7 @@ services:
     stop_grace_period: 30s
     environment:
       <<: *jvm
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${CART_DB_POOL_SIZE:-${DB_POOL_SIZE:-6}}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
       <<: *health
@@ -77,6 +79,7 @@ services:
     stop_grace_period: 30s
     environment:
       <<: *jvm
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${FINANCE_DB_POOL_SIZE:-${DB_POOL_SIZE:-5}}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8082/actuator/health"]
       <<: *health
@@ -90,6 +93,7 @@ services:
     stop_grace_period: 30s
     environment:
       <<: *jvm
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${IDENTITY_DB_POOL_SIZE:-${DB_POOL_SIZE:-8}}
       # Without a fixed key every restart (so every deploy) signs everyone out.
       IDENTITY_TOKEN_SIGNING_KEY: ${IDENTITY_TOKEN_SIGNING_KEY:?Set IDENTITY_TOKEN_SIGNING_KEY (PKCS#8 PEM RSA key)}
       IDENTITY_ALLOWED_ORIGINS: ${PUBLIC_APP_ORIGIN}
@@ -111,6 +115,7 @@ services:
     stop_grace_period: 30s
     environment:
       <<: *jvm
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${NOTIFICATION_DB_POOL_SIZE:-${DB_POOL_SIZE:-5}}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8084/actuator/health"]
       <<: *health
@@ -124,6 +129,7 @@ services:
     stop_grace_period: 30s
     environment:
       <<: *jvm
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${ORDER_DB_POOL_SIZE:-${DB_POOL_SIZE:-10}}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8085/actuator/health"]
       <<: *health
@@ -137,6 +143,7 @@ services:
     stop_grace_period: 30s
     environment:
       <<: *jvm
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${PAYMENT_DB_POOL_SIZE:-${DB_POOL_SIZE:-6}}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8086/actuator/health"]
       <<: *health
@@ -163,6 +170,7 @@ services:
     stop_grace_period: 30s
     environment:
       <<: *jvm
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${PRODUCT_DB_POOL_SIZE:-${DB_POOL_SIZE:-12}}
       PRODUCT_MEDIA_PUBLIC_ENDPOINT: ${PUBLIC_MEDIA_ORIGIN}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8087/actuator/health"]
@@ -177,6 +185,7 @@ services:
     stop_grace_period: 30s
     environment:
       <<: *jvm
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${ASSISTANT_DB_POOL_SIZE:-${DB_POOL_SIZE:-5}}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8088/actuator/health"]
       <<: *health
