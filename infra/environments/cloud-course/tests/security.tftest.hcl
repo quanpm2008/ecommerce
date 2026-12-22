@@ -4,6 +4,7 @@ mock_provider "aws" {
   mock_data "aws_ami" { defaults = { id = "ami-0123456789abcdef0" } }
   mock_data "aws_rds_engine_version" { defaults = { version = "16.6" } }
   mock_resource "aws_sns_topic" { defaults = { arn = "arn:aws:sns:ap-southeast-1:123456789012:operations" } }
+  mock_resource "aws_sqs_queue" { defaults = { arn = "arn:aws:sqs:ap-southeast-1:123456789012:ecommerce-cloud-course-checkout-expiry", url = "https://sqs.ap-southeast-1.amazonaws.com/123456789012/ecommerce-cloud-course-checkout-expiry" } }
   mock_resource "aws_s3_bucket" { defaults = { arn = "arn:aws:s3:::mock-bucket", bucket_regional_domain_name = "mock-bucket.s3.ap-southeast-1.amazonaws.com" } }
   mock_resource "aws_iam_openid_connect_provider" { defaults = { arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com" } }
   mock_resource "aws_cloudfront_origin_access_control" { defaults = { id = "E1234567890" } }
@@ -234,6 +235,16 @@ run "enabled_fargate_service_inventory" {
       ])
     ])
     error_message = "Application deployment with observability disabled must retain standard app containers and must not instrument or provision collectors."
+  }
+  assert {
+    condition = (
+      aws_sqs_queue.checkout_expiry.sqs_managed_sse_enabled &&
+      !endswith(aws_sqs_queue.checkout_expiry.name, ".fifo") &&
+      one([for env in one([for c in jsondecode(aws_ecs_task_definition.application["order-service"].container_definitions) : c if c.name == "order-service"]).environment : env.value if env.name == "ORDER_CHECKOUT_DELIVERY_ENABLED"]) == "true" &&
+      one([for env in one([for c in jsondecode(aws_ecs_task_definition.application["order-service"].container_definitions) : c if c.name == "order-service"]).environment : env.value if env.name == "ORDER_CHECKOUT_DELIVERY_QUEUE_URL"]) == aws_sqs_queue.checkout_expiry.url &&
+      length([for s in jsondecode(aws_iam_role_policy.task_permissions["order-service"].policy).Statement : s if s.Effect == "Allow" && contains(s.Resource, aws_sqs_queue.checkout_expiry.arn)]) == 1
+    )
+    error_message = "Checkout expiry must use an encrypted Standard SQS queue scoped exclusively to order-service."
   }
 }
 run "observability_enabled_all_services" {

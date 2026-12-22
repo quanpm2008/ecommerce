@@ -619,6 +619,21 @@ for December 22–27. Public opening is not part of this trial.
   ALB/public IPv4/storage/retained images and logs remain billable while compute
   is stopped; RDS automatically starts after seven stopped days.
 
+### SQS checkout delivery — 2026-12-22
+
+- Owner requested provisioning SQS and enabling `order-service` checkout
+  delivery so checkouts create live `payment-simulator` links.
+- Added encrypted Standard SQS queue `ecommerce-cloud-course-checkout-expiry`
+  (`sqs_managed_sse_enabled = true`), scoped least-privilege SQS permissions
+  exclusively to `order-service` task role, and merged
+  `ORDER_CHECKOUT_DELIVERY_{ENABLED,REGION,QUEUE_URL}` onto `order-service`
+  in `ecs.tf` (leaving the other 8 services untouched). Terraform tests 20/20.
+- Completed 15:01Z via `.terraform/operator-sqs-checkout.NPRRUJ/sqs-checkout.plan`
+  (`2 added, 2 changed, 1 destroyed`) under operator lock, then released lock
+  and saved `outputs.json`. `order-service:13` reached `PRIMARY`/`COMPLETED`
+  (1/1 running); live logs confirmed `POST /internal/v1/payments/checkouts/{id}/provider-session`
+  returned `200` and SQS recorded the delayed expiry message.
+
 ### Demo rate limits — 2026-12-22
 
 - Owner requested Gateway sensitive/general 600/60000 and Identity register/login

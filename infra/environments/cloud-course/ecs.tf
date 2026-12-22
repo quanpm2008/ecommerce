@@ -162,6 +162,14 @@ resource "aws_iam_role_policy" "task_execution" {
     )
   })
 }
+resource "aws_sqs_queue" "checkout_expiry" {
+  name                       = "${local.name}-checkout-expiry"
+  sqs_managed_sse_enabled    = true
+  visibility_timeout_seconds = 30
+  message_retention_seconds  = 86400
+  receive_wait_time_seconds  = 1
+}
+
 resource "aws_iam_role_policy" "task_permissions" {
   for_each = local.enable_ecs ? local.application_services : {}
   name     = "ecs-runtime"
@@ -184,6 +192,9 @@ resource "aws_iam_role_policy" "task_permissions" {
           product-service = [
             { Effect = "Allow", Action = ["s3:ListBucket"], Resource = [aws_s3_bucket.media.arn] },
             { Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject"], Resource = ["${aws_s3_bucket.media.arn}/tmp/product_media/*", "${aws_s3_bucket.media.arn}/tmp/review_media/*"] }
+          ]
+          order-service = [
+            { Effect = "Allow", Action = ["sqs:SendMessage", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility"], Resource = [aws_sqs_queue.checkout_expiry.arn] }
           ]
         } : permissions if each.key == service
       ])
@@ -213,6 +224,11 @@ resource "aws_ecs_task_definition" "application" {
     command    = concat([file("${path.module}/../../aws/fargate-entrypoint.sh"), "--", file("${path.module}/../../aws/start-service.sh"), "java"], var.enable_observability && container_name != "payment-simulator" ? ["-javaagent:/opt/otel/aws-opentelemetry-agent.jar"] : [], ["-jar", "/app/app.jar"])
     environment = [for key, value in merge(
       local.runtime_environment[container_name],
+      container_name == "order-service" ? {
+        ORDER_CHECKOUT_DELIVERY_ENABLED   = "true"
+        ORDER_CHECKOUT_DELIVERY_REGION    = local.region
+        ORDER_CHECKOUT_DELIVERY_QUEUE_URL = aws_sqs_queue.checkout_expiry.url
+      } : {},
       container_name != "payment-simulator" ? {
         SPRING_PROFILES_INCLUDE = "observability-json"
         SPRING_MAIN_BANNER_MODE = "off"
