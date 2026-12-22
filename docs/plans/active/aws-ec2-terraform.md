@@ -619,6 +619,114 @@ for December 22–27. Public opening is not part of this trial.
   ALB/public IPv4/storage/retained images and logs remain billable while compute
   is stopped; RDS automatically starts after seven stopped days.
 
+### OTEL sanitizer & CWAgent fix — 2026-12-22
+
+- Diagnosed `ConnectException: Failed to connect to /127.0.0.1:4318` across all
+  9 ECS services: `otel-sanitizer` exited immediately with code 1 due to
+  `permission denied` reading `/etc/otelcol-contrib/config.yaml` as non-root.
+  Also found `cwagent` `AccessDeniedException` on `/aws/service-events/{svc}`.
+- Fixed `COPY --chmod=0444` in `infra/aws/observability/{sanitizer,cwagent}/Dockerfile`,
+  rebuilt and validated non-root config readability locally, and pushed
+  `observability-sanitizer:chmod-fix-20261222` (`sha256:e6cb9d96afdb267294e9fb7a52ef1c4204b3dfa0e2adc3fd9b9844a3ae014cd9`).
+- Added 7-day `/aws/service-events/{service}` log groups + task IAM write
+  permissions and `startPeriod = 180` for `discovery`, `product`, and `cart`
+  in `ecs.tf`. Terraform tests 20/20.
+- Applied via `.terraform/operator-otel-fix.j83fn3/` under operator lock,
+  released lock, and verified `otel-sanitizer` `RUNNING` with zero
+  `127.0.0.1:4318` connection errors and zero `AccessDeniedException` errors.
+
+### ECS Fargate Auto Scaling — 2026-12-22
+
+- Owner approved Target Tracking Auto Scaling for the five stateless hot-path
+  services (`gateway-service` 1–3, `product-service` 1–3, `order-service` 1–2,
+  `identity-service` 1–2, `cart-service` 1–2) in `ecs-autoscaling.tf`,
+  excluding single-replica `discovery-service` and `payment-service`
+  (co-located `payment-simulator`). Peak DB pool stays <= 65 connections on
+  `db.t4g.small`.
+- Updated `scripts/aws/lifecycle.py` to suspend scaling before `desiredCount=0`
+  on `stop` and resume after `running=1` on `start`. Terraform tests 20/20,
+  `test_lifecycle.py` 15/15.
+- Completed 15:48Z via `.terraform/operator-autoscaling.etbNjs/autoscaling.plan`
+  (`14 added, 0 changed, 0 destroyed`) under operator lock, then released lock
+  and saved `outputs.json`. Verified 5 live scalable targets and 9 Target
+  Tracking policies on AWS without restarting any running task.
+
+### SQS checkout delivery — 2026-12-22
+
+- Owner requested provisioning SQS and enabling `order-service` checkout
+  delivery so checkouts create live `payment-simulator` links.
+- Added encrypted Standard SQS queue `ecommerce-cloud-course-checkout-expiry`
+  (`sqs_managed_sse_enabled = true`), scoped least-privilege SQS permissions
+  exclusively to `order-service` task role, and merged
+  `ORDER_CHECKOUT_DELIVERY_{ENABLED,REGION,QUEUE_URL}` onto `order-service`
+  in `ecs.tf` (leaving the other 8 services untouched). Terraform tests 20/20.
+- Completed 15:01Z via `.terraform/operator-sqs-checkout.NPRRUJ/sqs-checkout.plan`
+  (`2 added, 2 changed, 1 destroyed`) under operator lock, then released lock
+  and saved `outputs.json`. `order-service:13` reached `PRIMARY`/`COMPLETED`
+  (1/1 running); live logs confirmed `POST /internal/v1/payments/checkouts/{id}/provider-session`
+  returned `200` and SQS recorded the delayed expiry message.
+
+### Demo rate limits — 2026-12-22
+
+- Owner requested Gateway sensitive/general 600/60000 and Identity register/login
+  300/600 with existing windows. Scope: Gateway and Identity on Fargate, not
+  CloudFront or API Gateway. Identity cold starts took up to 147s; use a 180s
+  container start period without changing health probes.
+- Use `.terraform/operator-limits.dELu9H/` with the checkout inputs. Preserve
+  Order revision, lease, original release proof and pending checkout warning.
+  Roll back via previous rate limits and a reviewed two-service plan.
+- Completed 14:46Z. Applied saved `limits.plan` (2 added, 2 changed, 2
+  destroyed) under operator lock, then released lock and saved `outputs.json`.
+  `gateway-service:12` and `identity-service:12` reached `PRIMARY`/`COMPLETED`
+  (1/1 running) with all 9 ECS services stable and the 4 `*_RATE_LIMIT_*` env
+  vars verified on the active task definitions; live CloudFront smoke checks
+  `GET /api/v1/categories` and `GET /api/v1/products` returned 200.
+
+### Checkout credential repair — 2026-12-22
+
+- Trace `6b2a78cf5fcea3d3b20d0fd4d2082de1`: Finance commission returned 401
+  before Order commit. The historic Order outbound parameter is already used
+  by Finance → Order. A temporary SSM change made both directions equal;
+  restored Finance inbound v1 as v3 and redeployed Finance.
+- Owner approved an Order-only task revision and scoped execution-role read.
+  Use `.terraform/operator-checkout.r9ZIzc/checkout.tfvars.json` plus CloudFront
+  profile; keep original release proof, lease and shutdown deadline. Start
+  requires a fresh release after this revision. Roll back with the previous
+  frontend inputs and a reviewed Order-only plan, never by merging tokens.
+- Order revision 11 rolled back: ECS stopped cold starts after ~88s while
+  observed JVM startup took 131–139s. Revision 12 with 180s start period
+  completed; nine services stable. Bootstrap tests 7/7, Terraform tests 20/20.
+  Live request `d6d27463-03a6-4bb0-a4fd-4398ea88a99a` returned 202, Finance 200.
+- Owner explicitly deferred SQS. Delivery remains disabled; test checkout
+  AWAITING_PAYMENT/NONE, no link, one unit reserved (20 → 19). Private
+  `smoke-state.json` in the checkout work directory identifies the session.
+  Resolve pending work before confirming no in-flight checkouts.
+
+### Storefront cutover — 2026-12-22
+
+- Owner approved release of frontend `e095363` from `quanpm2008/ecommerce-frontend`
+  on the existing API distribution and a main-only OIDC publisher via unmerged
+  PR. Independent private S3 bucket, signed reads, assets cached, uncached
+  index and unchanged private ALB for API/payment. No compute restart.
+- Working directory `.terraform/operator-frontend.6ex7AU/`. Existing lease and
+  manual shutdown remain binding. Gross USD 46.70 plus the full original
+  six-day USD 90 allowance with 10% contingency and USD 3 for frontend gives
+  USD 148.70 rounded to 149 for low traffic. Recheck spend before extensions.
+- Check live distribution ETag against state, hold operator lock, review
+  saved plans without refreshing the intentionally absent maintenance rule.
+  Provision with `serve_frontend=false`, upload build before enabling. Reject
+  changes outside frontend resources, forecast and in-place distribution.
+  Roll back routing with `serve_frontend=false`, preserving bucket versions.
+- Completed 12:46Z. Provisioned ten new resources then updated only distribution
+  `E3EZUGBYFRSXAZ` in place. Direct bucket read 403. Browser rendered categories,
+  login and the existing simulator receipt. Products 200 with empty data, cart
+  401, hostile Origin 403, private paths 404. Nine ECS services stable. Lock
+  released and canonical outputs updated. [Frontend PR #4](https://github.com/quanpm2008/ecommerce-frontend/pull/4)
+  merged as `4e46f0b`. The initial upload used its publisher locally. After
+  matching the IAM trust policy to GitHub's immutable main-branch subject,
+  [attempt 2](https://github.com/quanpm2008/ecommerce-frontend/actions/runs/51062120432/attempts/2)
+  passed OIDC authentication, S3 publication and CloudFront invalidation.
+
 ### Six-day backend startup — 2026-12-22 local
 
 - User approved six days from 2026-12-21 18:21:44Z with manual shutdown by

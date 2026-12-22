@@ -1,0 +1,23 @@
+[
+  { "name": "status", "description": "Đang chạy gì trên AWS, kế hoạch nào chờ duyệt" },
+  {
+    "name": "promote",
+    "description": "Lập kế hoạch deploy lên AWS (chưa thay đổi gì, chờ /confirm)",
+    "options": [
+      { "type": 3, "name": "commit", "description": "Mã commit trên main; bỏ trống = bản build đạt mới nhất" },
+      { "type": 3, "name": "services", "description": "changed (mặc định), all, hoặc danh sách: order-service,cart-service" },
+      { "type": 5, "name": "migrations", "description": "Cho phép migration mới (rollback không hoàn tác được database)" }
+    ]
+  },
+  {
+    "name": "confirm",
+    "description": "Duyệt một kế hoạch: deploy thật lên AWS",
+    "options": [{ "type": 4, "name": "plan", "description": "Số kế hoạch trong tin nhắn", "required": true, "min_value": 1 }]
+  },
+  {
+    "name": "cancel",
+    "description": "Bỏ một kế hoạch chưa duyệt",
+    "options": [{ "type": 4, "name": "plan", "description": "Số kế hoạch trong tin nhắn", "required": true, "min_value": 1 }]
+  },
+  { "name": "rollback", "description": "Lập kế hoạch đưa AWS về trước lần deploy gần nhất (chờ /confirm)" }
+]

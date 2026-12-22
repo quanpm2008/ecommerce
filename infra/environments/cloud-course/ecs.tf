@@ -94,6 +94,12 @@ resource "aws_cloudwatch_log_group" "application_signals" {
   retention_in_days = 7
 }
 
+resource "aws_cloudwatch_log_group" "service_events" {
+  for_each          = var.enable_observability ? local.application_services : {}
+  name              = "/aws/service-events/${each.key}"
+  retention_in_days = 7
+}
+
 resource "aws_service_discovery_private_dns_namespace" "application" {
   name        = "ecommerce.internal"
   description = "Private ECS task discovery"
@@ -162,6 +168,14 @@ resource "aws_iam_role_policy" "task_execution" {
     )
   })
 }
+resource "aws_sqs_queue" "checkout_expiry" {
+  name                       = "${local.name}-checkout-expiry"
+  sqs_managed_sse_enabled    = true
+  visibility_timeout_seconds = 30
+  message_retention_seconds  = 86400
+  receive_wait_time_seconds  = 1
+}
+
 resource "aws_iam_role_policy" "task_permissions" {
   for_each = local.enable_ecs ? local.application_services : {}
   name     = "ecs-runtime"
@@ -172,7 +186,7 @@ resource "aws_iam_role_policy" "task_permissions" {
       [{ Sid = "NeverAccessTerraformState", Effect = "Deny", Action = "s3:*", Resource = ["arn:aws:s3:::${local.state_bucket}", "arn:aws:s3:::${local.state_bucket}/*"] }],
       [for statement in [
         { Effect = "Allow", Action = ["xray:PutTraceSegments", "xray:PutTelemetryRecords"], Resource = "*" },
-        { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = try("${aws_cloudwatch_log_group.application_signals[0].arn}:*", null) },
+        { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = compact([try("${aws_cloudwatch_log_group.application_signals[0].arn}:*", null), try("${aws_cloudwatch_log_group.service_events[each.key].arn}:*", null)]) },
         { Effect = "Allow", Action = ["cloudwatch:PutMetricData"], Resource = "*", Condition = { StringEquals = { "cloudwatch:namespace" = ["ApplicationSignals", "CWAgent"] } } }
       ] : statement if var.enable_observability],
       flatten([
@@ -184,6 +198,9 @@ resource "aws_iam_role_policy" "task_permissions" {
           product-service = [
             { Effect = "Allow", Action = ["s3:ListBucket"], Resource = [aws_s3_bucket.media.arn] },
             { Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject"], Resource = ["${aws_s3_bucket.media.arn}/tmp/product_media/*", "${aws_s3_bucket.media.arn}/tmp/review_media/*"] }
+          ]
+          order-service = [
+            { Effect = "Allow", Action = ["sqs:SendMessage", "sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility"], Resource = [aws_sqs_queue.checkout_expiry.arn] }
           ]
         } : permissions if each.key == service
       ])
@@ -199,6 +216,8 @@ resource "aws_ecs_task_definition" "application" {
   memory                   = var.enable_observability ? local.instrumented_task_memory[each.key] : each.value.memory
   task_role_arn            = aws_iam_role.task[each.key].arn
   execution_role_arn       = aws_iam_role.task_execution[each.key].arn
+  # Services may still run the previous revision (see ignore_changes below): keep it registered when this one replaces it.
+  skip_destroy = true
   runtime_platform {
     operating_system_family = "LINUX"
     cpu_architecture        = "X86_64"
@@ -213,6 +232,11 @@ resource "aws_ecs_task_definition" "application" {
     command    = concat([file("${path.module}/../../aws/fargate-entrypoint.sh"), "--", file("${path.module}/../../aws/start-service.sh"), "java"], var.enable_observability && container_name != "payment-simulator" ? ["-javaagent:/opt/otel/aws-opentelemetry-agent.jar"] : [], ["-jar", "/app/app.jar"])
     environment = [for key, value in merge(
       local.runtime_environment[container_name],
+      container_name == "order-service" ? {
+        ORDER_CHECKOUT_DELIVERY_ENABLED   = "true"
+        ORDER_CHECKOUT_DELIVERY_REGION    = local.region
+        ORDER_CHECKOUT_DELIVERY_QUEUE_URL = aws_sqs_queue.checkout_expiry.url
+      } : {},
       container_name != "payment-simulator" ? {
         SPRING_PROFILES_INCLUDE = "observability-json"
         SPRING_MAIN_BANNER_MODE = "off"
@@ -228,7 +252,23 @@ resource "aws_ecs_task_definition" "application" {
     secrets = [for key, arn in (container_name == "payment-simulator" ? try(var.runtime_secret_arns["payment-simulator"], {}) : try(var.runtime_secret_arns[container_name], {})) : { name = container_name == "payment-simulator" ? key : local.runtime_secret_environment[container_name][key], valueFrom = arn }]
     portMappings = [{ containerPort = container_name == "payment-simulator" ? 8089 : local.application_services[each.key].port, protocol = "tcp" }]
     stopTimeout = 60
-    healthCheck = { command = ["CMD-SHELL", container_name == "payment-simulator" ? "curl -fsS http://127.0.0.1:8089/__sim/health || exit 1" : "curl -fsS http://127.0.0.1:${local.application_services[each.key].port}/actuator/health || exit 1"], interval = 10, timeout = 3, retries = 3, startPeriod = container_name == "payment-simulator" ? 30 : (contains(["payment-service", "finance-service", "notification-service"], each.key) ? 120 : 60) }
+    healthCheck = {
+      command  = ["CMD-SHELL", container_name == "payment-simulator" ? "curl -fsS http://127.0.0.1:8089/__sim/health || exit 1" : "curl -fsS http://127.0.0.1:${local.application_services[each.key].port}/actuator/health || exit 1"]
+      interval = 10
+      timeout  = 3
+      retries  = 3
+      startPeriod = lookup({
+        payment-simulator    = 30
+        discovery-service    = 180
+        product-service      = 180
+        cart-service         = 300
+        identity-service     = 180
+        order-service        = 180
+        payment-service      = 120
+        finance-service      = 120
+        notification-service = 300
+      }, container_name, 60)
+    }
     logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.service[container_name].name, awslogs-region = local.region, awslogs-stream-prefix = "ecs" } }
   }], [for kind, collector in (var.enable_observability ? local.collector_kinds : {}) : {
     name      = collector.name
@@ -281,5 +321,7 @@ resource "aws_ecs_service" "application" {
     registry_arn = aws_service_discovery_service.application[each.key].arn
   }
   depends_on = [aws_lb_listener_rule.maintenance, aws_lb_listener_rule.api, aws_lb_listener_rule.pay_get, aws_lb_listener_rule.pay_post, aws_lb_listener_rule.cloudfront_maintenance, aws_lb_listener_rule.cloudfront_api, aws_lb_listener_rule.cloudfront_pay_get, aws_lb_listener_rule.cloudfront_pay_post, aws_cloudfront_vpc_origin.edge, aws_apigatewayv2_vpc_link.edge, aws_apigatewayv2_stage.edge]
-  lifecycle { ignore_changes = [desired_count] }
+  # The backend CD (.github/workflows/deploy.yml) rolls out new images, so Terraform must not put a service back on its
+  # own revision. A changed task definition reaches the services through scripts/aws/deploy.py.
+  lifecycle { ignore_changes = [desired_count, task_definition] }
 }

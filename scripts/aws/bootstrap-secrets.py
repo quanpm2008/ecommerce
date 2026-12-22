@@ -72,7 +72,8 @@ SHARED = (
     ("cart-service:cart.product-token", "product-service:product.internal.tokens.cart"),
     ("order-service:order.cart.service-token", "cart-service:cart.internal.order-token", "cart-service:cart.order-token", "order-service:order.internal.tokens.cart"),
     ("order-service:order.payment.service-token", "payment-service:payment.order.credential", "payment-service:payment.internal.order-token", "order-service:order.internal.tokens.payment"),
-    ("order-service:order.finance.service-token", "finance-service:finance.order.credential", "order-service:order.internal.tokens.finance"),
+    ("order-service:order.finance.service-token", "finance-service:finance.internal.tokens.order"),
+    ("finance-service:finance.order.credential", "order-service:order.internal.tokens.finance"),
     ("payment-service:payment.internal.finance-token", "finance-service:finance.payment.credential"),
     ("product-service:product.notification.service-token", "notification-service:notification.internal.clients.product-service"),
     ("identity-service:identity.obligations.service-token", "notification-service:notification.internal.clients.identity-service"),
@@ -225,6 +226,15 @@ def main() -> int:
                     if prior:
                         value_by_key[alias] = prior[0]
                         arn_by_key[alias] = prior[1]
+        # Legacy bootstrap stored Finance -> Order at the Order outbound path
+        # and created a separate Finance inbound parameter. Preserve both ARNs.
+        outbound = "order-service:order.finance.service-token"
+        inbound = "finance-service:finance.internal.tokens.order"
+        reverse = "order-service:order.internal.tokens.finance"
+        if (outbound in arn_by_key and inbound in arn_by_key
+                and reverse not in arn_by_key and "finance-service:finance.order.credential" not in arn_by_key):
+            arn_by_key[reverse] = arn_by_key.pop(outbound)
+            value_by_key[reverse] = value_by_key.pop(outbound)
         # Resolve connected caller/callee aliases together, so a credential shared by
         # multiple routes is generated once and checked for disagreement before writes.
         parent = {f"{service}:{key}": f"{service}:{key}" for service, keys in SERVICES.items() for key in keys}

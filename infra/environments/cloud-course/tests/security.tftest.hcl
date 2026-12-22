@@ -4,7 +4,11 @@ mock_provider "aws" {
   mock_data "aws_ami" { defaults = { id = "ami-0123456789abcdef0" } }
   mock_data "aws_rds_engine_version" { defaults = { version = "16.6" } }
   mock_resource "aws_sns_topic" { defaults = { arn = "arn:aws:sns:ap-southeast-1:123456789012:operations" } }
-  mock_resource "aws_s3_bucket" { defaults = { arn = "arn:aws:s3:::mock-bucket" } }
+  mock_resource "aws_sqs_queue" { defaults = { arn = "arn:aws:sqs:ap-southeast-1:123456789012:ecommerce-cloud-course-checkout-expiry", url = "https://sqs.ap-southeast-1.amazonaws.com/123456789012/ecommerce-cloud-course-checkout-expiry" } }
+  mock_resource "aws_s3_bucket" { defaults = { arn = "arn:aws:s3:::mock-bucket", bucket_regional_domain_name = "mock-bucket.s3.ap-southeast-1.amazonaws.com" } }
+  mock_resource "aws_iam_openid_connect_provider" { defaults = { arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com" } }
+  mock_resource "aws_cloudfront_origin_access_control" { defaults = { id = "E1234567890" } }
+  mock_resource "aws_cloudfront_function" { defaults = { arn = "arn:aws:cloudfront::123456789012:function/test-spa" } }
   mock_resource "aws_security_group" { defaults = { id = "sg-00000000000000001" } }
   mock_resource "aws_instance" { defaults = { id = "i-0123456789abcdef0" } }
   mock_resource "aws_ecs_task_definition" { defaults = { arn = "arn:aws:ecs:ap-southeast-1:123456789012:task-definition/mock:1" } }
@@ -208,7 +212,7 @@ run "enabled_fargate_service_inventory" {
     error_message = "The enabled application release defines nine ECS services and ten app containers, with simulator co-located in payment."
   }
   assert {
-    condition = alltrue([for key, service in aws_ecs_service.application : service.task_definition == aws_ecs_task_definition.application[key].arn])
+    condition = alltrue([for key, service in aws_ecs_service.application : service.task_definition == aws_ecs_task_definition.application[key].arn]) && alltrue([for task in aws_ecs_task_definition.application : task.skip_destroy])
     error_message = "Each ECS service must launch its matching immutable task definition."
   }
   assert {
@@ -231,6 +235,26 @@ run "enabled_fargate_service_inventory" {
       ])
     ])
     error_message = "Application deployment with observability disabled must retain standard app containers and must not instrument or provision collectors."
+  }
+  assert {
+    condition = (
+      aws_sqs_queue.checkout_expiry.sqs_managed_sse_enabled &&
+      !endswith(aws_sqs_queue.checkout_expiry.name, ".fifo") &&
+      one([for env in one([for c in jsondecode(aws_ecs_task_definition.application["order-service"].container_definitions) : c if c.name == "order-service"]).environment : env.value if env.name == "ORDER_CHECKOUT_DELIVERY_ENABLED"]) == "true" &&
+      one([for env in one([for c in jsondecode(aws_ecs_task_definition.application["order-service"].container_definitions) : c if c.name == "order-service"]).environment : env.value if env.name == "ORDER_CHECKOUT_DELIVERY_QUEUE_URL"]) == aws_sqs_queue.checkout_expiry.url &&
+      length([for s in jsondecode(aws_iam_role_policy.task_permissions["order-service"].policy).Statement : s if s.Effect == "Allow" && contains(s.Resource, aws_sqs_queue.checkout_expiry.arn)]) == 1
+    )
+    error_message = "Checkout expiry must use an encrypted Standard SQS queue scoped exclusively to order-service."
+  }
+  assert {
+    condition = (
+      toset(keys(aws_appautoscaling_target.ecs)) == toset(["gateway-service", "product-service", "order-service", "identity-service", "cart-service"]) &&
+      alltrue([for t in aws_appautoscaling_target.ecs : t.min_capacity == 1 && t.max_capacity <= 3]) &&
+      aws_appautoscaling_policy.ecs_cpu["order-service"].target_tracking_scaling_policy_configuration[0].scale_out_cooldown >= 180 &&
+      aws_appautoscaling_policy.ecs_cpu["identity-service"].target_tracking_scaling_policy_configuration[0].scale_out_cooldown >= 180 &&
+      length(aws_appautoscaling_policy.gateway_alb_requests) == 1
+    )
+    error_message = "ECS auto scaling must cover only the five stateless hot-path services, exclude discovery/payment, bound max_capacity<=3, and respect slow JVM cold-start cooldowns."
   }
 }
 run "observability_enabled_all_services" {
@@ -384,8 +408,48 @@ run "cloudfront_private_api_edge_contract" {
     retain_legacy_simulator_volume = false
   }
   assert {
-    condition = length(aws_cloudfront_distribution.edge[0].origin) == 1 && one(one(aws_cloudfront_distribution.edge[0].origin).vpc_origin_config).vpc_origin_id == aws_cloudfront_vpc_origin.edge[0].id && one(aws_cloudfront_distribution.edge[0].viewer_certificate).cloudfront_default_certificate && one(aws_cloudfront_distribution.edge[0].default_cache_behavior).viewer_protocol_policy == "redirect-to-https" && one(aws_cloudfront_distribution.edge[0].default_cache_behavior).allowed_methods == toset(["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]) && one(aws_cloudfront_distribution.edge[0].default_cache_behavior).cache_policy_id == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" && one(aws_cloudfront_distribution.edge[0].default_cache_behavior).origin_request_policy_id == "b689b0a8-53d0-40ab-baf2-68738e2966ac" && toset([for response in aws_cloudfront_distribution.edge[0].custom_error_response : response.error_code]) == toset([400, 403, 404, 405, 414, 500, 501, 502, 503, 504]) && alltrue([for response in aws_cloudfront_distribution.edge[0].custom_error_response : response.error_caching_min_ttl == 0])
-    error_message = "CloudFront must use its default HTTPS cert, allow API methods, forward all viewer inputs and disable caching."
+    condition = (
+      length(aws_cloudfront_distribution.edge[0].origin) == 2 &&
+      one([for origin in aws_cloudfront_distribution.edge[0].origin : one(origin.vpc_origin_config).vpc_origin_id if origin.origin_id == "private-alb"]) == aws_cloudfront_vpc_origin.edge[0].id &&
+      one(aws_cloudfront_distribution.edge[0].viewer_certificate).cloudfront_default_certificate &&
+      toset([for behavior in aws_cloudfront_distribution.edge[0].ordered_cache_behavior : behavior.path_pattern if behavior.target_origin_id == "private-alb"]) == toset(["/api/*", "/pay/*"]) &&
+      alltrue([for behavior in aws_cloudfront_distribution.edge[0].ordered_cache_behavior :
+        behavior.viewer_protocol_policy == "redirect-to-https" && (
+          behavior.target_origin_id == "private-alb" ? (
+            behavior.allowed_methods == toset(["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]) &&
+            behavior.cache_policy_id == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" &&
+            behavior.origin_request_policy_id == "b689b0a8-53d0-40ab-baf2-68738e2966ac"
+          ) : behavior.path_pattern == "/assets/*" && behavior.cache_policy_id == "658327ea-f89d-4fab-a63d-7e88639e58f6"
+        )
+      ]) &&
+      toset([for response in aws_cloudfront_distribution.edge[0].custom_error_response : response.error_code]) == toset([400, 403, 404, 405, 414, 500, 501, 502, 503, 504]) &&
+      alltrue([for response in aws_cloudfront_distribution.edge[0].custom_error_response : response.error_caching_min_ttl == 0 && response.response_page_path == null])
+    )
+    error_message = "API and payment must retain private, uncached HTTPS routing without SPA error substitution."
+  }
+  assert {
+    condition = (
+      one(aws_cloudfront_distribution.edge[0].default_cache_behavior).target_origin_id == "frontend" &&
+      one(aws_cloudfront_distribution.edge[0].default_cache_behavior).viewer_protocol_policy == "redirect-to-https" &&
+      one(aws_cloudfront_distribution.edge[0].default_cache_behavior).allowed_methods == toset(["GET", "HEAD"]) &&
+      one(aws_cloudfront_distribution.edge[0].default_cache_behavior).cache_policy_id == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad" &&
+      one([for origin in aws_cloudfront_distribution.edge[0].origin : origin.origin_access_control_id if origin.origin_id == "frontend"]) == aws_cloudfront_origin_access_control.frontend[0].id &&
+      aws_cloudfront_origin_access_control.frontend[0].signing_behavior == "always" &&
+      aws_s3_bucket_public_access_block.frontend[0].block_public_policy &&
+      aws_s3_bucket_public_access_block.frontend[0].restrict_public_buckets &&
+      jsondecode(aws_s3_bucket_policy.frontend[0].policy).Statement[1].Condition.StringEquals["AWS:SourceArn"] == aws_cloudfront_distribution.edge[0].arn
+    )
+    error_message = "Serve the SPA read-only over HTTPS through signed requests to a distribution-scoped private bucket."
+  }
+  assert {
+    condition = (
+      jsondecode(aws_iam_role.frontend_publisher[0].assume_role_policy).Statement[0].Condition.StringEquals == {
+        "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+        "token.actions.githubusercontent.com:sub" = "repo:quanpm2008@160835434/ecommerce-frontend@1434586768:ref:refs/heads/main"
+      } &&
+      toset(flatten([for statement in jsondecode(aws_iam_role_policy.frontend_publisher[0].policy).Statement : statement.Action])) == toset(["s3:ListBucket", "s3:PutObject", "cloudfront:CreateInvalidation", "cloudfront:GetInvalidation"])
+    )
+    error_message = "Only frontend main may publish objects and invalidate the distribution, without delete permissions."
   }
   assert {
     condition = aws_lb.edge[0].internal && length(aws_route53_zone.main) == 0 && length(aws_acm_certificate.edge) == 0 && length(aws_acm_certificate_validation.edge) == 0 && length(aws_route53_record.public) == 0 && length(aws_route53_record.validation) == 0 && length(aws_vpc_security_group_ingress_rule.public_edge) == 0 && length(aws_vpc_security_group_ingress_rule.cloudfront_edge) == 1 && aws_vpc_security_group_ingress_rule.cloudfront_edge[0].prefix_list_id == data.aws_ec2_managed_prefix_list.cloudfront_origin_facing[0].id && aws_vpc_security_group_ingress_rule.cloudfront_edge[0].from_port == 80
@@ -406,6 +470,24 @@ run "cloudfront_private_api_edge_contract" {
   assert {
     condition = local.observability_probe_enabled && length(aws_cloudwatch_metric_alarm.target) == 8 && length(aws_cloudwatch_composite_alarm.target_serving) == 8 && length(aws_cloudwatch_composite_alarm.elb_errors_serving) == 1 && length(aws_cloudwatch_metric_alarm.api_gateway_errors) == 0
     error_message = "CloudFront mode must retain ALB target health paging gated by expected-up, without API Gateway alarms."
+  }
+}
+run "cloudfront_before_first_upload" {
+  command = plan
+  variables {
+    access_mode     = "cloudfront"
+    domain_name     = null
+    frontend_origin = null
+    serve_frontend  = false
+  }
+  assert {
+    condition = (
+      length(aws_s3_bucket.frontend) == 1 &&
+      length(aws_cloudfront_distribution.edge[0].origin) == 1 &&
+      one(aws_cloudfront_distribution.edge[0].default_cache_behavior).target_origin_id == "private-alb" &&
+      length(aws_cloudfront_distribution.edge[0].ordered_cache_behavior) == 0
+    )
+    error_message = "Pre-upload and rollback must preserve the private API-only distribution and frontend bucket."
   }
 }
 run "reject_cloudfront_custom_domain_inputs" {

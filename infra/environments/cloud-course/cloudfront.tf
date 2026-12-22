@@ -1,3 +1,15 @@
+variable "serve_frontend" {
+  type        = bool
+  default     = true
+  description = "Set false to provision the private bucket before first upload or roll back to the API-only distribution."
+}
+
+locals {
+  backend_methods    = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+  caching_disabled   = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
+  viewer_except_host = "b689b0a8-53d0-40ab-baf2-68738e2966ac"
+}
+
 data "aws_ec2_managed_prefix_list" "cloudfront_origin_facing" {
   count = var.access_mode == "cloudfront" ? 1 : 0
   name  = "com.amazonaws.global.cloudfront.origin-facing"
@@ -34,14 +46,58 @@ resource "aws_cloudfront_distribution" "edge" {
     }
   }
 
+  dynamic "origin" {
+    for_each = var.serve_frontend ? [true] : []
+    content {
+      domain_name              = aws_s3_bucket.frontend[0].bucket_regional_domain_name
+      origin_id                = "frontend"
+      origin_access_control_id = aws_cloudfront_origin_access_control.frontend[0].id
+    }
+  }
+
+  dynamic "ordered_cache_behavior" {
+    for_each = var.serve_frontend ? ["/api/*", "/pay/*"] : []
+    content {
+      path_pattern             = ordered_cache_behavior.value
+      target_origin_id         = "private-alb"
+      viewer_protocol_policy   = "redirect-to-https"
+      allowed_methods          = local.backend_methods
+      cached_methods           = ["GET", "HEAD", "OPTIONS"]
+      cache_policy_id          = local.caching_disabled
+      origin_request_policy_id = local.viewer_except_host
+      compress                 = false
+    }
+  }
+
+  dynamic "ordered_cache_behavior" {
+    for_each = var.serve_frontend ? [true] : []
+    content {
+      path_pattern           = "/assets/*"
+      target_origin_id       = "frontend"
+      viewer_protocol_policy = "redirect-to-https"
+      allowed_methods        = ["GET", "HEAD"]
+      cached_methods         = ["GET", "HEAD"]
+      cache_policy_id        = "658327ea-f89d-4fab-a63d-7e88639e58f6"
+      compress               = true
+    }
+  }
+
   default_cache_behavior {
-    target_origin_id       = "private-alb"
-    viewer_protocol_policy = "redirect-to-https"
-    allowed_methods        = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
-    cached_methods         = ["GET", "HEAD", "OPTIONS"]
-    cache_policy_id        = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
-    origin_request_policy_id = "b689b0a8-53d0-40ab-baf2-68738e2966ac"
-    compress               = false
+    target_origin_id         = var.serve_frontend ? "frontend" : "private-alb"
+    viewer_protocol_policy   = "redirect-to-https"
+    allowed_methods          = var.serve_frontend ? ["GET", "HEAD"] : local.backend_methods
+    cached_methods           = var.serve_frontend ? ["GET", "HEAD"] : ["GET", "HEAD", "OPTIONS"]
+    cache_policy_id          = local.caching_disabled
+    origin_request_policy_id = var.serve_frontend ? null : local.viewer_except_host
+    compress                 = var.serve_frontend
+
+    dynamic "function_association" {
+      for_each = var.serve_frontend ? [true] : []
+      content {
+        event_type   = "viewer-request"
+        function_arn = aws_cloudfront_function.frontend[0].arn
+      }
+    }
   }
   dynamic "custom_error_response" {
     for_each = toset([400, 403, 404, 405, 414, 500, 501, 502, 503, 504])

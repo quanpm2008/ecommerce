@@ -3,12 +3,15 @@
 
 Usage: notify_discord.py pr      (end of ci.yml: the PR, what changed, each job's result, new migrations)
        notify_discord.py build   (end of build.yml: images pushed, smoke test, the tag to deploy)
+       notify_discord.py deploy  (end of deploy.yml: services updated, smoke test, rollback)
 
 Environment:
   DISCORD_WEBHOOK_URL  repository secret; empty = print the message and exit (fork PRs get no secrets)
   GITHUB_TOKEN         to read the PR, its files and commits
   NEEDS_JSON           ${{ toJSON(needs) }}: the result of every job this one waited for
   PR_NUMBER            pr mode
+  RELEASE              deploy mode: the commit deployed (empty for a rollback)
+  IS_PLAN, IS_ROLLBACK deploy mode: "true" for a dry run / a rollback; REQUESTED_BY: who asked for it
   RESULTS_DIR          job_result.py output, default "results"
   AREA_PREFIX          path prefix dropped before grouping changed files (frontend: "ecommerce-frontend/")
   DRY_RUN=1            print the payload instead of sending it
@@ -261,7 +264,51 @@ def build_embed(commit, results, needs):
                   "Tất cả đã đẩy lên GHCR" if not failed else "Lỗi: " + ", ".join(f"`{n}`" for n in failed))
     add_smoke_field(embed, smoke, "không chạy (build lỗi)")
     if status == "success":
-        add_field(embed, "Tag để deploy", f"`sha-{sha}`")
+        add_field(embed, "Deploy lên AWS (cần duyệt)", f"Gõ `/promote commit:{sha}` để xem kế hoạch, rồi `/confirm` để deploy.")
+    return embed
+
+
+def deploy_embed(commit, result, needs):
+    """result: deploy/ecs-deploy.py's results/deploy.json; None when the job stopped before the script ran."""
+    result = result or {}
+    status = overall_status(needs, [result] if result else [])
+    plan, undo = env("IS_PLAN") == "true", env("IS_ROLLBACK") == "true"
+    word = ("ROLLBACK " if undo else "DEPLOY ") + ("PLAN " if plan else "")
+    word += {"success": "READY" if plan else "OK", "failure": "FAILED", "cancelled": "CANCELLED"}[status]
+    number = env("GITHUB_RUN_NUMBER")
+    release = result.get("release") or env("RELEASE")
+    message = (((commit or {}).get("commit") or {}).get("message") or "").splitlines()
+    embed = {
+        "title": clip(f"{'📋' if plan and status == 'success' else ICONS[status]} {word} #{number} · AWS"
+                      + ("" if undo else f" @ {release[:7] or '?'}"), 256),
+        "url": run_url(),
+        "color": {"success": GREEN, "failure": RED}.get(status, GREY),
+        "description": clip(f"{message[0] if message else ''}\nYêu cầu bởi **{env('REQUESTED_BY', '?').split('(')[0]}** · "
+                            f"[Xem log]({run_url()})", 4096),
+        "footer": {"text": f"{env('GITHUB_REPOSITORY')} · run {env('GITHUB_RUN_ID')}"},
+    }
+    changes = result.get("changes") or []
+    if changes:
+        add_field(embed, f"Service ({len(changes)})", "\n".join(f"`{c}`" for c in changes))
+    add_field(embed, "Ghi chú", result.get("note"))
+    if result.get("migrations"):
+        add_field(embed, "⚠️ Migration mới (không tự hoàn tác khi rollback)",
+                  "\n".join(f"`{clip(m, 120)}`" for m in result["migrations"]))
+    if result.get("config_changed"):
+        add_field(embed, "⚠️ Cấu hình Terraform đã đổi (CD không áp dụng)",
+                  "\n".join(f"`{clip(f, 120)}`" for f in result["config_changed"])
+                  + "\nService cần biến môi trường mới sẽ lỗi nếu chưa `terraform apply`.")
+    if plan and status == "success" and result.get("blocked"):
+        add_field(embed, "Chưa deploy được", "Có migration mới. Kiểm tra migration rồi gõ lại `/promote` với `migrations:True`, "
+                  "hoặc chỉ chọn service không có migration.")
+    elif plan and status == "success" and changes:
+        add_field(embed, "Chờ duyệt", f"`/confirm plan:{number}` để {'rollback' if undo else 'deploy'} · `/cancel plan:{number}` để bỏ")
+    if status != "success":
+        add_field(embed, "Lỗi", result.get("error") or "Dừng trước khi deploy (không được duyệt, hoặc lỗi chuẩn bị): xem log.")
+    if result.get("rollback") == "done":
+        add_field(embed, "Rollback", "✅ các service đã về bản trước")
+    elif result.get("rollback") == "failed":
+        add_field(embed, "Rollback", "❌ cần xử lý tay: " + ", ".join(f"`{s}`" for s in result.get("rollback_failed", [])))
     return embed
 
 
@@ -310,6 +357,12 @@ def main():
             pr = {"number": number, "title": "", "head": {"ref": "?"}, "base": {"ref": "?"}}
             files, commits = [], []
         send(pr_embed(pr, files, commits, results, needs, env("AREA_PREFIX")))
+    elif mode == "deploy":
+        try:
+            commit = github_get(f"/repos/{repo}/commits/{env('RELEASE')}") if env("RELEASE") else None
+        except (urllib.error.URLError, ValueError):
+            commit = None
+        send(deploy_embed(commit, next((r for r in results if r.get("name") == "deploy"), None), needs))
     else:
         try:
             commit = github_get(f"/repos/{repo}/commits/{env('GITHUB_SHA')}")

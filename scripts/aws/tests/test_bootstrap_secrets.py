@@ -83,6 +83,10 @@ print("MkU3OEVBNTcwNTJENDM2Qk")
         self.assertEqual(runtime["payment-simulator"]["SIMULATOR_CREDENTIAL"], runtime["payment-service"]["payment.provider.credential"])
         self.assertEqual(runtime["payment-simulator"]["SIMULATOR_WEBHOOK_SECRET"], runtime["payment-service"]["payment.provider.webhook-secret"])
         self.assertEqual(runtime["identity-service"]["identity.internal.clients.order-service"], runtime["order-service"]["order.identity.service-token"])
+        order, finance = runtime["order-service"], runtime["finance-service"]
+        self.assertEqual(order["order.finance.service-token"], finance["finance.internal.tokens.order"])
+        self.assertEqual(finance["finance.order.credential"], order["order.internal.tokens.finance"])
+        self.assertNotEqual(order["order.finance.service-token"], finance["finance.order.credential"])
         persisted = json.loads(self.state.read_text())
         self.assertEqual(len(persisted), len(set(persisted)))
         for name, secret in persisted.items():
@@ -98,6 +102,21 @@ print("MkU3OEVBNTcwNTJENDM2Qk")
         self.assertEqual(json.loads(second.stdout), result)
         self.assertEqual(json.loads(self.state.read_text()), persisted)
         self.assertEqual(self.generated.read_text(), "generated\n")
+
+    def test_legacy_finance_pair_keeps_both_credentials_without_rotation(self):
+        prefix = "/ecommerce/cloud-course/services/"
+        forward = prefix + "finance-service/finance.internal.tokens.order"
+        reverse = prefix + "order-service/order.finance.service-token"
+        self.state.write_text(json.dumps({forward: "to-finance", reverse: "to-order"}))
+        result = self.run_bootstrap()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        runtime = json.loads(result.stdout)["runtime_secret_arns"]
+        order, finance = runtime["order-service"], runtime["finance-service"]
+        self.assertEqual(order["order.finance.service-token"], finance["finance.internal.tokens.order"])
+        self.assertEqual(finance["finance.order.credential"], order["order.internal.tokens.finance"])
+        stored = json.loads(self.state.read_text())
+        self.assertEqual(stored[order["order.finance.service-token"].split(":parameter")[1]], "to-finance")
+        self.assertEqual(stored[finance["finance.order.credential"].split(":parameter")[1]], "to-order")
 
     def test_shared_parameter_conflict_fails_closed(self):
         state = {

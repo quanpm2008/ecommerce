@@ -15,6 +15,8 @@
     "GATEWAY_ALB_TRUSTED_CIDRS": "${alb_trusted_cidrs}", "GATEWAY_ALB_PUBLIC_ORIGIN": "${api_origin}",
     "GATEWAY_JWT_JWK_SET_URI": "http://identity-service.ecommerce.internal:8083/.well-known/jwks.json",
     "GATEWAY_CORS_ALLOWED_ORIGINS": "${frontend_origin}",
+    "GATEWAY_RATE_LIMIT_SENSITIVE_REQUESTS": "600",
+    "GATEWAY_RATE_LIMIT_GENERAL_REQUESTS": "60000",
     "REQUIRED_HTTPS_ENV_KEYS": "GATEWAY_CORS_ALLOWED_ORIGINS GATEWAY_ALB_PUBLIC_ORIGIN"
   },
   "identity-service": {
@@ -27,6 +29,8 @@
     "IDENTITY_KAFKA_ENABLED": "true", "IDENTITY_KAFKA_BOOTSTRAP_SERVERS": "10.42.1.40:9092", "IDENTITY_KAFKA_TOPIC": "ecommerce.identity.events.v1",
     "IDENTITY_MEDIA_AWS_MODE": "true", "IDENTITY_MEDIA_REGION": "${region}", "IDENTITY_MEDIA_BUCKET": "${media_bucket}",
     "IDENTITY_ALLOWED_ORIGINS": "${frontend_origin}", "IDENTITY_SESSION_COOKIE_SECURE": "true",
+    "IDENTITY_RATE_LIMIT_REGISTER_LIMIT": "300",
+    "IDENTITY_RATE_LIMIT_LOGIN_LIMIT": "600",
     "IDENTITY_PASSWORD_RESET_LINK_BASE": "${frontend_origin}/reset-password", "IDENTITY_SELLER_REAPPLICATION_LINK_BASE": "${frontend_origin}/seller/reapply", "IDENTITY_API_DOCS_ENABLED": "false",
     "MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE": "health", "MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS": "never",
     "REQUIRED_CONFIG_KEYS": "spring.datasource.username spring.datasource.password identity.token.signing-key identity.obligations.service-token identity.internal.clients.cart-service identity.internal.clients.order-service identity.internal.clients.product-service identity.internal.clients.payment-service identity.internal.clients.finance-service identity.internal.clients.notification-service",
