@@ -246,6 +246,16 @@ run "enabled_fargate_service_inventory" {
     )
     error_message = "Checkout expiry must use an encrypted Standard SQS queue scoped exclusively to order-service."
   }
+  assert {
+    condition = (
+      toset(keys(aws_appautoscaling_target.ecs)) == toset(["gateway-service", "product-service", "order-service", "identity-service", "cart-service"]) &&
+      alltrue([for t in aws_appautoscaling_target.ecs : t.min_capacity == 1 && t.max_capacity <= 3]) &&
+      aws_appautoscaling_policy.ecs_cpu["order-service"].target_tracking_scaling_policy_configuration[0].scale_out_cooldown >= 180 &&
+      aws_appautoscaling_policy.ecs_cpu["identity-service"].target_tracking_scaling_policy_configuration[0].scale_out_cooldown >= 180 &&
+      length(aws_appautoscaling_policy.gateway_alb_requests) == 1
+    )
+    error_message = "ECS auto scaling must cover only the five stateless hot-path services, exclude discovery/payment, bound max_capacity<=3, and respect slow JVM cold-start cooldowns."
+  }
 }
 run "observability_enabled_all_services" {
   command = plan
