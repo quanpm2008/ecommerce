@@ -1,3 +1,4 @@
+import contextlib
 import io
 import json
 import shlex
@@ -315,6 +316,36 @@ class LifecycleTests(unittest.TestCase):
             lifecycle.prove_acceptance(IsolationAws(),o,None,lease_end="2099-01-01T00:00:00+00:00",owner="00000000-0000-0000-0000-000000000001")
         with self.assertRaisesRegex(operations.OperationError,"cannot approve"):
             lifecycle.verify_maintenance(IsolationAws(),o,False)
+
+    def test_start_keeps_the_revision_cd_deployed_last(self):
+        arn=lambda family,revision: f"arn:aws:ecs:ap-southeast-1:123456789012:task-definition/{family}:{revision}"
+        o={"ecs":{"cluster_arn":"arn:cluster","service_names":{k:k for k in operations.KEYS},
+                  "task_definition_arns":{k:arn(k,1) for k in operations.KEYS}}}
+        class ServicesAws:
+            def __init__(self,**overrides):
+                self.services={k:{"desiredCount":0,"taskDefinition":arn(k,1)} for k in operations.KEYS}
+                for key,value in overrides.items(): self.services[key.replace("_","-")].update(value)
+                self.updates=[]; self.waits=[]
+            def json(self,args,**kwargs):
+                if args[1]=="describe-services": return {"services":[self.services[args[args.index("--services")+1]]]}
+                if args[1]=="update-service": self.updates.append(args); return {}
+                raise AssertionError(args)
+            def call(self,args,**kwargs): self.waits.append(args[-1]); return ""
+        # order-service was updated by CD and then stopped; cart-service was updated by CD and is still running.
+        aws=ServicesAws(order_service={"taskDefinition":arn("order-service",7)},
+                        cart_service={"taskDefinition":arn("cart-service",4),"desiredCount":1})
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            lifecycle.start_services(aws,o,10)
+        started=[u[u.index("--service")+1] for u in aws.updates]
+        self.assertEqual((started[0],started[-1],len(started)),("discovery-service","gateway-service",8))
+        self.assertNotIn("cart-service",started)
+        self.assertTrue(all("--task-definition" not in u for u in aws.updates))
+        self.assertEqual(len(aws.waits),9)
+        self.assertIn("order-service:7",out.getvalue()); self.assertNotIn("product-service",out.getvalue())
+        foreign=ServicesAws(discovery_service={"taskDefinition":arn("something-else",1)})
+        with self.assertRaisesRegex(operations.OperationError,"another family"):
+            lifecycle.start_services(foreign,o,10)
+        self.assertEqual(foreign.updates,[])
 
     def test_lifecycle_output_contract_accepts_ssm_and_rejects_fake_domain_or_origin(self):
         names=operations.KEYS+("payment-simulator",)

@@ -43,6 +43,11 @@ jobs:
           registry="ghcr.io/${GITHUB_REPOSITORY,,}"
           branch="${GITHUB_REF_NAME//\//-}"
           echo "tags=$registry/${{ matrix.service }}:sha-${GITHUB_SHA::7},$registry/${{ matrix.service }}:$branch" >> "$GITHUB_OUTPUT"
+          # The ECS task definitions start Java with the AWS OpenTelemetry agent, so the image must carry it (the same
+          # pinned version scripts/aws/release.sh uses). Dockerfiles without these args only print a warning.
+          pins=infra/aws/observability/versions.json
+          echo "adot_version=$(jq -er .adot.version "$pins")" >> "$GITHUB_OUTPUT"
+          echo "adot_sha256=$(jq -er .adot.sha256 "$pins")" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v3
 
@@ -62,11 +67,15 @@ jobs:
           platforms: linux/amd64
           push: true
           provenance: false
-          build-args: MAVEN_MIRROR=${{ env.MAVEN_MIRROR }}
+          build-args: |
+            MAVEN_MIRROR=${{ env.MAVEN_MIRROR }}
+            ADOT_VERSION=${{ steps.meta.outputs.adot_version }}
+            ADOT_SHA256=${{ steps.meta.outputs.adot_sha256 }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
+            ecommerce.adot-version=${{ steps.meta.outputs.adot_version }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,scope=${{ matrix.service }},mode=max
 
@@ -79,11 +88,15 @@ jobs:
           platforms: linux/amd64
           push: true
           provenance: false
-          build-args: MAVEN_MIRROR=${{ env.MAVEN_MIRROR }}
+          build-args: |
+            MAVEN_MIRROR=${{ env.MAVEN_MIRROR }}
+            ADOT_VERSION=${{ steps.meta.outputs.adot_version }}
+            ADOT_SHA256=${{ steps.meta.outputs.adot_sha256 }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
+            ecommerce.adot-version=${{ steps.meta.outputs.adot_version }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,scope=${{ matrix.service }},mode=max
 

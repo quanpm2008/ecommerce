@@ -358,6 +358,19 @@ def require_deployment_ready(aws, o):
             "successful deployment proof does not match this release; run deploy before start")
 
 
+def start_services(aws,o,timeout):
+    order=("discovery-service","identity-service","product-service","cart-service","order-service","payment-service","finance-service","notification-service","gateway-service")
+    for key in order:
+        rows=get_service(aws,o,key); require(len(rows)==1,f"service unavailable: {key}")
+        service=rows[0]; name=o["ecs"]["service_names"][key]
+        current=service.get("taskDefinition",""); terraform=o["ecs"]["task_definition_arns"][key]
+        # The backend CD (deploy/ecs-deploy.py) registers newer revisions of the same family: keep the one deployed last.
+        require(current.rsplit(":",1)[0]==terraform.rsplit(":",1)[0],f"{key} uses a task definition of another family")
+        if current!=terraform:
+            print(f"{key}: keeping {current.rsplit('/',1)[-1]} (deployed by CD), Terraform has {terraform.rsplit('/',1)[-1]}")
+        if service.get("desiredCount",0)==0:
+            aws.json(["ecs","update-service","--cluster",o["ecs"]["cluster_arn"],"--service",name,"--desired-count","1"])
+        aws.call(["ecs","wait","services-stable","--cluster",o["ecs"]["cluster_arn"],"--services",name],timeout=timeout)
 def main():
     a=parser().parse_args()
     try:
@@ -387,15 +400,7 @@ def main():
                 start_rds(aws,o,a.timeout)
                 ensure_kafka_host_running(aws,o,a.timeout)
                 kafka_start(aws,o)
-                order=("discovery-service","identity-service","product-service","cart-service","order-service","payment-service","finance-service","notification-service","gateway-service")
-                for key in order:
-                    rows=get_service(aws,o,key); require(len(rows)==1,f"service unavailable: {key}")
-                    service=rows[0]
-                    if service.get("desiredCount",0)==0:
-                        aws.json(["ecs","update-service","--cluster",o["ecs"]["cluster_arn"],"--service",o["ecs"]["service_names"][key],"--task-definition",o["ecs"]["task_definition_arns"][key],"--desired-count","1"])
-                    else:
-                        require(service.get("taskDefinition")==o["ecs"]["task_definition_arns"][key],f"{key} is already running a different task definition")
-                    aws.call(["ecs","wait","services-stable","--cluster",o["ecs"]["cluster_arn"],"--services",o["ecs"]["service_names"][key]],timeout=a.timeout)
+                start_services(aws,o,a.timeout)
                 if a.approve_open_maintenance:
                     prove_acceptance(aws,o,a.acceptance_proof,lease_end=lease_end,owner=owner)
                     print("Real API/provider/TG acceptance passed; maintenance rule removed by explicit operator approval.")

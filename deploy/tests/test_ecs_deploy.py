@@ -1,0 +1,217 @@
+"""deploy/ecs-deploy.py against a fake AWS. Run: python3 -m unittest discover -s deploy/tests"""
+import contextlib
+import importlib.util
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+spec = importlib.util.spec_from_file_location("ecs_deploy", Path(__file__).resolve().parent.parent / "ecs-deploy.py")
+cd = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cd)
+
+OLD, NEW = "a" * 40, "b" * 40
+DIGEST = "sha256:" + "1" * 64
+
+
+def definition(service, release=OLD, revision=1):
+    def container(name, **extra):
+        return {"name": name, "image": f"{name}@old", "environment": [{"name": "KEEP", "value": "x"}], "secrets": [{"name": "S"}], **extra}
+    app = container(service, command=["-c", "-javaagent:/opt/otel/agent.jar"])
+    app["environment"] += [{"name": "APP_RELEASE", "value": release},
+                           {"name": "OTEL_RESOURCE_ATTRIBUTES", "value": f"a=b,service.version={release},c=d"}]
+    containers = [app] + ([container("payment-simulator")] if service == "payment-service" else []) + [container("cwagent")]
+    return {"family": service, "taskRoleArn": "role", "containerDefinitions": containers, "revision": revision, "status": "ACTIVE",
+            "taskDefinitionArn": f"arn/{service}:{revision}", "registeredBy": "terraform"}
+
+
+class FakeAws:
+    """Services move to the new task definition at once, except those in `broken`: the circuit breaker refuses them."""
+
+    def __init__(self, broken=(), stopped=(), locked=False, marker=False):
+        self.definitions = {f"arn/{s}:1": definition(s) for s in cd.ORDER}
+        self.running = {s: f"arn/{s}:1" for s in cd.ORDER}
+        self.broken, self.stopped, self.locked, self.marker = broken, stopped, locked, marker
+        self.updates, self.lock_events, self.failed = [], [], {}
+
+    def verify_identity(self):
+        pass
+
+    def json(self, args, **_):
+        return json.loads(self.call(args))
+
+    def call(self, args, **_):
+        option = lambda name: args[args.index(name) + 1]  # noqa: E731
+        action = args[1]
+        if action == "describe-services":
+            s = option("--services")
+            count = 0 if s in self.stopped else 1
+            deployments = [{"taskDefinition": self.running[s], "status": "PRIMARY", "rolloutState": "COMPLETED"}]
+            if s in self.failed:
+                deployments.append({"taskDefinition": self.failed.pop(s), "status": "ACTIVE", "rolloutState": "FAILED",
+                                    "rolloutStateReason": "tasks failed to start"})
+            return json.dumps({"services": [{"status": "ACTIVE", "desiredCount": count, "runningCount": count,
+                                             "taskDefinition": self.running[s], "deployments": deployments}]})
+        if action == "describe-task-definition":
+            return json.dumps({"taskDefinition": self.definitions[option("--task-definition")]})
+        if action == "register-task-definition":
+            new = json.loads(Path(option("--cli-input-json")[len("file://"):]).read_text(encoding="utf-8"))
+            revision = 1 + sum(a.startswith(f"arn/{new['family']}:") for a in self.definitions)
+            arn = f"arn/{new['family']}:{revision}"
+            self.definitions[arn] = new
+            return json.dumps({"taskDefinition": {"taskDefinitionArn": arn}})
+        if action == "update-service":
+            s, arn = option("--service"), option("--task-definition")
+            self.updates.append((s, arn))
+            if s in self.broken and NEW in json.dumps(self.definitions[arn]):
+                self.failed[s] = arn
+            else:
+                self.running[s] = arn
+            return "{}"
+        if action == "list-objects-v2":
+            return json.dumps({"Contents": [{"Key": "marker"}]} if self.marker else {})
+        if action == "get-login-password":
+            return "password"
+        raise AssertionError(f"unexpected AWS call: {args}")
+
+
+class DeployTests(unittest.TestCase):
+    def deploy(self, aws, *extra, changed=("order-service", "payment-service", "gateway-service"), migrations=(), smoke=None, api=True):
+        def acquire(*_):
+            if aws.locked:
+                raise cd.OperationError("PreconditionFailed")
+            aws.lock_events.append("acquire")
+            return "me", "etag"
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as out, \
+                mock.patch.multiple(cd, POLL_SECONDS=0, commit_known=lambda sha: True, git_diff=lambda *_: [],
+                                    image_changed=lambda old, new, s: s in changed,
+                                    migrations_between=lambda old, new, s: ["V9__x.sql"] if s in migrations else [],
+                                    run=lambda *_, **__: "", api_answers=lambda origin: api,
+                                    publish_image=lambda aws_, reg, name, rel, agent: f"ecr/{name}@{DIGEST}",
+                                    smoke_test=smoke or (lambda origin: None), lock_acquire=acquire,
+                                    lock_release=lambda *_: aws.lock_events.append("release")):
+            path = Path(tmp, "r", "deploy.json")
+            code = cd.main(["--release", NEW, "--registry", "ghcr.io/x", "--result", str(path), *extra], aws)
+            self.output = out.getvalue()
+            return code, json.loads(path.read_text(encoding="utf-8"))
+
+    def test_updates_only_changed_services_gateway_last(self):
+        aws = FakeAws()
+        code, result = self.deploy(aws)
+        self.assertEqual((code, result["status"]), (0, "success"))
+        self.assertEqual([s for s, _ in aws.updates], ["order-service", "payment-service", "gateway-service"])
+        self.assertEqual(aws.lock_events, ["acquire", "release"])
+
+    def test_task_definition_keeps_everything_but_images_and_release(self):
+        aws = FakeAws()
+        self.deploy(aws, changed=("payment-service",))
+        old, new = definition("payment-service"), aws.definitions["arn/payment-service:2"]
+        images = [c["image"] for c in new["containerDefinitions"]]
+        self.assertEqual(images, [f"ecr/payment-service@{DIGEST}", f"ecr/payment-simulator@{DIGEST}", "cwagent@old"])
+        environment = {e["name"]: e["value"] for e in new["containerDefinitions"][0]["environment"]}
+        self.assertEqual(environment, {"KEEP": "x", "APP_RELEASE": NEW, "OTEL_RESOURCE_ATTRIBUTES": f"a=b,service.version={NEW},c=d"})
+        self.assertEqual(new["containerDefinitions"][0]["secrets"], old["containerDefinitions"][0]["secrets"])
+        self.assertFalse(set(new) & set(cd.READ_ONLY_FIELDS))
+
+    def test_a_service_that_does_not_start_rolls_back_the_ones_before_it(self):
+        aws = FakeAws(broken=("payment-service",))
+        code, result = self.deploy(aws)
+        self.assertEqual((code, result["rollback"]), (1, "done"))
+        self.assertIn("tasks failed to start", result["error"])
+        self.assertEqual(aws.running, {s: f"arn/{s}:1" for s in cd.ORDER})
+        self.assertNotIn("gateway-service", [s for s, _ in aws.updates])
+        self.assertEqual(aws.lock_events, ["acquire", "release"])
+
+    def test_rolls_back_to_a_copy_when_the_running_definition_was_deregistered(self):
+        aws = FakeAws(broken=("order-service",))
+        aws.definitions["arn/order-service:1"]["status"] = "INACTIVE"
+        code, result = self.deploy(aws, changed=("order-service",))
+        self.assertEqual((code, result["rollback"]), (1, "done"))
+        self.assertEqual(aws.running["order-service"], "arn/order-service:2")
+        self.assertEqual(aws.definitions["arn/order-service:2"]["containerDefinitions"], definition("order-service")["containerDefinitions"])
+
+    def test_failed_smoke_test_rolls_everything_back(self):
+        def smoke(origin):
+            raise cd.OperationError("smoke")
+        aws = FakeAws()
+        code, result = self.deploy(aws, smoke=smoke)
+        self.assertEqual((code, result["rollback"]), (1, "done"))
+        self.assertEqual(aws.running, {s: f"arn/{s}:1" for s in cd.ORDER})
+
+    def test_cancelled_run_releases_the_lock_and_names_what_is_left(self):
+        def smoke(origin):
+            raise KeyboardInterrupt
+        aws = FakeAws()
+        code, result = self.deploy(aws, smoke=smoke, changed=("order-service",))
+        self.assertEqual((code, result["rollback"], result["rollback_failed"]), (1, "failed", ["order-service"]))
+        self.assertEqual(aws.lock_events, ["acquire", "release"])
+
+    def test_stops_before_any_change(self):
+        cases = {
+            "system off": (FakeAws(stopped=("cart-service",)), {}),
+            "lock held": (FakeAws(locked=True), {}),
+            "unfinished migration": (FakeAws(marker=True), {}),
+            "new migration": (FakeAws(), {"migrations": ("order-service",)}),
+            "API already down": (FakeAws(), {"api": False}),
+        }
+        for name, (aws, options) in cases.items():
+            with self.subTest(name):
+                code, result = self.deploy(aws, **options)
+                self.assertEqual((code, result["status"]), (1, "failure"))
+                self.assertEqual(aws.updates, [])
+                self.assertNotIn("rollback", result)
+
+    def test_allow_migrations(self):
+        aws = FakeAws()
+        code, result = self.deploy(aws, "--allow-migrations", migrations=("order-service",))
+        self.assertEqual((code, result["migrations"]), (0, ["V9__x.sql"]))
+
+    def test_dry_run_changes_nothing_and_takes_no_lock(self):
+        aws = FakeAws()
+        code, result = self.deploy(aws, "--dry-run", migrations=("order-service",))
+        self.assertEqual((code, aws.updates, aws.lock_events), (0, [], []))
+        self.assertIn("allow_migrations", self.output)
+
+    def test_service_list(self):
+        aws = FakeAws()
+        self.deploy(aws, "--services", "cart-service, discovery-service")
+        self.assertEqual([s for s, _ in aws.updates], ["discovery-service", "cart-service"])
+        code, result = self.deploy(FakeAws(), "--services", "carts")
+        self.assertEqual(code, 1)
+        self.assertIn("carts", result["error"])
+
+
+class PublishTests(unittest.TestCase):
+    def publish(self, in_ecr, labels, ghcr=DIGEST):
+        commands = []
+
+        def run(command, **_):
+            commands.append(command)
+            if "{{json .Image}}" in command:
+                return json.dumps({"config": {"Labels": labels}})
+            return ghcr if "{{.Manifest.Digest}}" in command else ""
+        aws = mock.Mock()
+        aws.call.side_effect = lambda args, check=True, **_: DIGEST if in_ecr or check else ""
+        with mock.patch.object(cd, "run", run), contextlib.redirect_stdout(io.StringIO()):
+            return cd.publish_image(aws, "ghcr.io/x", "cart-service", NEW, True), commands
+
+    def test_copies_the_tested_image(self):
+        image, commands = self.publish(False, {cd.AGENT_LABEL: "2.33.0"})
+        self.assertTrue(image.endswith(f"/ecommerce/cloud-course/cart-service@{DIGEST}"))
+        self.assertEqual(commands[-1][-1], "ghcr.io/x/cart-service:sha-bbbbbbb")
+        self.assertTrue(commands[-1][-2].endswith(f"/cart-service:cd-{NEW}"))  # the bare SHA is release.sh's tag
+
+    def test_reuses_an_image_already_in_ecr(self):
+        self.assertEqual(self.publish(True, None)[1], [])
+
+    def test_refuses_an_image_without_the_agent_or_with_another_digest(self):
+        with self.assertRaisesRegex(cd.OperationError, "OpenTelemetry"):
+            self.publish(False, None)
+        with self.assertRaisesRegex(cd.OperationError, "GHCR has"):
+            self.publish(False, {cd.AGENT_LABEL: "2.33.0"}, ghcr="sha256:" + "2" * 64)
+
+
+if __name__ == "__main__":
+    unittest.main()

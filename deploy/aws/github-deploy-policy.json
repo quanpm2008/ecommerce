@@ -1,0 +1,64 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "EcrLogin",
+      "Effect": "Allow",
+      "Action": "ecr:GetAuthorizationToken",
+      "Resource": "*"
+    },
+    {
+      "Sid": "PushServiceImages",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:InitiateLayerUpload",
+        "ecr:UploadLayerPart",
+        "ecr:CompleteLayerUpload",
+        "ecr:PutImage",
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:DescribeImages"
+      ],
+      "Resource": [
+        "arn:aws:ecr:ap-southeast-1:682872380618:repository/ecommerce/cloud-course/*-service",
+        "arn:aws:ecr:ap-southeast-1:682872380618:repository/ecommerce/cloud-course/payment-simulator"
+      ]
+    },
+    {
+      "Sid": "TaskDefinitions",
+      "Effect": "Allow",
+      "Action": ["ecs:DescribeTaskDefinition", "ecs:RegisterTaskDefinition"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "UpdateServices",
+      "Effect": "Allow",
+      "Action": ["ecs:DescribeServices", "ecs:UpdateService"],
+      "Resource": "arn:aws:ecs:ap-southeast-1:682872380618:service/ecommerce-cloud-course/*"
+    },
+    {
+      "Sid": "KeepTaskRoles",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": [
+        "arn:aws:iam::682872380618:role/ecommerce-cloud-course-*-service-task",
+        "arn:aws:iam::682872380618:role/ecommerce-cloud-course-*-service-execution"
+      ],
+      "Condition": { "StringEquals": { "iam:PassedToService": "ecs-tasks.amazonaws.com" } }
+    },
+    {
+      "Sid": "EnvironmentLock",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Resource": "arn:aws:s3:::ecommerce-artifacts-682872380618-ap-southeast-1/operations/environment.lock"
+    },
+    {
+      "Sid": "SeeUnfinishedOperations",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::ecommerce-artifacts-682872380618-ap-southeast-1",
+      "Condition": { "StringLike": { "s3:prefix": "operations/*" } }
+    }
+  ]
+}

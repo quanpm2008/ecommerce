@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+"""Rolling deploy of one commit's tested images to the ECS services that are already running (deploy.yml).
+
+For each service whose code changed since the release it runs now: copy the image build.yml tested from GHCR to ECR
+(unchanged, same digest), register a copy of the running task definition with only the image and the release number
+replaced, update the service and wait. Then the smoke test through CloudFront. Any failure puts every service this run
+touched back on its previous task definition.
+
+It stops before changing anything when:
+  - another operation holds the environment lock (scripts/aws/deploy.py and lifecycle.py use the same one),
+  - the system is switched off, is still deploying, or does not answer,
+  - the release brings new database migrations (Flyway runs them at startup and a rollback does not undo them) and
+    --allow-migrations is not given,
+  - an image was built without the OpenTelemetry agent its task definition loads.
+
+It does not apply Terraform, and Terraform leaves the running revision alone (ignore_changes in ecs.tf). New environment
+variables, secrets or start scripts of a release are therefore not deployed here; the plan prints a warning when those
+files changed. They need a Terraform apply and scripts/aws/deploy.py.
+
+Needs: git history with both commits, AWS credentials, docker with buildx, bash and curl. Standard library only.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts" / "aws"))
+from operations import KEYS, MIGRATION_MARKER, REGION, Aws, OperationError, lock_acquire, lock_release, require  # noqa: E402
+
+ACCOUNT = "682872380618"
+CLUSTER = "ecommerce-cloud-course"
+ARTIFACTS_BUCKET = f"ecommerce-artifacts-{ACCOUNT}-{REGION}"
+ECR = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com"
+ECR_PREFIX = "ecommerce/cloud-course"
+API_ORIGIN = "https://d3ovydgp2s4zbn.cloudfront.net"
+AGENT_LABEL = "ecommerce.adot-version"  # set by build.yml
+
+# Same order as scripts/aws/deploy.py: the registry first, the gateway last.
+ORDER = ("discovery-service", "identity-service", "product-service", "cart-service", "order-service",
+         "payment-service", "finance-service", "notification-service", "gateway-service")
+# Files Terraform puts into the task definitions: a change here needs a Terraform apply, not only a new image.
+TERRAFORM_INPUTS = ("infra/aws/fargate-services.json.tftpl", "infra/aws/fargate-entrypoint.sh",
+                    "infra/aws/start-service.sh", "infra/environments/cloud-course/ecs.tf")
+# describe-task-definition returns these, register-task-definition refuses them.
+READ_ONLY_FIELDS = ("taskDefinitionArn", "revision", "status", "requiresAttributes", "compatibilities",
+                    "registeredAt", "registeredBy", "deregisteredAt")
+POLL_SECONDS = 10
+
+
+def log(message: str) -> None:
+    print(message, flush=True)
+
+
+class Cli(Aws):
+    """operations.Aws, with the AWS CLI's own error text (it names the missing permission)."""
+
+    def call(self, args, *, timeout=60, check=True, input_text=None):
+        command = ["aws", "--region", self.region, *args]
+        try:
+            proc = subprocess.run(command, text=True, input=input_text, capture_output=True, timeout=timeout, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise OperationError(f"AWS CLI unavailable or timed out: {' '.join(args[:2])}") from exc
+        if check and proc.returncode:
+            raise OperationError(f"aws {' '.join(args[:2])}: {proc.stderr.strip()[-600:]}")
+        return proc.stdout.strip()
+
+
+def run(command, *, input_text=None, timeout=900) -> str:
+    try:
+        proc = subprocess.run(command, text=True, input=input_text, capture_output=True, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise OperationError(f"{command[0]} unavailable or timed out") from exc
+    require(proc.returncode == 0, f"{' '.join(command[:4])}: {proc.stderr.strip()[-600:]}")
+    return proc.stdout.strip()
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# What changed (git)
+
+def source_dirs(service: str) -> list[str]:
+    # The payment task also runs the simulator.
+    return ["payment-service", "payment-simulator"] if service == "payment-service" else [service]
+
+
+def git_diff(old: str, new: str, paths) -> list[str]:
+    out = run(["git", "-C", str(ROOT), "diff", "--name-only", old, new, "--", *paths])
+    return out.splitlines()
+
+
+def commit_known(sha: str) -> bool:
+    return subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", f"{sha}^{{commit}}"],
+                          capture_output=True, check=False).returncode == 0
+
+
+def image_changed(old: str, new: str, service: str) -> bool:
+    if not commit_known(old):
+        return True
+    paths = [f"{d}/{part}" for d in source_dirs(service) for part in ("src/main", "pom.xml", "Dockerfile")]
+    return bool(git_diff(old, new, paths))
+
+
+def migrations_between(old: str, new: str, service: str) -> list[str]:
+    if not commit_known(old):
+        return [f"{service}: commit đang chạy {old[:7]} không có trong git, không biết có migration mới hay không"]
+    return git_diff(old, new, [f"{d}/src/main/resources/db/migration" for d in source_dirs(service)])
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Task definitions
+
+def app_containers(definition: dict) -> list[str]:
+    """The containers built from this repository (the OpenTelemetry collectors keep their image)."""
+    names = {*KEYS, "payment-simulator"}
+    return [c["name"] for c in definition["containerDefinitions"] if c["name"] in names]
+
+
+def running_release(definition: dict, service: str) -> str:
+    container = next(c for c in definition["containerDefinitions"] if c["name"] == service)
+    release = next((e["value"] for e in container.get("environment", []) if e["name"] == "APP_RELEASE"), "")
+    require(re.fullmatch(r"[0-9a-f]{40}", release) is not None, f"{service}: APP_RELEASE is not a commit SHA")
+    return release
+
+
+def next_definition(definition: dict, images: dict[str, str], release: str) -> dict:
+    """A copy of the running task definition with only the images and the release number replaced."""
+    result = {k: v for k, v in json.loads(json.dumps(definition)).items() if k not in READ_ONLY_FIELDS}
+    for container in result["containerDefinitions"]:
+        if container["name"] not in images:
+            continue
+        container["image"] = images[container["name"]]
+        for item in container.get("environment", []):
+            if item["name"] == "APP_RELEASE":
+                item["value"] = release
+            elif item["name"] == "OTEL_RESOURCE_ATTRIBUTES":
+                item["value"] = re.sub(r"service\.version=[^,]*", f"service.version={release}", item["value"])
+    return result
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Images
+
+def ecr_tag(release: str) -> str:
+    # Not the bare SHA: that tag belongs to scripts/aws/release.sh, which could not push it again (immutable tags).
+    return f"cd-{release}"
+
+
+def ecr_digest(aws, container: str, release: str, *, check: bool) -> str:
+    digest = aws.call(["ecr", "describe-images", "--repository-name", f"{ECR_PREFIX}/{container}", "--image-ids",
+                       f"imageTag={ecr_tag(release)}", "--query", "imageDetails[0].imageDigest", "--output", "text"], check=check)
+    return digest if re.fullmatch(r"sha256:[0-9a-f]{64}", digest) else ""
+
+
+def publish_image(aws, registry: str, container: str, release: str, needs_agent: bool) -> str:
+    """Returns the ECR image by digest. ECR tags are immutable, so a re-run reuses what an earlier run pushed."""
+    target = f"{ECR}/{ECR_PREFIX}/{container}"
+    digest = ecr_digest(aws, container, release, check=False)
+    if digest:
+        log(f"  {container}: đã có trên ECR")
+        return f"{target}@{digest}"
+    source = f"{registry}/{container}:sha-{release[:7]}"
+    if needs_agent:
+        config = json.loads(run(["docker", "buildx", "imagetools", "inspect", source, "--format", "{{json .Image}}"]))
+        labels = (config.get("config") or {}).get("Labels") or {}
+        require(bool(labels.get(AGENT_LABEL)), f"{source} was built without the OpenTelemetry agent (no {AGENT_LABEL} "
+                "label): the container could not start on ECS. Deploy a commit built by the current build.yml")
+    expected = run(["docker", "buildx", "imagetools", "inspect", source, "--format", "{{.Manifest.Digest}}"])
+    # Registry to registry, without rebuilding: --prefer-index=false keeps the tested manifest byte for byte.
+    run(["docker", "buildx", "imagetools", "create", "--prefer-index=false", "--tag", f"{target}:{ecr_tag(release)}", source])
+    digest = ecr_digest(aws, container, release, check=True)
+    require(digest == expected, f"{container}: ECR has {digest or 'no digest'}, GHCR has {expected}")
+    log(f"  {container}: đã đẩy lên ECR")
+    return f"{target}@{digest}"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# ECS
+
+def describe(aws, service: str) -> dict:
+    rows = aws.json(["ecs", "describe-services", "--cluster", CLUSTER, "--services", service]).get("services", [])
+    require(len(rows) == 1 and rows[0].get("status") == "ACTIVE", f"ECS service missing: {service}")
+    return rows[0]
+
+
+def require_steady(row: dict, service: str) -> None:
+    require(row["desiredCount"] > 0, f"{service} đang tắt (desired 0): hệ thống phải được bật trước khi deploy")
+    require(row["runningCount"] == row["desiredCount"] and len(row["deployments"]) == 1,
+            f"{service} chưa ổn định ({row['runningCount']}/{row['desiredCount']} task, {len(row['deployments'])} deployment)")
+
+
+def register(aws, definition: dict) -> str:
+    with tempfile.TemporaryDirectory(prefix="ecs-deploy-") as tmp:
+        source = Path(tmp, "task-definition.json")
+        source.write_text(json.dumps(definition), encoding="utf-8")
+        return aws.json(["ecs", "register-task-definition", "--cli-input-json",
+                         f"file://{source}"])["taskDefinition"]["taskDefinitionArn"]
+
+
+def update_and_wait(aws, service: str, definition_arn: str, timeout: int) -> None:
+    """Waits for this task definition to be the one running. `aws ecs wait services-stable` is not enough: after the
+    circuit breaker rolls back, the service is stable again, on the old one."""
+    aws.json(["ecs", "update-service", "--cluster", CLUSTER, "--service", service, "--task-definition", definition_arn])
+    deadline = time.monotonic() + timeout
+    while True:
+        row = describe(aws, service)
+        ours = next((d for d in row["deployments"] if d["taskDefinition"] == definition_arn), None)
+        if ours is None or ours.get("rolloutState") == "FAILED":
+            reason = (ours or {}).get("rolloutStateReason") or "circuit breaker đã quay về bản cũ"
+            raise OperationError(f"{service}: task mới không chạy được ({reason})")
+        if (ours["status"] == "PRIMARY" and ours.get("rolloutState") == "COMPLETED"
+                and len(row["deployments"]) == 1 and row["runningCount"] == row["desiredCount"]):
+            return
+        require(time.monotonic() < deadline, f"{service}: chưa ổn định sau {timeout} giây")
+        time.sleep(POLL_SECONDS)
+
+
+def rollback(aws, touched: list[tuple[str, str]], timeout: int) -> list[str]:
+    """Newest first. Goes on after an error, so one service cannot keep the others on the new release."""
+    failed = []
+    for service, previous in reversed(touched):
+        log(f"Rollback {service} -> {previous.rsplit('/', 1)[-1]}")
+        try:
+            update_and_wait(aws, service, previous, timeout)
+        except OperationError as exc:
+            log(f"  rollback lỗi: {exc}")
+            failed.append(service)
+    return failed
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Checks and the run itself
+
+def api_answers(origin: str) -> bool:
+    try:
+        with urllib.request.urlopen(f"{origin}/api/v1/categories", timeout=20) as response:
+            return response.status == 200
+    except (urllib.error.URLError, TimeoutError):
+        return False
+
+
+def smoke_test(origin: str) -> None:
+    proc = subprocess.run(["bash", str(ROOT / "deploy" / "smoke-test.sh"), origin, "public"], check=False)
+    require(proc.returncode == 0, "smoke test qua CloudFront lỗi")
+
+
+def make_plan(aws, requested: str, release: str) -> list[dict]:
+    if requested not in ("changed", "all"):
+        names = [s.strip() for s in requested.split(",") if s.strip()]
+        unknown = sorted(set(names) - set(ORDER))
+        require(bool(names) and not unknown, f"unknown services: {', '.join(unknown) or '(none given)'}")
+    plan = []
+    for service in ORDER:
+        row = describe(aws, service)
+        require_steady(row, service)  # also the ones not deployed: they call each other
+        definition = aws.json(["ecs", "describe-task-definition", "--task-definition", row["taskDefinition"]])["taskDefinition"]
+        old = running_release(definition, service)
+        if requested == "changed":
+            picked = image_changed(old, release, service)
+        else:
+            picked = requested == "all" or service in names
+        if picked and old != release:
+            plan.append({"service": service, "previous": row["taskDefinition"], "definition": definition, "old": old,
+                         "migrations": migrations_between(old, release, service)})
+    return plan
+
+
+def print_plan(plan: list[dict], release: str) -> None:
+    log(f"Kế hoạch deploy {release[:7]}:")
+    for item in plan:
+        log(f"  {item['service']}: {item['old'][:7]} -> {release[:7]}" + "".join(f"\n    migration mới: {m}" for m in item["migrations"]))
+    for old in sorted({item["old"] for item in plan if commit_known(item["old"])}):
+        changed = git_diff(old, release, TERRAFORM_INPUTS)
+        if changed:
+            log(f"::warning::Cấu hình Terraform đổi từ {old[:7]} ({', '.join(changed)}): CD không áp dụng "
+                "phần này, cần terraform apply rồi scripts/aws/deploy.py.")
+
+
+def deploy(aws, args, result: dict) -> None:
+    plan = make_plan(aws, args.services, args.release)
+    result["services"] = [item["service"] for item in plan]
+    if not plan:
+        log("Không có service nào cần deploy.")
+        result["note"] = "không có service nào thay đổi"
+        return
+    print_plan(plan, args.release)
+    blocked = [item["service"] for item in plan if item["migrations"]]
+    result["migrations"] = [m for item in plan for m in item["migrations"]]
+    if args.dry_run:
+        result["note"] = "chạy thử, không thay đổi gì trên AWS"
+        if blocked:
+            log(f"::warning::Deploy thật sẽ dừng vì migration mới ở: {', '.join(blocked)} (trừ khi bật allow_migrations).")
+        return
+    require(not blocked or args.allow_migrations, f"có migration mới ở {', '.join(blocked)}: rollback không hoàn tác "
+            "được. Kiểm tra migration rồi chạy lại với allow_migrations")
+    markers = aws.json(["s3api", "list-objects-v2", "--bucket", ARTIFACTS_BUCKET, "--prefix", MIGRATION_MARKER, "--max-keys", "1"])
+    require(not markers.get("Contents"), "scripts/aws/deploy.py chưa hoàn tất một lần migration: xử lý xong rồi mới deploy")
+    require(api_answers(args.api_origin), f"{args.api_origin} không trả lời trước khi deploy: hệ thống đang lỗi hoặc bảo trì")
+
+    log("Đưa image lên ECR:")
+    password = aws.call(["ecr", "get-login-password"])
+    run(["docker", "login", "--username", "AWS", "--password-stdin", ECR], input_text=password)
+    for item in plan:
+        containers = {c["name"]: c for c in item["definition"]["containerDefinitions"]}
+        images = {name: publish_image(aws, args.registry, name, args.release,
+                                      any("-javaagent:" in part for part in containers[name].get("command", [])))
+                  for name in app_containers(item["definition"])}
+        item["next"] = next_definition(item["definition"], images, args.release)
+
+    started = time.monotonic()
+    touched: list[tuple[str, str]] = []
+    try:
+        for item in plan:
+            # The AWS session lasts two hours; keep enough of it to roll everything back.
+            require(time.monotonic() - started < args.budget_minutes * 60, f"quá {args.budget_minutes} phút, dừng và rollback")
+            if item["definition"]["status"] != "ACTIVE":
+                # Deregistered while it runs (a Terraform apply can do that): ECS takes only a registered one for a rollback.
+                item["previous"] = register(aws, next_definition(item["definition"], {}, item["old"]))
+            arn = register(aws, item["next"])
+            log(f"Deploy {item['service']} -> {arn.rsplit('/', 1)[-1]}")
+            touched.append((item["service"], item["previous"]))
+            update_and_wait(aws, item["service"], arn, args.timeout)
+            log("  ổn định")
+        smoke_test(args.api_origin)
+    except OperationError:
+        if touched:
+            failed = rollback(aws, touched, args.timeout)
+            result["rollback"] = "failed" if failed else "done"
+            result["rollback_failed"] = failed
+        raise
+    except KeyboardInterrupt:
+        # A cancelled GitHub job is killed seconds later: no time to roll back, so say what is left as it is.
+        result["rollback"] = "failed"
+        result["rollback_failed"] = [service for service, _ in touched]
+        raise OperationError("bị huỷ giữa chừng, không kịp rollback") from None
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--release", required=True, help="full commit SHA; its images are <registry>/<service>:sha-<7>")
+    parser.add_argument("--registry", required=True, help="ghcr.io/<owner>/<repo>")
+    parser.add_argument("--services", default="changed", help="changed (default), all, or a comma-separated list")
+    parser.add_argument("--allow-migrations", action="store_true")
+    parser.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
+    parser.add_argument("--api-origin", default=API_ORIGIN)
+    parser.add_argument("--timeout", type=int, default=900, help="seconds for one service to become stable")
+    parser.add_argument("--budget-minutes", type=int, default=50, help="start no further service after this long")
+    parser.add_argument("--result", default="results/deploy.json", help="summary for notify_discord.py")
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"[0-9a-f]{40}", args.release):
+        parser.error("--release must be a full lowercase commit SHA")
+    return args
+
+
+def main(argv=None, aws=None) -> int:
+    args = parse_args(argv)
+    result = {"name": "deploy", "status": "failure", "release": args.release, "dry_run": args.dry_run, "services": []}
+    lock = None
+    try:
+        require(commit_known(args.release), f"commit {args.release} không có trong bản git này")
+        aws = aws or Cli(None, ACCOUNT)
+        aws.verify_identity()
+        if not args.dry_run:
+            try:
+                lock = lock_acquire(aws, ARTIFACTS_BUCKET)
+            except OperationError as exc:
+                raise OperationError(f"không lấy được khoá s3://{ARTIFACTS_BUCKET}/operations/environment.lock "
+                                     f"(có thao tác khác đang chạy?): {exc}") from exc
+        deploy(aws, args, result)
+        result["status"] = "success"
+    except OperationError as exc:
+        result["error"] = str(exc)
+        log(f"::error::{exc}".replace("\n", " "))
+    finally:
+        if lock:
+            try:
+                lock_release(aws, ARTIFACTS_BUCKET, *lock)
+            except OperationError as exc:
+                log(f"::error::Không nhả được khoá environment.lock: {exc}")
+                result["status"] = "failure"
+                result.setdefault("error", "không nhả được khoá environment.lock")
+        path = Path(args.result)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    return 0 if result["status"] == "success" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

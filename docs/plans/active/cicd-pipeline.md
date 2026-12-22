@@ -4,9 +4,8 @@ Date: 2026-12-09
 
 ## Status
 
-Active. Giai đoạn 0 xong; giai đoạn 1–2 của backend chạy thử xong trên `ci-sandbox` (2026-12-14), chờ merge vào `main`.
-Repo frontend: chưa chạy thử.
-Giai đoạn 3 chờ quyết định HTTPS và baseline migration của product-service (mục Decisions, Risks).
+Active. Giai đoạn 0–2 xong, chạy trên `main` của cả hai repo. CD frontend chạy thật từ 2026-12-22. CD backend
+(`deploy.yml`) đã viết và test với AWS giả lập, **chưa chạy trên AWS**: xem "CD lên AWS" bên dưới.
 
 ## Outcome
 
@@ -24,6 +23,38 @@ Giai đoạn 3 chờ quyết định HTTPS và baseline migration của product-
 - API spec §3.1: dev/staging `https://api-dev.<domain>`, production `https://api.<domain>`.
 - Hạ tầng: AWS (EC2). 1 hay 2 VM chưa chốt; không đổi pipeline, chỉ đổi host và file env.
 
+## CD lên AWS (2026-12-22, thay giai đoạn 3)
+
+Hạ tầng thật là ECS Fargate, ECR, ALB nội bộ sau CloudFront, RDS (`docs/aws-cloudfront-runbook.md`), không phải EC2 với
+Docker Compose qua SSH như dự kiến ban đầu. Chỉ có một môi trường nên không có staging riêng; HTTPS do CloudFront lo.
+
+| Phần | Luồng | Trạng thái |
+|---|---|---|
+| Frontend | push `main` → lint, build → S3 → xoá cache CloudFront (`deploy-frontend.yml`, repo frontend) | Đang chạy |
+| Backend | `build.yml` (GHCR, smoke) → `deploy.yml` (chờ duyệt nếu environment `production` có người duyệt) → ECR → rolling update ECS → smoke test CloudFront → rollback nếu lỗi → Discord | Đã viết, chưa chạy trên AWS |
+
+`deploy/ecs-deploy.py` chỉ deploy service có code đổi so với bản đang chạy (`APP_RELEASE`), giữ nguyên task definition
+trừ image và số phiên bản, dùng chung khoá `operations/environment.lock` với `scripts/aws/`. Nó dừng trước khi đổi gì
+nếu hệ thống đang tắt, có migration mới (trừ khi bật `allow_migrations`), hoặc image thiếu OpenTelemetry agent.
+
+Cần làm trước lần chạy đầu:
+
+- [ ] (Làm sau cũng được) Environment `production` trên GitHub: có người duyệt, chỉ cho nhánh `main`. GitHub tự tạo
+      environment này ở lần chạy đầu, chưa có bảo vệ; lúc đó ai push được vào repo cũng deploy và dùng role được.
+- [ ] Role `ecommerce-github-deploy` trên AWS từ `deploy/aws/github-deploy-{trust,policy}.json`, thời gian phiên tối đa
+      2 giờ. OIDC provider đã có (`infra/environments/cloud-course/frontend-publisher.tf`).
+- [ ] Người vận hành hạ tầng (`mquang279`) xem phần sửa để Terraform và CD không ghi đè nhau: `ecs.tf` có
+      `ignore_changes = [desired_count, task_definition]` và `skip_destroy = true`, `lifecycle.py start` giữ bản CD deploy
+      gần nhất. Chi tiết: `docs/aws-cloudfront-runbook.md`, mục "Khi backend được deploy bằng CD".
+- [ ] Migration identity V14, product V7 và V8 (`CREATE EXTENSION pg_trgm`/`vector`): kiểm tra user database của hai
+      service trên RDS có quyền tạo extension, hoặc tạo sẵn extension bằng user quản trị.
+- [ ] Chạy thử `dry_run`, rồi deploy riêng `discovery-service`, rồi mới tới các service khác.
+- [ ] Khi đã ổn: đặt biến repo `CD_AUTO_DEPLOY=true` để tự chờ duyệt deploy sau mỗi lần build `main`.
+
+Giới hạn: không chạy Terraform (biến môi trường, secret mới cần `terraform apply` rồi `scripts/aws/deploy.py`; script in cảnh báo). `payment-service` gián
+đoạn mỗi lần deploy (min 0%, max 100%). Chưa có assistant-service trên AWS. Job bị huỷ giữa chừng không kịp rollback; nếu
+khoá `environment.lock` còn sót, kiểm tra không có thao tác nào đang chạy rồi xoá object đó trong bucket artifacts.
+
 ## Scope
 
 In scope: GitHub Actions cho `ecommerce` và `ecommerce-frontend`, image trên GHCR, deploy bằng Docker Compose qua
@@ -38,7 +69,7 @@ Out of scope: Kubernetes, nhiều instance gateway, thay database đang dùng.
 | 0. Chuẩn bị repo | Dockerfile 2 target (`dev`/`prod`), `compose.prod.yaml`, `.env.prod.example`, frontend đọc URL API lúc chạy | Image prod build và chạy được (đã xong, xem Validation) |
 | 1. CI + bot báo PR | `ci.yml` (test theo service bị sửa, frontend lint/build), `notify-pr.yml` gửi Discord webhook | Mở PR thử trên fork → bot báo đúng pass/fail |
 | 2. Build image | `build.yml` khi push `main`: build target `prod`, đẩy `ghcr.io/quanpm2008/<repo>/<service>:sha-<short>` | Image xuất hiện trên GHCR |
-| 3. Staging | Dựng EC2, `deploy.yml` (SSH → `docker compose pull/up` → chờ health → smoke test → rollback nếu lỗi), tự chạy sau build | Merge → staging tự lên, bot báo kết quả |
+| 3. Staging (đã thay bằng "CD lên AWS") | Dựng EC2, `deploy.yml` (SSH → `docker compose pull/up` → chờ health → smoke test → rollback nếu lỗi), tự chạy sau build | Merge → staging tự lên, bot báo kết quả |
 | 4. Bot lệnh + production | Worker nhận `/status /release /promote /confirm /cancel /rollback`, gọi `workflow_dispatch` | `/promote` + `/confirm` đưa đúng bản staging lên production |
 
 Thử nghiệm: làm trên fork cá nhân của 2 repo với kênh Discord thử. Các trigger `push` vào `main`,
@@ -139,10 +170,12 @@ giữ role, bật khi có từ 2 người.
       qua (~4 phút), mọi test qua trừ payment (lỗi test đã biết ở trên). Merge vào `ci-sandbox` (run 49270801037):
       11 image đẩy lên GHCR (~30 s mỗi image nhờ cache), smoke test qua (~4 phút), Discord báo BUILD OK.
 - [x] Bỏ `ci-sandbox` khỏi trigger của `ci.yml`, `build.yml`.
-- [ ] Merge `ci/deploy-prep` vào `main` (backend); chạy thử repo frontend.
+- [x] Merge `ci/deploy-prep` vào `main` (backend); chạy thử repo frontend.
+- [x] CD backend (viết): `deploy.yml`, `deploy/ecs-deploy.py`, chế độ `public` của `smoke-test.sh`, tin Discord `deploy`;
+      `build.yml` build image kèm OpenTelemetry agent mà task definition trên ECS nạp (image trước đó không có).
 - [ ] Product-service: baseline migration cho bảng gốc (Risks).
-- [ ] Chốt cách bật HTTPS (Decisions).
-- [ ] Giai đoạn 3–4.
+- [ ] Chạy CD backend lần đầu trên AWS (mục "CD lên AWS").
+- [ ] Giai đoạn 4.
 
 ## Decisions
 
@@ -183,6 +216,10 @@ giữ role, bật khi có từ 2 người.
   product) vẫn chạy được trên PostgreSQL 17.
 - Frontend: `npm run lint`, `npm run build` đạt; image chạy với `API_BASE_URL` ghi đúng `/runtime-config.js`
   (`Cache-Control: no-store`), fallback SPA và cache `/assets/` đúng; script escape được `"` và `\`.
+
+- CD backend (2026-12-22): `python3 -m unittest discover -s deploy/tests` 12/12 (AWS giả lập: rollback khi task không lên
+  hoặc smoke test lỗi, dừng khi hệ thống tắt/có khoá/có migration); `smoke-test.sh <CloudFront> public` đạt 5/5 trên hệ
+  thống thật. Chưa chạy: `deploy.yml` trên GitHub, đẩy ECR, cập nhật ECS, build image kèm agent.
 
 ## Result
 

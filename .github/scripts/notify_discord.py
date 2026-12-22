@@ -3,12 +3,14 @@
 
 Usage: notify_discord.py pr      (end of ci.yml: the PR, what changed, each job's result, new migrations)
        notify_discord.py build   (end of build.yml: images pushed, smoke test, the tag to deploy)
+       notify_discord.py deploy  (end of deploy.yml: services updated, smoke test, rollback)
 
 Environment:
   DISCORD_WEBHOOK_URL  repository secret; empty = print the message and exit (fork PRs get no secrets)
   GITHUB_TOKEN         to read the PR, its files and commits
   NEEDS_JSON           ${{ toJSON(needs) }}: the result of every job this one waited for
   PR_NUMBER            pr mode
+  RELEASE              deploy mode: the commit deployed
   RESULTS_DIR          job_result.py output, default "results"
   AREA_PREFIX          path prefix dropped before grouping changed files (frontend: "ecommerce-frontend/")
   DRY_RUN=1            print the payload instead of sending it
@@ -265,6 +267,38 @@ def build_embed(commit, results, needs):
     return embed
 
 
+def deploy_embed(commit, result, needs):
+    """result: deploy/ecs-deploy.py's results/deploy.json; None when the job stopped before the script ran."""
+    result = result or {}
+    status = overall_status(needs, [result] if result else [])
+    word = {"success": "DEPLOY OK", "failure": "DEPLOY FAILED", "cancelled": "DEPLOY CANCELLED"}[status]
+    if status == "success" and result.get("dry_run"):
+        word = "DEPLOY DRY RUN"
+    release = result.get("release") or env("RELEASE")
+    message = (((commit or {}).get("commit") or {}).get("message") or "").splitlines()
+    embed = {
+        "title": clip(f"{ICONS[status]} {word} · AWS @ {release[:7] or '?'}", 256),
+        "url": run_url(),
+        "color": {"success": GREEN, "failure": RED}.get(status, GREY),
+        "description": clip(f"{message[0] if message else ''}\n[Xem log]({run_url()})", 4096),
+        "footer": {"text": f"{env('GITHUB_REPOSITORY')} · run {env('GITHUB_RUN_ID')}"},
+    }
+    services = result.get("services") or []
+    if services:
+        add_field(embed, f"Service ({len(services)})", ", ".join(f"`{s}`" for s in services))
+    add_field(embed, "Ghi chú", result.get("note"))
+    if result.get("migrations"):
+        add_field(embed, "⚠️ Migration mới (không tự hoàn tác khi rollback)",
+                  "\n".join(f"`{clip(m, 120)}`" for m in result["migrations"]))
+    if status != "success":
+        add_field(embed, "Lỗi", result.get("error") or "Dừng trước khi deploy (không được duyệt, hoặc lỗi chuẩn bị): xem log.")
+    if result.get("rollback") == "done":
+        add_field(embed, "Rollback", "✅ các service đã về bản trước")
+    elif result.get("rollback") == "failed":
+        add_field(embed, "Rollback", "❌ cần xử lý tay: " + ", ".join(f"`{s}`" for s in result.get("rollback_failed", [])))
+    return embed
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Output
 
@@ -310,6 +344,12 @@ def main():
             pr = {"number": number, "title": "", "head": {"ref": "?"}, "base": {"ref": "?"}}
             files, commits = [], []
         send(pr_embed(pr, files, commits, results, needs, env("AREA_PREFIX")))
+    elif mode == "deploy":
+        try:
+            commit = github_get(f"/repos/{repo}/commits/{env('RELEASE')}") if env("RELEASE") else None
+        except (urllib.error.URLError, ValueError):
+            commit = None
+        send(deploy_embed(commit, next((r for r in results if r.get("name") == "deploy"), None), needs))
     else:
         try:
             commit = github_get(f"/repos/{repo}/commits/{env('GITHUB_SHA')}")
