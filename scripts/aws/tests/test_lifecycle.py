@@ -325,12 +325,13 @@ class LifecycleTests(unittest.TestCase):
             def __init__(self,**overrides):
                 self.services={k:{"desiredCount":0,"taskDefinition":arn(k,1)} for k in operations.KEYS}
                 for key,value in overrides.items(): self.services[key.replace("_","-")].update(value)
-                self.updates=[]; self.waits=[]
+                self.updates=[]; self.waits=[]; self.scaling=[]
             def json(self,args,**kwargs):
                 if args[1]=="describe-services": return {"services":[self.services[args[args.index("--services")+1]]]}
                 if args[1]=="update-service": self.updates.append(args); return {}
+                if args[1]=="describe-scalable-targets": return {"ScalableTargets":[{}] if args[-1].endswith("/order-service") else []}
                 raise AssertionError(args)
-            def call(self,args,**kwargs): self.waits.append(args[-1]); return ""
+            def call(self,args,**kwargs): (self.waits if args[1]=="wait" else self.scaling).append(args[-1]); return ""
         # order-service was updated by CD and then stopped; cart-service was updated by CD and is still running.
         aws=ServicesAws(order_service={"taskDefinition":arn("order-service",7)},
                         cart_service={"taskDefinition":arn("cart-service",4),"desiredCount":1})
@@ -341,6 +342,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertNotIn("cart-service",started)
         self.assertTrue(all("--task-definition" not in u for u in aws.updates))
         self.assertEqual(len(aws.waits),9)
+        self.assertEqual(len(aws.scaling),1); self.assertNotIn("true",aws.scaling[0])  # auto scaling resumes where there is a target
         self.assertIn("order-service:7",out.getvalue()); self.assertNotIn("product-service",out.getvalue())
         foreign=ServicesAws(discovery_service={"taskDefinition":arn("something-else",1)})
         with self.assertRaisesRegex(operations.OperationError,"another family"):

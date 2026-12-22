@@ -212,8 +212,8 @@ public final class SimulatorServer implements AutoCloseable {
                 ));
             } else {
                 String notice = outcome.alreadyFinalized()
-                        ? "Giao dịch đã được xử lý trước đó, không thu tiền lần hai."
-                        : "Đã ghi nhận kết quả thanh toán và gửi webhook về hệ thống.";
+                        ? "Giao dịch đã được xử lý trước đó, không thanh toán lần hai."
+                        : null;
                 writeHtml(exchange, 200, PaymentPageRenderer.renderPaymentPage(outcome.payment(), notice, config.frontendReturnBaseUrl()));
             }
             return;

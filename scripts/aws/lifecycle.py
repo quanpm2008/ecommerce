@@ -358,6 +358,16 @@ def require_deployment_ready(aws, o):
             "successful deployment proof does not match this release; run deploy before start")
 
 
+def set_autoscaling_suspended(aws, o, key, suspended):
+    cluster = o["ecs"]["cluster_arn"].rsplit("/", 1)[-1]
+    resource_id = f"service/{cluster}/{o['ecs']['service_names'][key]}"
+    targets = aws.json(["application-autoscaling", "describe-scalable-targets", "--service-namespace", "ecs", "--scalable-dimension", "ecs:service:DesiredCount", "--resource-ids", resource_id]).get("ScalableTargets", [])
+    if not targets:
+        return
+    state = json.dumps({"DynamicScalingInSuspended": suspended, "DynamicScalingOutSuspended": suspended, "ScheduledScalingSuspended": suspended}, separators=(",", ":"))
+    aws.call(["application-autoscaling", "register-scalable-target", "--service-namespace", "ecs", "--scalable-dimension", "ecs:service:DesiredCount", "--resource-id", resource_id, "--suspended-state", state])
+
+
 def start_services(aws,o,timeout):
     order=("discovery-service","identity-service","product-service","cart-service","order-service","payment-service","finance-service","notification-service","gateway-service")
     for key in order:
@@ -371,6 +381,9 @@ def start_services(aws,o,timeout):
         if service.get("desiredCount",0)==0:
             aws.json(["ecs","update-service","--cluster",o["ecs"]["cluster_arn"],"--service",name,"--desired-count","1"])
         aws.call(["ecs","wait","services-stable","--cluster",o["ecs"]["cluster_arn"],"--services",name],timeout=timeout)
+        set_autoscaling_suspended(aws, o, key, False)
+
+
 def main():
     a=parser().parse_args()
     try:
@@ -424,6 +437,7 @@ def main():
                 for key in ("gateway-service","notification-service","finance-service","payment-service","order-service","cart-service","product-service","identity-service","discovery-service"):
                     rows=get_service(aws,o,key); require(len(rows)==1,f"service unavailable: {key}")
                     name=o["ecs"]["service_names"][key]
+                    set_autoscaling_suspended(aws, o, key, True)
                     aws.json(["ecs","update-service","--cluster",o["ecs"]["cluster_arn"],"--service",name,"--desired-count","0"])
                     aws.call(["ecs","wait","services-stable","--cluster",o["ecs"]["cluster_arn"],"--services",name],timeout=a.timeout)
                     final=get_service(aws,o,key)[0]

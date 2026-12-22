@@ -102,16 +102,23 @@ class SimulatorServerTests {
                         HttpRequest.newBuilder(base.resolve("/pay/" + token)).GET().build(),
                         HttpResponse.BodyHandlers.ofString());
                 assertEquals(200, payPage.statusCode());
-                assertTrue(payPage.body().contains("150,000 VND"));
+                assertTrue(payPage.body().contains("150.000đ"));
+                assertTrue(payPage.body().contains("Thanh toán ngay"));
+                assertTrue(payPage.body().contains("Hủy giao dịch"));
                 assertTrue(payPage.body().contains("Be Vietnam Pro"));
                 assertTrue(payPage.body().contains("sàn."));
                 assertTrue(payPage.body().contains("id=\"theme-toggle\""));
                 assertTrue(payPage.body().contains(".dark {"));
+                assertTrue(!payPage.body().contains("Payment ID"));
+                assertTrue(!payPage.body().contains("Checkout Session"));
+                assertTrue(!payPage.body().contains(paymentId.toString()));
+                assertTrue(!payPage.body().contains(checkoutId.toString()));
 
                 HttpResponse<String> missingPayPage = http.send(
                         HttpRequest.newBuilder(base.resolve("/pay/nonexistent-token")).GET().build(),
                         HttpResponse.BodyHandlers.ofString());
                 assertEquals(404, missingPayPage.statusCode());
+                assertTrue(missingPayPage.body().contains("Không tìm thấy phiên thanh toán giả lập"));
                 assertTrue(missingPayPage.body().contains("sàn."));
                 assertTrue(missingPayPage.body().contains("http://localhost:5173"));
 
@@ -122,8 +129,10 @@ class SimulatorServerTests {
                                 .build(),
                         HttpResponse.BodyHandlers.ofString());
                 assertEquals(200, confirmRes.statusCode());
-                assertTrue(confirmRes.body().contains("SUCCESS"));
+                assertTrue(confirmRes.body().contains("Thanh toán thành công"));
                 assertTrue(confirmRes.body().contains("http://localhost:5173/checkout/" + checkoutId));
+                assertTrue(!confirmRes.body().contains("Mã giao dịch provider"));
+                assertTrue(!confirmRes.body().contains("webhook"));
 
                 assertTrue(webhookLatch.await(5, TimeUnit.SECONDS));
                 assertEquals(1, receivedWebhooks.size());
@@ -144,6 +153,28 @@ class SimulatorServerTests {
                 JsonNode secondJson = mapper.readTree(secondConfirm.body());
                 assertEquals("SUCCESS", secondJson.path("status").asText());
                 assertTrue(secondJson.path("alreadyFinalized").asBoolean());
+
+                UUID failedPaymentId = UUID.randomUUID();
+                UUID failedCheckoutId = UUID.randomUUID();
+                CreatePaymentResponse failedCreated = mapper.readValue(
+                        postProvider(base.resolve("/v1/payments"),
+                                new CreatePaymentRequest(failedPaymentId, failedCheckoutId, 317000L, "VND", expiresAt)).body(),
+                        CreatePaymentResponse.class);
+                String failedToken = failedCreated.paymentUrl().substring(failedCreated.paymentUrl().lastIndexOf('/') + 1);
+                HttpResponse<String> declineRes = http.send(
+                        HttpRequest.newBuilder(base.resolve("/pay/" + failedToken + "/confirm"))
+                                .header("Content-Type", "application/x-www-form-urlencoded")
+                                .POST(HttpRequest.BodyPublishers.ofString("action=FAILED"))
+                                .build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assertEquals(200, declineRes.statusCode());
+                assertTrue(declineRes.body().contains("Đã hủy giao dịch"));
+                assertTrue(declineRes.body().contains("317.000đ"));
+                assertTrue(declineRes.body().contains("Quay về đơn hàng"));
+                assertTrue(!declineRes.body().contains("CUSTOMER_DECLINED"));
+                assertTrue(!declineRes.body().contains("Mã giao dịch provider"));
+                assertTrue(!declineRes.body().contains("Payment ID"));
+                assertTrue(!declineRes.body().contains("webhook"));
             }
 
             try (SimulatorServer restarted = new SimulatorServer(config, clock)) {
