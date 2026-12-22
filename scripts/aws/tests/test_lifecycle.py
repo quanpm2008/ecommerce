@@ -114,8 +114,11 @@ class LifecycleTests(unittest.TestCase):
 
     def test_kafka_topic_inventory_is_exact_and_includes_notification_literals(self):
         self.assertEqual(lifecycle.TOPICS[:4], ("ecommerce.identity.events.v1", "ecommerce.order.events.v1", "ecommerce.payment.events.v1", "ecommerce.finance.events.v1"))
-        for topic in ("checkout.paid", "seller.unbanned", "customer.unbanned", "product.removed"):
+        for topic in ("seller.unbanned", "customer.unbanned", "product.removed"):
             self.assertIn(topic, lifecycle.TOPICS)
+        for topic in ("checkout.paid", "checkout.closed", "order.delivered", "order.cancelled", "order.confirmed",
+                      "refund.succeeded", "refund.failed"):
+            self.assertNotIn(topic, lifecycle.TOPICS)
         self.assertEqual(len(lifecycle.TOPICS), len(set(lifecycle.TOPICS)))
 
     def test_kafka_start_publishes_checksummed_runtime_and_idempotent_topic_commands(self):

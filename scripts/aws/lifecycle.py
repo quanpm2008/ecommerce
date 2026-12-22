@@ -14,7 +14,7 @@ from observability import validate_observability_outputs, write_observability_ex
 from datetime import datetime, timezone
 from observability_release import collector_images
 
-TOPICS = ("ecommerce.identity.events.v1", "ecommerce.order.events.v1", "ecommerce.payment.events.v1", "ecommerce.finance.events.v1", "checkout.paid", "checkout.closed", "order.delivered", "order.cancelled", "order.confirmed", "refund.succeeded", "refund.failed", "funds.available", "withdrawal.completed", "seller.registered", "seller.approved", "seller.rejected", "seller.banned", "seller.unbanned", "customer.banned", "customer.unbanned", "user.disabled", "user.enabled", "product.removed")
+TOPICS = ("ecommerce.identity.events.v1", "ecommerce.order.events.v1", "ecommerce.payment.events.v1", "ecommerce.finance.events.v1", "seller.registered", "seller.approved", "seller.rejected", "seller.banned", "seller.unbanned", "customer.banned", "customer.unbanned", "user.disabled", "user.enabled", "product.removed")
 
 
 def parser():

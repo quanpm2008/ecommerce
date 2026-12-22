@@ -144,7 +144,9 @@ public class OrderLifecycleService {
 				"customerId", order.getCustomerId(), "totalAmountVnd", order.getTotalAmountVnd(),
 				"wasPaid", true, "cancelledBy", by, "refundReason", refundReason));
 		payload.put("reasonCode", reason);
-		payload.put("reasonNote", note);
+		if (note != null && !note.isBlank()) {
+			payload.put("reasonNote", note);
+		}
 		emit(order, "order.cancelled", now, actor, by.name(), payload);
 	}
 
@@ -170,6 +172,7 @@ public class OrderLifecycleService {
 		var body = new LinkedHashMap<>(payload);
 		body.put("orderId", order.getOrderId());
 		body.put("sellerId", order.getSellerId());
+		body.put("sellerName", order.getSellerNameSnapshot());
 		var actor = actorId == null ? Map.of("kind", "SERVICE")
 				: Map.of("kind", "USER", "context", context, "userId", actorId);
 		String envelope = json.writeValueAsString(Map.of("eventId", eventId, "eventType", type,

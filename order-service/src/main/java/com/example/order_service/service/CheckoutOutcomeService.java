@@ -203,7 +203,7 @@ public class CheckoutOutcomeService {
 		outcomes.markWaitsApplied(checkoutId);
 		evidence.stop(checkoutId, null);
 		var paidOrders = savedOrders.stream().map(order -> new PaidOrder(order.getOrderId(), order.getSellerId(),
-				order.getTotalAmountVnd(), order.getCommissionBpsSnapshot())).toList();
+				order.getSellerNameSnapshot(), order.getTotalAmountVnd(), order.getCommissionBpsSnapshot())).toList();
 		List<CartItem> cartItems = checkout.getCheckoutSource() == CheckoutSession.Source.BUY_NOW ? List.of()
 				: items.findByOrderIdInOrderByProductId(savedOrders.stream().map(Order::getOrderId).toList()).stream()
 						.map(item -> new CartItem(Objects.requireNonNull(item.getSourceCartItemId()), item.getQuantity())).toList();
@@ -238,7 +238,7 @@ public class CheckoutOutcomeService {
 	private record Paid(UUID checkoutSessionId, UUID paymentId, UUID customerId, CheckoutSession.Source source,
 			String paidAt, List<CartItem> cartItems, List<PaidOrder> orders) {}
 	private record CartItem(UUID cartItemId, int quantity) {}
-	private record PaidOrder(UUID orderId, UUID sellerId, long totalAmountVnd, int commissionBps) {}
+	private record PaidOrder(UUID orderId, UUID sellerId, String sellerName, long totalAmountVnd, int commissionBps) {}
 	private record Actor(UUID userId, String kind, String context) {}
 	private record Envelope(UUID eventId, String eventType, String occurredAt, String producer, UUID aggregateId,
 			long version, Actor actor, Object payload) {}
