@@ -115,6 +115,70 @@ Chạy `deploy/performance-payment.js` trên Docker QA với PostgreSQL cục b�
 - Gateway giới hạn 300 request/phút/IP cho API thường, 10 request/phút/IP cho nhóm auth nhạy cảm. Identity có rate limit riêng cho login, đăng ký và quên mật khẩu. Assistant giới hạn 10 lượt chat/phút/user và 16 lượt LLM đồng thời. Các biến rate limit của Gateway hiện chưa được truyền từ `.env` vào môi trường container qua Compose. Dùng cấu hình riêng cho QA nếu cần đo backend trên mức rate limit, ghi lại cấu hình của mỗi lượt. Giữ số liệu 429 tách khỏi 5xx, latency và throughput của phản hồi hợp lệ.
 - Tiếp tục chạy Catalog trên stack local có dữ liệu test, kiểm tra báo cáo theo mức VU, thu metrics Hikari pending/active/acquire, JVM, CPU, HTTP, queue theo cùng khoảng đo. Sau đó chạy các luồng xác thực và mixed. Cần fixture nhiều tài khoản, giỏ và tồn kho riêng để mở rộng `performance-payment.js` sang nhiều checkout đồng thời, kiểm chứng tranh chấp tồn kho, idempotency và Hội tụ Order/Payment. Sau khi xác nhận công cụ và tải local, chuẩn bị workload, metrics và cấu hình AWS theo NFR.
 
+### Điều chỉnh pool và đo tải local ngày 22/12/2026
+
+- Dựa theo NFR-PERF-09, cấu hình production và `compose.load.yaml` phân bổ pool tối đa ban đầu: Product 12, Order 10, Identity 8, Cart và Payment 6, Finance/Notification/Assistant 5, Simulator 2. Tổng 59 kết nối runtime cho một instance mỗi service. Kiểm tra PostgreSQL QA có `max_connections=100`. Compose dev tiếp tục mặc định 1/service khi dùng Supabase chung, từng service có biến ghi đè pool riêng. Giá trị production cần đối chiếu ngân sách DB thực tế và số replica trước triển khai.
+- Đo Catalog trên project `ecommerce-backend-qa` với PostgreSQL local, cùng product fixture, nhịp nghỉ 1 giây, 20 giây mỗi mức 1/2/10/20/50/100/200 VUs, nghỉ 5 giây giữa các mức. Gateway QA dùng 60.000 token/phút/IP trong cả hai lần đo. Baseline pool 1, cấu hình sau chỉnh Product 12/Order 10/Identity 8; service và dữ liệu Catalog trên cùng stack. Giới hạn JVM 256 MB và 2 CPU active cho service nghiệp vụ, Gateway 192 MB.
+- Đã kiểm chứng Compose resolve 59 kết nối mặc định production, `DB_POOL_SIZE=1` ghi đè tất cả pool Spring, override riêng Product hoạt động độc lập. `compose.load.yaml` resolve tất cả datasource/Flyway/Simulator trỏ DB local, Gateway chỉ bind loopback. `docker inspect` xác nhận pool 12/10/8 đã được truyền vào các container QA tương ứng.
+
+| VUs | P95 baseline (ms) | P95 sau chỉnh (ms) | P99 baseline / sau chỉnh (ms) | Phản hồi hợp lệ/giây baseline / sau chỉnh |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 40,5 | 29,5 | 43,6 / 34,0 | 1,0 / 1,0 |
+| 2 | 37,8 | 26,8 | 44,9 / 32,5 | 2,0 / 2,0 |
+| 10 | 39,2 | 34,5 | 44,1 / 46,2 | 9,8 / 9,8 |
+| 20 | 75,4 | 29,1 | 143,8 / 42,5 | 19,1 / 19,6 |
+| 50 | 102,9 | 56,1 | 186,3 / 87,6 | 47,6 / 48,8 |
+| 100 | 526,7 | 71,8 | 838,5 / 123,6 | 89,1 / 96,7 |
+| 200 | 194,5 | 132,5 | 521,1 / 335,4 | 185,2 / 189,9 |
+
+- Baseline 7.442 và tuned 7.653 phản hồi nghiệp vụ hợp lệ, không có 429, 5xx, lỗi truyền tải hay payload sai. Baseline exit 99 ở 100 VUs vì p95 `categories` 361 ms vượt ngưỡng 350 ms. Tuned đạt tất cả bảy mức với `PERF_STRICT_LATENCY=1`. Thời lượng ngắn và thứ tự warm-up có thể giải thích baseline 100 VU chậm hơn 200 VU. Kết quả là phép đo chẩn đoán local; cần lặp lại lâu hơn trước khi chọn pool cuối cùng.
+- PostgreSQL có tối đa 4 client backend ở baseline và 18 sau chỉnh (bao gồm kết nối sampler), 34 mẫu mỗi lượt, không ghi nhận lock wait trong các mẫu. Product QA image cũ thiếu `micrometer-registry-prometheus`, endpoint metrics trả 404 nên chưa có số liệu wait/acquire Hikari để quy toàn bộ cải thiện về pool. Tại đoạn stress sau chỉnh, mẫu CPU Docker lớn nhất ghi nhận Gateway 96,4%, Product 67,5%, OpenSearch 57,9%, DB 10,5% (tỷ lệ Docker theo CPU logic, không phải phần trăm toàn máy).
+- Báo cáo Catalog local trong `order-service/target/pool-load-baseline/`, `pool-load-tuned/`, và `pool-load-comparison.csv`.
+
+#### Checkout Preview sau điều chỉnh pool
+
+Thêm Cart Service pool 6. Tạo một Customer QA mới có địa chỉ và giỏ hàng, dùng chung token và sản phẩm có sẵn trong bài Catalog. k6 luân phiên Mua ngay và Giỏ hàng, đồng thời gọi sổ địa chỉ, mỗi mức 20 giây với nhịp nghỉ 1 giây. Bài này chưa đo `Pay` đồng thời.
+
+| VUs | P95 chung (ms) | P99 chung (ms) | Phản hồi hợp lệ/giây | Tỷ lệ lỗi | Kết quả |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 85,6 | 288,5 | 1,9 | 0% | Đạt |
+| 10 | 147,3 | 236,8 | 18,3 | 0% | Đạt |
+| 50 | 443,2 | 607,1 | 82,0 | 0% | Đạt |
+| 100 | 939,4 | 1.226,5 | 133,6 | 0% | Vượt p95 Preview 1 giây |
+| 200 | 2.115,3 | 2.564,3 | 153,5 | 5,12% | Vượt p95 và tỷ lệ lỗi |
+
+- Ở 100 VUs, p95 API Mua ngay 1.076 ms và Giỏ hàng 1.079 ms. Ở 200 VUs, p95 Mua ngay 2.325 ms, Giỏ hàng 2.313 ms và sổ địa chỉ 1.304 ms. Thời gian trang checkout chờ cả preview và địa chỉ p95 khoảng 2.327 ms.
+- Lượt 200 VUs có 172 lỗi TCP `connection refused` cùng giây đầu tiên và 3 phản hồi 503 từ Order (2.188–3.087 ms ở log Order). Gateway không restart, không OOM và health 200 sau bài test. Không có 429. Chưa xác định nguyên nhân chính xác của đợt từ chối TCP đầu lượt; cần thử lại ramp-up và đo tầng network/accept của môi trường local.
+- Log service ở mức 200 VUs: p95 `POST /internal/v1/products/batch` 1.483 ms, `POST /internal/v1/identity/auth/authorization-context` 1.035 ms, `GET /internal/v1/identity/customers/{id}/checkout-preview-context` 710 ms, `GET /internal/v1/identity/sellers/status` 331 ms (3.323 lượt trên 1.662 request preview tới Order), Cart checkout-items 4 ms. Product batch có lượt 2.263 ms; HTTP client của Order đặt read timeout 2 giây cho Product và Identity. Đây là tín hiệu về đường gọi liên service, chưa đủ trace để quy từng 503 cho một upstream cụ thể.
+- Mẫu CPU Docker lớn nhất của Identity 226,8%, Gateway 124,1%, Order 101,0%, Product 73,4%, PostgreSQL 57,0% (100% tương đương một CPU logic). Mẫu PostgreSQL tối đa 34 client backend kể cả sampler và không ghi nhận lock wait; thiếu Hikari acquire/pending nên chưa kết luận pool bão hòa. Ưu tiên đo thêm Identity authentication/authorization-context, Product batch/Seller lookup và áp lực CPU, giữ kiểm tra quyền và sellability hiện hành. Trước khi tăng pool tiếp, cần có metrics chờ kết nối và so sánh lặp với tải lâu hơn.
+- Báo cáo trong `order-service/target/pool-load-checkout/`; CPU/DB mẫu ở `pool-load-checkout-monitor.log`, log liên service stress ở `pool-load-checkout-stress-services.log`. Chỉ tạo Customer và giỏ trên PostgreSQL QA; không thay đổi dữ liệu Supabase.
+
+### Bộ k6 Local và ECS/Fargate (đã duyệt ngày 22/12/2026)
+
+Mục tiêu kế tiếp là bộ k6 dùng chung qua Gateway, bốn kịch bản Baseline, Mixed, Stress, Concurrency. NFR-PERF, NFR-REL-03/04 và hợp đồng `POST /orders/checkout/pay` hiện hành làm căn cứ kiểm tra. Tránh gọi route checkout cũ trong hồ sơ nghiệp vụ. Toàn bộ testcase ghi chỉ thực hiện trên QA có PostgreSQL riêng và Simulator, không dùng provider thật. AWS cần origin được xác nhận và fixture staging riêng; không chạy tải cao khi chưa được cho phép.
+
+- Mã ở `performance-tests/test.js`, `flows.js`, `prepare.py`, `fixtures.example.json`, `README.md`. Dùng Python stdlib để tạo manifest qua API và giữ credential trong tiến trình; k6 dùng manifest và token riêng theo VU. Manifest chứa định danh thử nghiệm, không chứa mật khẩu hoặc token; kết quả mặc định dưới thư mục git ignore. Hai script cũ trong `deploy/` vẫn phục vụ lượt đo trước.
+- Baseline 1 VU/3 phút, Mixed 10/20/50 VUs giữ 3 phút mỗi mức, Stress 50/100/150/200 VUs giữ 2 phút mỗi mức, Concurrency mặc định 10 người tranh 5 chiếc + một người kiểm tra Pay trùng. Cấu hình có thể thu ngắn để kiểm chứng công cụ; ghi lại thông số mỗi lượt. Đo HTTP, tỷ lệ hoàn thành hành trình, thời gian link/kết quả thanh toán và bất biến tồn kho. Tỷ trọng hành trình Mixed/Stress ban đầu theo NFR, cần hiệu chỉnh theo tỷ trọng request thực.
+- Chuẩn bị fixture bằng API của QA. Đã tạo 200 Customer và địa chỉ, 3 sản phẩm bình thường có tồn 5.000 mỗi sản phẩm, một sản phẩm race tồn 5, một sản phẩm replay tồn 1. Override giới hạn sensitive/login/register chỉ trên QA để tạo tài khoản. Lượt đầu qua `localhost` bị fallback IPv6 khoảng 2 giây/request; dừng tiến trình sở hữu và tạo bộ fixture mới bằng `127.0.0.1` (đo 12 ms). Các tài khoản đã tạo ở lượt đầu vẫn là dữ liệu thử QA.
+- Baseline 60 giây, 1 VU, exit 0: 16/16 hành trình, 131 HTTP request đo nghiệp vụ, 5 thanh toán thành công và 2 thanh toán từ chối đúng nghiệp vụ. P95 chờ link 3.252 ms, cập nhật kết quả 2.095 ms. Kiểm tra tồn Seller trước/sau, dòng Cart và Payment/Order đều đạt.
+- Concurrency exit 0: 11/11 ca, 62 HTTP request đo nghiệp vụ. 5 khách giữ hàng/thanh toán thành công, 5 khách nhận 409 thiếu tồn hợp lệ. Hai lần Pay đồng thời cùng khóa trả cùng checkout, cùng khóa khác payload bị từ chối, xác nhận lại giữ nguyên payment; đối chiếu tồn 2 sản phẩm race/replay đều 0, không còn hàng giữ.
+- Mixed giữ 10/20/50 VUs 30 giây mỗi mức, ramp 10 giây, exit 0: 2.281/2.281 hành trình và 13.425 HTTP request đo nghiệp vụ không lỗi. 109 lần mua thành công và 5 lần từ chối mô phỏng hoàn tất đúng. P95 giữ mức 10/20/50 là 58/52/102 ms, tốc độ request theo cohort xấp xỉ 43/86/201 req/s. P95 Pay tại 50 VUs 290 ms, P95 link/cập nhật kết quả toàn bài 2.353/4.214 ms. Tỷ trọng request quan sát từ browse/account/cart/purchase khoảng 71,4/10,2/8,5/9,9%, khác tỷ trọng mục tiêu theo request của NFR. Cần hiệu chỉnh khi kiểm thử chính thức có tập luồng lớn hơn.
+- Stress giữ 50/100/150/200 VUs 20 giây mỗi mức, ramp 10 giây, kết thúc lúc 01:52:36 giờ Việt Nam. Hoàn thành 6.015/6.015 hành trình, 37.781 request đo nghiệp vụ, không có lỗi HTTP/transport ngoài kỳ vọng. 286 lượt mua thành công và 15 lượt từ chối mô phỏng đều được kiểm tra Payment/Order. Exit 99 vì p95 Pay vượt ngưỡng chẩn đoán 1.000 ms tại 150 và 200 VUs. HTML, JSON và log của cả bốn kịch bản đã được xuất.
+
+| VUs | Request/giây xấp xỉ theo cohort | P95 HTTP (ms) | P95 Pay (ms) | P95 Preview (ms) | P95 chi tiết sản phẩm (ms) | Tỷ lệ lỗi HTTP / hoàn thành |
+| ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 50 | 202,2 | 77,9 | 176,1 | 122,5 | 56,5 | 0% / 100% |
+| 100 | 292,0 | 289,7 | 793,2 | 426,8 | 245,5 | 0% / 100% |
+| 150 | 316,6 | 490,5 | 1.142,8 | 713,7 | 467,7 | 0% / 100% |
+| 200 | 392,4 | 431,2 | 1.014,7 | 524,7 | 452,4 | 0% / 100% |
+
+- Stress p95 link 4.995 ms, p95 kết quả sau Confirm 36.419 ms, max 38.470 ms trên 301 giao dịch; polling và kết quả cuối đều đạt. P95 API riêng Pay và thời gian hội tụ trạng thái phản ánh hai vấn đề khác nhau. Mẫu CPU Docker lớn nhất Gateway 264,2%, Product 243,6%, Identity 220,4%, Order 154,2%, Kafka 143,0%, OpenSearch 117,4%, Cart 113,9%, DB 88,9% (100% = một CPU logic). 20 mẫu PostgreSQL ghi nhận tối đa 47 client backend kể cả sampler, tối đa 2 active quan sát được và không có lock wait. Cần đo Hikari acquire/pending, lag Kafka, tuổi/độ sâu outbox-inbox và mốc webhook/worker để xác định nguyên nhân trạng thái hội tụ chậm; chưa thể quy về riêng DB hoặc CPU. Thời lượng giữ mức ngắn, request được gắn stage theo lúc bắt đầu hành trình và có thể kết thúc sau khi chuyển mức.
+- Báo cáo local: `order-service/target/performance-suite-results/{baseline,concurrency,mixed,stress}.{html,json,log}`, `stress-monitor.log`. Dữ liệu fixture được tạo và sử dụng qua API QA. Đã xác minh điều kiện từ chối target sai trước khi ghi và từ chối AWS high-load khi chưa có cờ phê duyệt (cả hai k6 exit 107). Sau bổ sung nhãn thống kê thời gian link/outcome theo hold stage, `k6 inspect` đạt cả bốn scenario và Python `py_compile` đạt. Các nhãn bổ sung này dành cho lượt đo tiếp theo. Bộ test đã sẵn sàng đổi URL sang staging, cần domain Gateway, origin Simulator và thông tin fixture/Admin test của staging; chưa ghi hay tạo tải trên AWS. Docker Engine hiện không khả dụng, vì vậy chưa kiểm chứng lại thao tác dừng riêng container QA sau khi kết thúc lượt Stress.
+
+### Chuẩn bị domain AWS
+
+- Gateway CloudFront được cung cấp: `https://d3ovydgp2s4zbn.cloudfront.net`, mặc định cho `TEST_ENV=aws-test` trong `performance-tests`. Kiểm tra GET `/api/v1/categories` và `/api/v1/products?size=1` trả 200 JSON, `/api/v1/cart` trả 401 thiếu token; hai API công khai trả `X-Cache: Miss from cloudfront`, `Cache-Control: no-store`. `GET /__sim/health` trên cùng domain trả 404; kiểm tra tiếp `GET /pay/<token-ngẫu-nhiên>` trả 404 với HTML “Không tìm thấy phiên thanh toán giả lập” đúng với `PaymentPageRenderer.renderNotFound`. Xác nhận domain chung cho Gateway và Simulator thông qua route công khai. Đã chỉnh default `SIMULATOR_URL` dùng chung `BASE_URL` trên AWS và preflight kiểm tra chữ ký HTML này trước khi tạo fixture; local giữ hai cổng QA riêng và health PostgreSQL. Cần dữ liệu/tài khoản staging phù hợp trước các test ghi. Chưa thực hiện bài tải hay tạo giao dịch trên AWS.
+
 ### Các việc còn mở
 
 - [x] Đo smoke công khai và xếp thứ tự từ log hiện có.
@@ -122,8 +186,10 @@ Chạy `deploy/performance-payment.js` trên Docker QA với PostgreSQL cục b�
 - [x] Chạy test hồi quy và đo lại cùng kịch bản công khai qua Gateway. Tổng cộng 153 ca khác nhau đạt trong các bộ test đã chạy của Identity, Product, Cart và Order.
 - [x] Nạp thay đổi vào bốn service trên Docker dev. Order health trả 200 và Gateway từ chối checkout chưa đăng nhập với 401 sau lần cập nhật cuối.
 - [x] Viết và kiểm chứng runner so sánh số VU cố định trên HTTP fixture local.
-- [ ] Chạy chuỗi các mức VU trên backend local thật với cấu hình tải đã ghi nhận, lưu CSV và đối chiếu metrics.
-- [ ] Mở rộng bài checkout/Pay sang nhiều tài khoản đồng thời trên QA có dữ liệu riêng.
+- [x] Chạy chuỗi các mức VU trên backend local thật với cấu hình tải đã ghi nhận, lưu CSV và đối chiếu số liệu DB/CPU. Đã đo Catalog baseline/tuned và thêm Checkout Preview tuned.
+- [ ] Lặp bài tải thời lượng dài và với ramp-up, thu Hikari metrics từ image đã cập nhật dependency Prometheus, trace upstream Checkout cho 503 và phân tích CPU Identity.
+- [x] Mở rộng bài checkout/Pay sang nhiều tài khoản đồng thời trên QA có dữ liệu riêng. Concurrency, Mixed và Stress của bộ mới đã chạy, ghi nhận điểm vượt ngưỡng hiệu năng ở Stress.
+- [x] Hoàn thiện bộ `performance-tests` có cấu hình target local/AWS staging, fixture qua API, HTML và tài liệu thu CloudWatch metrics. Kiểm chứng local bốn kịch bản đã hoàn tất.
 - [ ] Đo các luồng xác thực trên fixture staging, gồm khách có nhiều phiên và giỏ nhiều Seller.
 - [ ] Kiểm tra Seller, Admin Finance và worker khi có nhiều dữ liệu, lỗi upstream hoặc chờ xử lý.
 - [ ] Chạy tải có metrics, đối chiếu p95/p99 và tỷ lệ lỗi theo nhóm NFR trước khi đóng kế hoạch.

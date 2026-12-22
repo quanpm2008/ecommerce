@@ -15,3 +15,6 @@ CLAUDE.md
 
 # Python bytecode (CI helper scripts)
 __pycache__/
+
+# Local k6 reports and generated fixtures
+performance-tests/results/
