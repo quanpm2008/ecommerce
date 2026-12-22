@@ -619,6 +619,22 @@ for December 22–27. Public opening is not part of this trial.
   ALB/public IPv4/storage/retained images and logs remain billable while compute
   is stopped; RDS automatically starts after seven stopped days.
 
+### OTEL sanitizer & CWAgent fix — 2026-12-22
+
+- Diagnosed `ConnectException: Failed to connect to /127.0.0.1:4318` across all
+  9 ECS services: `otel-sanitizer` exited immediately with code 1 due to
+  `permission denied` reading `/etc/otelcol-contrib/config.yaml` as non-root.
+  Also found `cwagent` `AccessDeniedException` on `/aws/service-events/{svc}`.
+- Fixed `COPY --chmod=0444` in `infra/aws/observability/{sanitizer,cwagent}/Dockerfile`,
+  rebuilt and validated non-root config readability locally, and pushed
+  `observability-sanitizer:chmod-fix-20261222` (`sha256:e6cb9d96afdb267294e9fb7a52ef1c4204b3dfa0e2adc3fd9b9844a3ae014cd9`).
+- Added 7-day `/aws/service-events/{service}` log groups + task IAM write
+  permissions and `startPeriod = 180` for `discovery`, `product`, and `cart`
+  in `ecs.tf`. Terraform tests 20/20.
+- Applied via `.terraform/operator-otel-fix.j83fn3/` under operator lock,
+  released lock, and verified `otel-sanitizer` `RUNNING` with zero
+  `127.0.0.1:4318` connection errors and zero `AccessDeniedException` errors.
+
 ### ECS Fargate Auto Scaling — 2026-12-22
 
 - Owner approved Target Tracking Auto Scaling for the five stateless hot-path

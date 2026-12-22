@@ -94,6 +94,12 @@ resource "aws_cloudwatch_log_group" "application_signals" {
   retention_in_days = 7
 }
 
+resource "aws_cloudwatch_log_group" "service_events" {
+  for_each          = var.enable_observability ? local.application_services : {}
+  name              = "/aws/service-events/${each.key}"
+  retention_in_days = 7
+}
+
 resource "aws_service_discovery_private_dns_namespace" "application" {
   name        = "ecommerce.internal"
   description = "Private ECS task discovery"
@@ -180,7 +186,7 @@ resource "aws_iam_role_policy" "task_permissions" {
       [{ Sid = "NeverAccessTerraformState", Effect = "Deny", Action = "s3:*", Resource = ["arn:aws:s3:::${local.state_bucket}", "arn:aws:s3:::${local.state_bucket}/*"] }],
       [for statement in [
         { Effect = "Allow", Action = ["xray:PutTraceSegments", "xray:PutTelemetryRecords"], Resource = "*" },
-        { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = try("${aws_cloudwatch_log_group.application_signals[0].arn}:*", null) },
+        { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = compact([try("${aws_cloudwatch_log_group.application_signals[0].arn}:*", null), try("${aws_cloudwatch_log_group.service_events[each.key].arn}:*", null)]) },
         { Effect = "Allow", Action = ["cloudwatch:PutMetricData"], Resource = "*", Condition = { StringEquals = { "cloudwatch:namespace" = ["ApplicationSignals", "CWAgent"] } } }
       ] : statement if var.enable_observability],
       flatten([
@@ -251,6 +257,9 @@ resource "aws_ecs_task_definition" "application" {
       retries  = 3
       startPeriod = lookup({
         payment-simulator    = 30
+        discovery-service    = 180
+        product-service      = 180
+        cart-service         = 180
         identity-service     = 180
         order-service        = 180
         payment-service      = 120
