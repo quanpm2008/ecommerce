@@ -42,6 +42,10 @@ public class RefundAttempt {
     private String errorCode;
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
+    @Column(name = "provider_request_id", length = 64)
+    private String providerRequestId;
+    @Column(name = "provider_create_date", length = 14)
+    private String providerCreateDate;
 
     public RefundAttempt(Refund refund, Instant now) {
         this.attemptId = UUID.randomUUID();
@@ -50,6 +54,11 @@ public class RefundAttempt {
         this.attemptNumber = refund.getRetryCount();
         this.status = GatewayStatus.PENDING;
         this.createdAt = now;
+    }
+
+    public void assignProviderRequest(String providerRequestId, String providerCreateDate) {
+        this.providerRequestId = providerRequestId;
+        this.providerCreateDate = providerCreateDate;
     }
 
     public boolean matchesReference(String providerReference) {

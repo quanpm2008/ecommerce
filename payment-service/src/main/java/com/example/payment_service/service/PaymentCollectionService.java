@@ -4,6 +4,8 @@ import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.UUID;
 
@@ -21,6 +23,8 @@ import com.example.payment_service.client.OrderCheckoutPayableClient.Payable;
 import com.example.payment_service.client.PaymentGateway;
 import com.example.payment_service.client.ProviderContracts.CreatePaymentRequest;
 import com.example.payment_service.client.ProviderContracts.CreatePaymentResponse;
+import com.example.payment_service.client.ProviderContracts.PaymentProviderContext;
+import com.example.payment_service.client.ProviderContracts.PaymentQueryRequest;
 import com.example.payment_service.client.ProviderContracts.PaymentQueryResponse;
 import com.example.payment_service.client.ProviderHttpGateway.ProviderHttpException;
 import com.example.payment_service.client.ProviderHttpGateway.UncertainResultException;
@@ -35,7 +39,9 @@ import feign.FeignException;
 @Service
 public class PaymentCollectionService {
     private static final Logger logger = LoggerFactory.getLogger(PaymentCollectionService.class);
-    private static final int[] RETRY_SECONDS = {5, 15, 30, 60};
+    private static final int[] DEFAULT_RETRY_SECONDS = {5, 15, 30, 60};
+    private static final ZoneId VIETNAM_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    private static final DateTimeFormatter VNPAY_DATE = DateTimeFormatter.ofPattern("yyyyMMddHHmmss").withZone(VIETNAM_ZONE);
 
     private final PaymentRepository payments;
     private final PaymentCollectionWorkRepository work;
@@ -67,6 +73,11 @@ public class PaymentCollectionService {
         this.leaseLength = providerTimeout.multipliedBy(4).plusSeconds(2);
     }
 
+    public boolean isActiveGatewaySimulated() {
+        var active = gateway.getIfAvailable();
+        return active == null || active.isSimulated();
+    }
+
     public CollectionView createOrGet(UUID checkoutId) {
         if (work.closedAt(checkoutId) != null) {
             var existing = payments.findByCheckoutSessionId(checkoutId);
@@ -76,7 +87,8 @@ public class PaymentCollectionService {
             verifySnapshot(existing.orElseThrow(), fetchPayable(checkoutId));
             return creationView(checkoutId, true);
         }
-        if (gateway.getIfAvailable() == null) {
+        PaymentGateway activeGateway = gateway.getIfAvailable();
+        if (activeGateway == null) {
             throw new SourceUnavailable();
         }
         Payable checkout = fetchPayable(checkoutId);
@@ -92,10 +104,16 @@ public class PaymentCollectionService {
                     || !checkout.expiresAt().isAfter(now)) {
                 return false;
             }
+            String providerName = activeGateway.providerName();
             var payment = new Payment(checkoutId, checkout.customerId(), checkout.totalAmountVnd(),
-                    "VND", "DEMO_PROVIDER", environment, checkoutId.toString());
+                    "VND", providerName, environment, checkoutId.toString());
             payment.setExpiresAt(checkout.expiresAt());
             payments.saveAndFlush(payment);
+            if (PaymentGateway.VNPAY.equals(providerName)) {
+                payment.setProviderOrderRef(payment.getPaymentId().toString().replace("-", ""));
+                payment.setProviderCreateDate(VNPAY_DATE.format(now));
+                payments.saveAndFlush(payment);
+            }
             work.schedule(payment.getPaymentId(), now);
             return true;
         }));
@@ -121,7 +139,7 @@ public class PaymentCollectionService {
 
     public void process(UUID checkoutId) {
         PaymentGateway provider = gateway.getIfAvailable();
-        Dispatch dispatch = transactions.execute(transaction -> claim(checkoutId, provider != null));
+        Dispatch dispatch = transactions.execute(transaction -> claim(checkoutId, provider));
         if (dispatch == null) {
             return;
         }
@@ -129,14 +147,14 @@ public class PaymentCollectionService {
         PaymentQueryResponse queried = null;
         try {
             if (!dispatch.query()) {
-                created = provider.createPayment(dispatch.request());
+                created = provider.createPayment(dispatch.request(), dispatch.providerContext());
             } else {
-                queried = provider.queryPayment(dispatch.request().paymentId());
+                queried = provider.queryPayment(dispatch.queryRequest());
             }
         } catch (ProviderHttpException upstream) {
             if (dispatch.query() && upstream.statusCode() == 404 && dispatch.providerRef() == null
-                    && canResumeInitialSend(dispatch)) {
-                created = resumeInitialSend(provider, dispatch.request());
+                    && dispatch.paymentUrl() == null && canResumeInitialSend(dispatch)) {
+                created = resumeInitialSend(provider, dispatch.request(), dispatch.providerContext());
             } else {
                 logger.warn("Payment provider HTTP error for checkout {} (query={}): status={}",
                         checkoutId, dispatch.query(), upstream.statusCode());
@@ -148,10 +166,11 @@ public class PaymentCollectionService {
         }
         var createResult = created;
         var queryResult = queried;
-        transactions.executeWithoutResult(transaction -> finish(dispatch, createResult, queryResult));
+        int[] retrySchedule = provider == null ? DEFAULT_RETRY_SECONDS : provider.pollBackoffSeconds();
+        transactions.executeWithoutResult(transaction -> finish(dispatch, createResult, queryResult, retrySchedule));
     }
 
-    private Dispatch claim(UUID checkoutId, boolean gatewayAvailable) {
+    private Dispatch claim(UUID checkoutId, PaymentGateway provider) {
         var guard = work.lockCheckout(checkoutId);
         Payment payment = payments.findByCheckoutSessionId(checkoutId).orElse(null);
         if (payment == null) {
@@ -164,7 +183,8 @@ public class PaymentCollectionService {
             outcomes.applyObservation(payment, guard.isClosed(), storedObservation, now);
             return null;
         }
-        if (!gatewayAvailable || guard.isClosed() || !payment.isPending()) {
+        if (provider == null || !provider.providerName().equals(payment.getProvider())
+                || guard.isClosed() || !payment.isPending()) {
             return null;
         }
         var scheduled = work.find(paymentId).orElse(null);
@@ -177,9 +197,14 @@ public class PaymentCollectionService {
         }
         UUID lease = UUID.randomUUID();
         work.claim(paymentId, lease, now.plus(leaseLength));
-        return new Dispatch(new CreatePaymentRequest(paymentId, checkoutId, payment.getAmountVnd(),
-                payment.getCurrency(), payment.getExpiresAt()), lease, scheduled.dispatchStarted(),
-                scheduled.queryAttempts(), payment.getProviderTransactionId());
+        var createRequest = new CreatePaymentRequest(paymentId, checkoutId, payment.getAmountVnd(),
+                payment.getCurrency(), payment.getExpiresAt());
+        var providerContext = new PaymentProviderContext(payment.getProviderOrderRef(),
+                payment.getProviderCreateDate(), null);
+        var queryRequest = new PaymentQueryRequest(paymentId, payment.getProviderOrderRef(),
+                payment.getProviderCreateDate(), payment.getExpiresAt(), payment.getAmountVnd(), payment.getCurrency());
+        return new Dispatch(createRequest, providerContext, queryRequest, lease, scheduled.dispatchStarted(),
+                scheduled.queryAttempts(), payment.getProviderTransactionId(), payment.getPaymentUrl());
     }
 
     private boolean canResumeInitialSend(Dispatch dispatch) {
@@ -191,15 +216,17 @@ public class PaymentCollectionService {
         }));
     }
 
-    private static CreatePaymentResponse resumeInitialSend(PaymentGateway provider, CreatePaymentRequest request) {
+    private static CreatePaymentResponse resumeInitialSend(PaymentGateway provider, CreatePaymentRequest request,
+            PaymentProviderContext context) {
         try {
-            return provider.createPayment(request);
+            return provider.createPayment(request, context);
         } catch (UncertainResultException | ProviderHttpException upstream) {
             return null;
         }
     }
 
-    private void finish(Dispatch dispatch, CreatePaymentResponse created, PaymentQueryResponse queried) {
+    private void finish(Dispatch dispatch, CreatePaymentResponse created, PaymentQueryResponse queried,
+            int[] retrySeconds) {
         var guard = work.lockCheckout(dispatch.request().checkoutSessionId());
         UUID paymentId = dispatch.request().paymentId();
         var current = work.find(paymentId).orElseThrow();
@@ -208,7 +235,7 @@ public class PaymentCollectionService {
             // This records the result without scheduling further collection work or restoring the link.
             if (queried != null && queried.status() == GatewayStatus.SUCCESS) {
                 Payment payment = payments.findByIdForUpdate(paymentId).orElseThrow();
-                if (payment.isPending() && matches(payment, queried)) {
+                if (payment.isPending() && matches(payment, queried, true)) {
                     Instant now = clock.instant();
                     work.observe(paymentId, queried, now);
                     outcomes.applyObservation(payment, true, queried, now);
@@ -228,34 +255,68 @@ public class PaymentCollectionService {
         if (applyObservation(payment, created, queried, now)) {
             return;
         }
-        int attempt = dispatch.query() ? Math.min(dispatch.queryAttempts() + 1, RETRY_SECONDS.length - 1) : 0;
-        work.retry(paymentId, dispatch.lease(), attempt, now.plusSeconds(RETRY_SECONDS[attempt]));
+        int[] schedule = (retrySeconds == null || retrySeconds.length == 0) ? DEFAULT_RETRY_SECONDS : retrySeconds;
+        int attempt = dispatch.query() ? Math.min(dispatch.queryAttempts() + 1, schedule.length - 1) : 0;
+        work.retry(paymentId, dispatch.lease(), attempt, now.plusSeconds(schedule[attempt]));
     }
 
     private boolean applyObservation(Payment payment,
             CreatePaymentResponse created, PaymentQueryResponse queried, Instant now) {
-        if (queried != null && matches(payment, queried)) {
+        if (queried != null && matches(payment, queried, false)) {
             if (queried.status() != GatewayStatus.PENDING) {
                 work.observe(payment.getPaymentId(), queried, now);
                 outcomes.applyObservation(payment, false, queried, now);
                 return true;
             }
             updateLink(payment, queried.providerTransactionId(), queried.paymentUrl(), now);
-        } else if (created != null && matchesRef(payment, created.providerTransactionId())) {
+        } else if (created != null && matchesCreateRef(payment, created.providerTransactionId())) {
             updateLink(payment, created.providerTransactionId(),
                     created.status() == GatewayStatus.PENDING ? created.paymentUrl() : null, now);
         }
         return false;
     }
 
-    private static boolean matches(Payment payment, PaymentQueryResponse queried) {
-        return matchesRef(payment, queried.providerTransactionId())
-                && payment.getAmountVnd() == queried.amountVnd()
-                && "VND".equals(queried.currency())
-                && payment.getExpiresAt().equals(queried.expiresAt())
-                && (queried.errorCode() == null || queried.errorCode().length() <= 100)
-                && (queried.status() != GatewayStatus.SUCCESS
-                    || queried.completedAt().isBefore(payment.getExpiresAt()));
+    private static boolean matches(Payment payment, PaymentQueryResponse queried, boolean closed) {
+        boolean vnpay = PaymentGateway.VNPAY.equals(payment.getProvider());
+        boolean refOk = switch (queried.status()) {
+            case PENDING -> vnpay ? matchesOptionalRef(payment, queried.providerTransactionId())
+                    : matchesRef(payment, queried.providerTransactionId());
+            case FAILED -> vnpay ? matchesOptionalRef(payment, queried.providerTransactionId())
+                    : matchesRef(payment, queried.providerTransactionId());
+            case SUCCESS -> matchesRef(payment, queried.providerTransactionId());
+        };
+        if (!refOk || payment.getAmountVnd() != queried.amountVnd() || !"VND".equals(queried.currency())) {
+            return false;
+        }
+        if (!vnpay && !payment.getExpiresAt().equals(queried.expiresAt())) {
+            return false;
+        }
+        if (queried.errorCode() != null && queried.errorCode().length() > 100) {
+            return false;
+        }
+        if (queried.status() == GatewayStatus.SUCCESS) {
+            if (queried.completedAt() == null) {
+                return false;
+            }
+            if (!vnpay && !queried.completedAt().isBefore(payment.getExpiresAt())) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean matchesCreateRef(Payment payment, String ref) {
+        if (PaymentGateway.VNPAY.equals(payment.getProvider())) {
+            return matchesOptionalRef(payment, ref);
+        }
+        return matchesRef(payment, ref);
+    }
+
+    private static boolean matchesOptionalRef(Payment payment, String ref) {
+        if (ref == null || ref.isBlank()) {
+            return true;
+        }
+        return matchesRef(payment, ref);
     }
 
     private static boolean matchesRef(Payment payment, String ref) {
@@ -264,7 +325,9 @@ public class PaymentCollectionService {
     }
 
     private static void updateLink(Payment payment, String ref, String url, Instant now) {
-        payment.setProviderTransactionId(ref);
+        if (ref != null && !ref.isBlank()) {
+            payment.setProviderTransactionId(ref);
+        }
         if (payment.getExpiresAt().isAfter(now) && usableLink(url) && payment.getPaymentUrl() == null) {
             payment.setPaymentUrl(url);
         }
@@ -301,9 +364,18 @@ public class PaymentCollectionService {
                     && payment.getExpiresAt().isAfter(clock.instant()) ? payment.getPaymentUrl() : null;
             var collection = new CollectionView(payment.getPaymentId(), payment.getCheckoutSessionId(), payment.getStatus(), url,
                     payment.getExpiresAt(), closedAt, payment.getAmountVnd(), payment.getCurrency(),
-                    payment.getProviderTransactionId(), payment.getErrorCode(), payment.getCompletedAt(), true);
+                    payment.getProviderTransactionId(), payment.getErrorCode(), payment.getCompletedAt(),
+                    isSimulated(payment));
             return new CheckoutCollectionView(payment.getCustomerId(), collection);
         });
+    }
+
+    private boolean isSimulated(Payment payment) {
+        var active = gateway.getIfAvailable();
+        if (active != null && active.providerName().equals(payment.getProvider())) {
+            return active.isSimulated();
+        }
+        return true;
     }
 
     private Payable fetchPayable(UUID checkoutId) {
@@ -336,8 +408,9 @@ public class PaymentCollectionService {
         }
     }
 
-    private record Dispatch(CreatePaymentRequest request, UUID lease, boolean query,
-            int queryAttempts, String providerRef) { }
+    private record Dispatch(CreatePaymentRequest request, PaymentProviderContext providerContext,
+            PaymentQueryRequest queryRequest, UUID lease, boolean query,
+            int queryAttempts, String providerRef, String paymentUrl) { }
 
     public record CollectionView(UUID paymentId, UUID checkoutSessionId, PaymentStatus status, String paymentUrl,
             Instant expiresAt, Instant collectionClosedAt, long amountVnd, String currency,

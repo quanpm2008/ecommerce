@@ -54,6 +54,20 @@ public final class ProviderContracts {
     public record RefundAttemptAbsence(UUID refundId, UUID attemptId, String providerRefundId,
             Instant completedAt, String errorCode) { }
 
+    public record PaymentProviderContext(String providerOrderRef, String providerCreateDate, String clientIp) { }
+
+    public record PaymentQueryRequest(UUID paymentId, String providerOrderRef, String providerCreateDate,
+            Instant expiresAt, long amountVnd, String currency) {
+        public PaymentQueryRequest {
+            Objects.requireNonNull(paymentId, "paymentId");
+            Objects.requireNonNull(expiresAt, "expiresAt");
+            requireVnd(amountVnd, currency);
+        }
+    }
+
+    public record RefundProviderContext(long paymentAmountVnd, String scope, String providerOrderRef,
+            String providerTransactionDate, String providerRequestId, String providerCreateDate, String createdBy) { }
+
     private static void requireVnd(long amountVnd, String currency) {
         if (amountVnd <= 0 || !"VND".equals(currency)) {
             throw new IllegalArgumentException("A positive VND amount is required");
