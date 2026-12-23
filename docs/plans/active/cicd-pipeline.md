@@ -39,6 +39,14 @@ Docker Compose qua SSH như dự kiến ban đầu. Chỉ có một môi trườ
 trừ image và số phiên bản, dùng chung khoá `operations/environment.lock` với `scripts/aws/`. Nó dừng trước khi đổi gì
 nếu hệ thống đang tắt, có migration mới (trừ khi bật `allow_migrations`), hoặc image thiếu OpenTelemetry agent.
 
+### Mở rộng CD cho Assistant
+
+- Theo [REQ-AST-001](../../requirements/assistant.md), giữ JWT tại Gateway, token riêng với Identity, schema `assistant` và Gemini key ngoài Git.
+- Thêm image có ADOT, inventory Terraform/ECS, bootstrap, mạng, operator và bot. Kiểm tra bằng Terraform mock, test bootstrap, rollout/rollback và smoke qua Gateway.
+- Trước khi dùng CD cho 10 service: duyệt chi phí, bootstrap dưới maintenance theo runbook, cập nhật Worker. Không dùng CD để sửa cấu hình hoặc tạo service. Nếu bootstrap lỗi, giữ maintenance, phục hồi theo runbook; rollback image không hoàn tác Flyway.
+- 23/12: Duyệt kèm cấu hình VNPay đang chạy, thay proof simulator bằng giao dịch VNPay Sandbox, Gateway healthy, API và IPN trả `97` khi sai checksum. Nếu lỗi, phục hồi maintenance. Chỉ rút hạn tới 01:19 27/12 giờ Việt Nam khi triển khai Assistant và forecast ≤150 USD. Dự toán tải thấp: gross 64,18 USD đến hết 22/12 UTC + (91 giờ × 0,512 USD + 5 ngày × 4,60 USD cho giám sát, lưu trữ và edge) × 1,10 + 3 USD frontend ≈ 143,73 USD. Kiểm tra lại trước apply.
+- [ ] Nghiệm thu AWS sau khi duyệt hạ tầng và release: `/promote services:assistant-service`, kiểm tra plan rồi `/confirm`, kiểm tra chat có đăng nhập.
+
 Việc cần làm:
 
 - [ ] (Làm sau cũng được) Environment `production` trên GitHub: có người duyệt, chỉ cho nhánh `main`. GitHub tự tạo

@@ -22,7 +22,7 @@ MIGRATION_ROLES = {"payment-service": "payment_app"}
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description=__doc__ + "\nRequires terraform output -json after enable_applications=true, immutable image digests, exact SSM ARN map and public RDS CA. Runs bootstrap then sequential one-off application startup/migration/health proof and starts nine services; never applies Terraform or opens public maintenance.")
+    p = argparse.ArgumentParser(description=__doc__ + "\nRequires terraform output -json after enable_applications=true, immutable image digests, exact SSM ARN map and public RDS CA. Runs bootstrap then sequential one-off application startup/migration/health proof and starts ten services; never applies Terraform or opens public maintenance.")
     p.add_argument("--outputs", required=True, help="terraform output -json")
     p.add_argument("--profile", help="AWS CLI profile")
     p.add_argument("--evidence-dir", required=True, help="private local directory for operation receipts")
@@ -37,13 +37,13 @@ def validate_outputs(o):
     validate_observability_outputs(o)
     require(o.get("enable_applications") is True, "enable_applications must be true before task definitions and services are deployed")
     ecs = o["ecs"]
-    require(set(ecs.get("service_names", {})) == set(KEYS), "ECS service_names must contain exactly nine service keys")
-    require(set(ecs.get("task_definition_arns", {})) == set(KEYS), "ECS task_definition_arns must contain exactly nine service keys")
-    require(set(ecs.get("security_group_ids", {})) == set(KEYS), "ECS task security-group map must contain exactly nine services")
+    require(set(ecs.get("service_names", {})) == set(KEYS), "ECS service_names must contain exactly ten service keys")
+    require(set(ecs.get("task_definition_arns", {})) == set(KEYS), "ECS task_definition_arns must contain exactly ten service keys")
+    require(set(ecs.get("security_group_ids", {})) == set(KEYS), "ECS task security-group map must contain exactly ten services")
     require(bool(ecs.get("bootstrap_security_group_id") and ecs.get("bootstrap_task_definition_arn") and ecs.get("subnet_ids")), "bootstrap task/network IDs missing")
-    require(set(o["runtime_secret_arns"]) == (set(KEYS) - {"discovery-service", "gateway-service"}) | {"payment-simulator"}, "runtime secret ARN map must cover exactly eight credential-bearing containers")
-    roles = {"identity_app", "product_app", "cart_app", "order_app", "payment_app", "finance_app", "notification_app", "simulator_app"}
-    require(set(o["bootstrap_runtime_secret_arns"]) == roles, "bootstrap password ARN map must contain exactly eight database roles")
+    require(set(o["runtime_secret_arns"]) == (set(KEYS) - {"discovery-service", "gateway-service"}), "runtime secret ARN map must cover exactly eight credential-bearing containers")
+    roles = {"identity_app", "product_app", "cart_app", "order_app", "payment_app", "finance_app", "notification_app", "assistant_app", "simulator_app"}
+    require(set(o["bootstrap_runtime_secret_arns"]) == roles, "bootstrap password ARN map must contain exactly nine database roles")
     for arn in o["bootstrap_runtime_secret_arns"].values():
         require(isinstance(arn,str) and arn.startswith(f"arn:aws:ssm:{o['region']}:{o['aws_account_id']}:parameter/"), "bootstrap password input must be a target-account SSM parameter ARN")
     require(set(o.get("log_groups", {})) >= set(KEYS) | {"bootstrap"}, "CloudWatch log groups missing for application/bootstrap")
@@ -60,7 +60,7 @@ def validate_outputs(o):
         require(edge.get("api_origin")=="https://localhost:8443" and edge.get("pay_origin")=="https://localhost:8444", "SSM API/pay origins must be exact loopback HTTPS origins")
         require(edge.get("alb_arn") is None and edge.get("listener_arn") is None and edge.get("maintenance_rule_arn") is None, "SSM access forbids public load-balancer outputs")
         require(edge.get("ssm_target_instance_id")==o["hosts"]["d"]["instance_id"], "SSM target must be Kafka host D")
-        require(edge.get("ssm_remote_hosts")=={"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"}, "SSM remote hosts must target private gateway and payment services")
+        require(edge.get("ssm_remote_hosts")=={"gateway":"gateway-service.ecommerce.internal"}, "SSM remote hosts must target private gateway service")
         groups=edge.get("public_ingress_security_group_ids")
         require(isinstance(groups,list) and len(groups)==3 and all(isinstance(x,str) and x for x in groups), "SSM isolation security-group outputs missing")
         require(bool(edge.get("vpc_id")), "SSM isolation VPC output missing")
@@ -82,12 +82,12 @@ def validate_outputs(o):
             require(endpoint==f"https://{edge.get('api_gateway_id')}.execute-api.ap-southeast-1.amazonaws.com","API Gateway endpoint must match the API ID")
             require(edge.get("certificate_arn") is None,"API Gateway default endpoint must not claim a custom certificate")
             require(bool(edge.get("vpc_id")) and isinstance(edge.get("trusted_cidrs"),list) and bool(edge.get("trusted_cidrs")),"API Gateway private-origin outputs missing VPC/trusted CIDRs")
-        for key in ("alb_arn","listener_arn","maintenance_rule_arn","gateway_target_group_arn","simulator_target_group_arn","alb_security_group_id"):
+        for key in ("alb_arn","listener_arn","maintenance_rule_arn","gateway_target_group_arn","alb_security_group_id"):
             require(bool(edge.get(key)),f"{mode} edge output missing: {key}")
         require(edge.get("maintenance_priority")==1,f"{mode} maintenance rule priority output must be 1")
         require(edge.get("alb_scheme")=="internal" and edge.get("listener_port")==80,f"{mode} origin must be an internal ALB HTTP:80 listener")
         require(edge.get("ssm_target_instance_id")==o["hosts"]["d"]["instance_id"],f"{mode} operator tunnel target must be Kafka host D")
-        require(edge.get("ssm_remote_hosts")=={"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"},f"{mode} operator tunnel must target only private gateway and payment services")
+        require(edge.get("ssm_remote_hosts")=={"gateway":"gateway-service.ecommerce.internal"},f"{mode} operator tunnel must target only private gateway service")
     else:
         require(re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+",domain or "") is not None,"purchased domain output missing or invalid")
         require(not any(x in domain for x in ("localhost","example.com","example.net","example.org",".example",".test")),"placeholder domain is forbidden")
@@ -215,7 +215,7 @@ def run_migration_startup(aws, o, evdir, key, timeout):
             rows = aws.json(["ecs", "describe-tasks", "--cluster", o["ecs"]["cluster_arn"], "--tasks", arn]).get("tasks", [])
             require(len(rows) == 1, f"{key} one-off task disappeared")
             task = rows[0]
-            required_containers = {key, "payment-simulator"} if key == "payment-service" else {key}
+            required_containers = {key}
             health = {c.get("name"): c.get("healthStatus") for c in task.get("containers", [])
                       if c.get("name") in required_containers}
             if task.get("lastStatus") == "RUNNING" and health.keys() == required_containers and all(s == "HEALTHY" for s in health.values()):
@@ -247,17 +247,17 @@ def deploy_services(aws, o, timeout):
     for key, name in o["ecs"]["service_names"].items():
         rows = aws.json(["ecs", "describe-services", "--cluster", o["ecs"]["cluster_arn"], "--services", name]).get("services", [])
         require(len(rows) == 1 and rows[0].get("desiredCount") == 0, f"{key} must be desiredCount=0 before first start")
-    order = ("discovery-service", "identity-service", "product-service", "cart-service", "order-service", "payment-service", "finance-service", "notification-service", "gateway-service")
+    order = ("discovery-service", "identity-service", "product-service", "cart-service", "order-service", "payment-service", "finance-service", "notification-service", "assistant-service", "gateway-service")
     for key in order:
         name, taskdef = o["ecs"]["service_names"][key], o["ecs"]["task_definition_arns"][key]
         aws.json(["ecs", "update-service", "--cluster", o["ecs"]["cluster_arn"], "--service", name, "--task-definition", taskdef, "--desired-count", "1"])
         aws.call(["ecs", "wait", "services-stable", "--cluster", o["ecs"]["cluster_arn"], "--services", name], timeout=timeout)
     if access_mode(o)=="ssm":
-        print("Nine ECS services are stable behind private SSM access; no public endpoint or public maintenance gate is enabled. This is not full end-to-end acceptance.")
+        print("Ten ECS services are stable behind private SSM access; no public endpoint or public maintenance gate is enabled. This is not full end-to-end acceptance.")
     elif access_mode(o)=="cloudfront":
-        print(f"Nine ECS services are stable behind CloudFront at {o['edge']['cloudfront_domain_name']}. Maintenance remains enabled until real provider/API acceptance and explicit operator approval.")
+        print(f"Ten ECS services are stable behind CloudFront at {o['edge']['cloudfront_domain_name']}. Maintenance remains enabled until real provider/API acceptance and explicit operator approval.")
     else:
-        print("Nine ECS services are stable. Maintenance remains enabled; explicit real acceptance and operator approval are required to remove it.")
+        print("Ten ECS services are stable. Maintenance remains enabled; explicit real acceptance and operator approval are required to remove it.")
 def publish_deployment_manifest(aws,o):
     manifest={
         "release":o["image_release"],"account":o["aws_account_id"],"region":o["region"],
@@ -345,7 +345,7 @@ def main():
             write_lease(aws,owner,o,a.hours,lease_end)
             run_bootstrap(aws,o,str(evidence),a.timeout)
             kafka_start(aws,o)
-            for key in ("identity-service","product-service","cart-service","order-service","payment-service","finance-service","notification-service"):
+            for key in ("identity-service","product-service","cart-service","order-service","payment-service","finance-service","notification-service","assistant-service"):
                 run_migration_startup(aws,o,str(evidence),key,a.timeout)
             deploy_services(aws,o,a.timeout)
             publish_deployment_manifest(aws,o)

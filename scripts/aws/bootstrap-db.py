@@ -24,6 +24,7 @@ ROLE_SCHEMAS = {
     "finance_app": "finance",
     "notification_app": "notification",
     "simulator_app": "payment_simulator",
+    "assistant_app": "assistant",
 }
 
 
@@ -66,7 +67,7 @@ def validate_environment() -> tuple[dict[str, str], str, str, bytes]:
     raw = os.environ["DB_PASSWORD_PARAMETER_ARNS"]
     mapping = json.loads(raw)
     if not isinstance(mapping, dict) or set(mapping) != set(ROLE_SCHEMAS):
-        raise BootstrapError("DB_PASSWORD_PARAMETER_ARNS must map all eight application roles to parameter ARNs")
+        raise BootstrapError("DB_PASSWORD_PARAMETER_ARNS must map all nine application roles to parameter ARNs")
     if any(not isinstance(v, str) or not v.startswith("arn:") for v in mapping.values()):
         raise BootstrapError("DB_PASSWORD_PARAMETER_ARNS contains an invalid ARN")
     master_arn = os.environ["MASTER_SECRET_ARN"]
@@ -160,7 +161,7 @@ def main() -> int:
             phase = "catalog inspection"
             inventory_sql = """SELECT n.nspname, pg_get_userbyid(n.nspowner),
               EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace=n.oid AND c.relkind IN ('r','p') AND c.relname NOT LIKE 'pg_%')
-              FROM pg_namespace n WHERE n.nspname IN ('identity','public','cart','orders','payment_service','finance','notification','payment_simulator')
+              FROM pg_namespace n WHERE n.nspname IN ('identity','public','cart','orders','payment_service','finance','notification','payment_simulator','assistant')
               ORDER BY n.nspname;"""
             inventory = psql(host, DATABASE, username, password, ca_path, inventory_sql)
             owners: dict[str, tuple[str, bool]] = {}

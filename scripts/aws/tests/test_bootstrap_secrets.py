@@ -60,6 +60,9 @@ print("MkU3OEVBNTcwNTJENDM2Qk")
         docker.chmod(0o700)
         self.generated = self.directory / "generated"
         self.state = self.directory / "ssm.json"
+        self.state.write_text(json.dumps({
+            "/ecommerce/cloud-course/services/assistant-service/assistant.llm.api-key": "operator-provided-fixture",
+        }))
         self.env = os.environ.copy()
         self.env.update({"PATH": str(self.bin) + os.pathsep + self.env["PATH"],
                          "FAKE_SSM_STATE": str(self.state), "FAKE_KAFKA_GENERATED": str(self.generated)})
@@ -76,17 +79,25 @@ print("MkU3OEVBNTcwNTJENDM2Qk")
         result = json.loads(first.stdout)
         self.assertEqual(set(result), {"db_password_parameter_arns", "runtime_secret_arns", "kafka_cluster_id_parameter_arn"})
         db = result["db_password_parameter_arns"]
-        self.assertEqual(set(db), {"identity_app", "product_app", "cart_app", "order_app", "payment_app", "finance_app", "notification_app", "simulator_app"})
+        self.assertEqual(set(db), {"identity_app", "product_app", "cart_app", "order_app", "payment_app", "finance_app", "notification_app", "simulator_app", "assistant_app"})
         runtime = result["runtime_secret_arns"]
-        self.assertEqual(runtime["payment-simulator"]["SIMULATOR_DB_USERNAME"], db["simulator_app"].replace("/password", "/username"))
-        self.assertNotEqual(runtime["payment-simulator"]["SIMULATOR_DB_USERNAME"], runtime["payment-service"]["spring.datasource.username"])
-        self.assertEqual(runtime["payment-simulator"]["SIMULATOR_CREDENTIAL"], runtime["payment-service"]["payment.provider.credential"])
-        self.assertEqual(runtime["payment-simulator"]["SIMULATOR_WEBHOOK_SECRET"], runtime["payment-service"]["payment.provider.webhook-secret"])
+        self.assertNotIn("payment-simulator", runtime)
+        self.assertEqual(runtime["assistant-service"]["spring.datasource.password"], db["assistant_app"])
+        self.assertTrue(runtime["assistant-service"]["assistant.llm.api-key"].endswith("/assistant-service/assistant.llm.api-key"))
+        self.assertEqual(runtime["identity-service"]["identity.internal.clients.assistant-service"],
+                         runtime["assistant-service"]["assistant.internal.service-token"])
+        self.assertIn("payment.vnpay.tmn-code", runtime["payment-service"])
+        self.assertIn("payment.vnpay.hash-secret", runtime["payment-service"])
         self.assertEqual(runtime["identity-service"]["identity.internal.clients.order-service"], runtime["order-service"]["order.identity.service-token"])
         order, finance = runtime["order-service"], runtime["finance-service"]
         self.assertEqual(order["order.finance.service-token"], finance["finance.internal.tokens.order"])
         self.assertEqual(finance["finance.order.credential"], order["order.internal.tokens.finance"])
         self.assertNotEqual(order["order.finance.service-token"], finance["finance.order.credential"])
+        identity = runtime["identity-service"]
+        for service, config in (("order", order), ("finance", finance)):
+            self.assertEqual(config[f"{service}.internal.tokens.identity"], identity["identity.obligations.service-token"])
+            self.assertEqual(config[f"{service}.identity.service-token"], identity[f"identity.internal.clients.{service}-service"])
+            self.assertNotEqual(config[f"{service}.internal.tokens.identity"], config[f"{service}.identity.service-token"])
         persisted = json.loads(self.state.read_text())
         self.assertEqual(len(persisted), len(set(persisted)))
         for name, secret in persisted.items():
@@ -103,11 +114,22 @@ print("MkU3OEVBNTcwNTJENDM2Qk")
         self.assertEqual(json.loads(self.state.read_text()), persisted)
         self.assertEqual(self.generated.read_text(), "generated\n")
 
+    def test_missing_gemini_key_fails_without_generating_or_publishing_a_value(self):
+        self.state.write_text("{}")
+        result = self.run_bootstrap()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("rerun with --prompt", result.stderr)
+        self.assertEqual(json.loads(self.state.read_text()), {})
+
     def test_legacy_finance_pair_keeps_both_credentials_without_rotation(self):
         prefix = "/ecommerce/cloud-course/services/"
         forward = prefix + "finance-service/finance.internal.tokens.order"
         reverse = prefix + "order-service/order.finance.service-token"
-        self.state.write_text(json.dumps({forward: "to-finance", reverse: "to-order"}))
+        self.state.write_text(json.dumps({
+            forward: "to-finance",
+            reverse: "to-order",
+            "/ecommerce/cloud-course/services/assistant-service/assistant.llm.api-key": "operator-provided-fixture",
+        }))
         result = self.run_bootstrap()
         self.assertEqual(result.returncode, 0, result.stderr)
         runtime = json.loads(result.stdout)["runtime_secret_arns"]
@@ -123,6 +145,7 @@ print("MkU3OEVBNTcwNTJENDM2Qk")
             "/ecommerce/cloud-course/d/kafka/cluster-id": "MkU3OEVBNTcwNTJENDM2Qk",
             "/ecommerce/cloud-course/services/identity-service/identity.internal.clients.cart-service": "old-one",
             "/ecommerce/cloud-course/services/cart-service/cart.internal.service-token": "old-two",
+            "/ecommerce/cloud-course/services/assistant-service/assistant.llm.api-key": "operator-provided-fixture",
         }
         self.state.write_text(json.dumps(state))
         result = self.run_bootstrap()
@@ -132,21 +155,26 @@ print("MkU3OEVBNTcwNTJENDM2Qk")
 
 
     def test_missing_kafka_id_requires_fresh_storage_authorization(self):
+        before = self.state.read_bytes()
         result = self.run_bootstrap(initialize_kafka=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("fresh-storage inventory", result.stderr)
-        self.assertFalse(self.state.exists())
+        self.assertEqual(self.state.read_bytes(), before)
         self.assertFalse(self.generated.exists())
 
     def test_kafka_generator_failure_never_publishes_an_identity(self):
+        before = self.state.read_bytes()
         self.env["FAKE_KAFKA_FAIL"] = "1"
         result = self.run_bootstrap()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("could not generate a valid cluster ID", result.stderr)
-        self.assertFalse(self.state.exists())
+        self.assertEqual(self.state.read_bytes(), before)
 
     def test_existing_kafka_id_is_reused_without_running_generator(self):
-        existing = {"/ecommerce/cloud-course/d/kafka/cluster-id": "MkU3OEVBNTcwNTJENDM2Qk"}
+        existing = {
+            "/ecommerce/cloud-course/d/kafka/cluster-id": "MkU3OEVBNTcwNTJENDM2Qk",
+            "/ecommerce/cloud-course/services/assistant-service/assistant.llm.api-key": "operator-provided-fixture",
+        }
         self.state.write_text(json.dumps(existing))
         self.env["FAKE_KAFKA_FAIL"] = "1"
         result = self.run_bootstrap(initialize_kafka=False)
@@ -156,7 +184,10 @@ print("MkU3OEVBNTcwNTJENDM2Qk")
         self.assertFalse(self.generated.exists())
 
     def test_malformed_retained_kafka_id_is_not_replaced(self):
-        existing = {"/ecommerce/cloud-course/d/kafka/cluster-id": "invalid\nretained-id"}
+        existing = {
+            "/ecommerce/cloud-course/d/kafka/cluster-id": "invalid\nretained-id",
+            "/ecommerce/cloud-course/services/assistant-service/assistant.llm.api-key": "operator-provided-fixture",
+        }
         self.state.write_text(json.dumps(existing))
         result = self.run_bootstrap()
         self.assertNotEqual(result.returncode, 0)

@@ -17,8 +17,8 @@ locals {
     c = toset(["payment-service", "finance-service", "notification-service", "payment-simulator"])
     d = toset([])
   }
-  services     = setunion(local.host_services.a, local.host_services.b, local.host_services.c, toset(["kafka"]))
-  repositories = setunion(local.host_services.a, local.host_services.b, local.host_services.c)
+  services     = setunion(local.repositories, toset(["kafka"]))
+  repositories = setunion(local.host_services.a, local.host_services.b, local.host_services.c, toset(["assistant-service"]))
   data_disks = merge(
     var.retain_legacy_simulator_volume ? { c = { gib = 5, mount = "/srv/ecommerce/simulator" } } : {},
     { d = { gib = 30, mount = "/srv/ecommerce/kafka" } }

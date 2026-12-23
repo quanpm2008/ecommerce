@@ -28,7 +28,7 @@ resource "aws_cloudfront_vpc_origin" "edge" {
       quantity = 1
     }
   }
-  depends_on = [aws_internet_gateway.main, aws_vpc_security_group_ingress_rule.cloudfront_edge, aws_lb_listener.http, aws_lb_listener_rule.cloudfront_maintenance, aws_lb_listener_rule.cloudfront_api, aws_lb_listener_rule.cloudfront_pay_get, aws_lb_listener_rule.cloudfront_pay_post]
+  depends_on = [aws_internet_gateway.main, aws_vpc_security_group_ingress_rule.cloudfront_edge, aws_lb_listener.http, aws_lb_listener_rule.cloudfront_maintenance, aws_lb_listener_rule.cloudfront_api]
 }
 
 resource "aws_cloudfront_distribution" "edge" {
@@ -56,7 +56,7 @@ resource "aws_cloudfront_distribution" "edge" {
   }
 
   dynamic "ordered_cache_behavior" {
-    for_each = var.serve_frontend ? ["/api/*", "/pay/*"] : []
+    for_each = var.serve_frontend ? ["/api/*"] : []
     content {
       path_pattern             = ordered_cache_behavior.value
       target_origin_id         = "private-alb"
@@ -111,5 +111,5 @@ resource "aws_cloudfront_distribution" "edge" {
     geo_restriction { restriction_type = "none" }
   }
   viewer_certificate { cloudfront_default_certificate = true }
-  depends_on = [aws_lb_listener_rule.cloudfront_maintenance, aws_lb_listener_rule.cloudfront_api, aws_lb_listener_rule.cloudfront_pay_get, aws_lb_listener_rule.cloudfront_pay_post]
+  depends_on = [aws_lb_listener_rule.cloudfront_maintenance, aws_lb_listener_rule.cloudfront_api]
 }

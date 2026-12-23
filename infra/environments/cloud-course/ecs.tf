@@ -9,21 +9,22 @@ locals {
     payment-service = { cpu = 512, memory = 2048, container = "payment-service", port = 8086, db = true }
     finance-service = { cpu = 512, memory = 2048, container = "finance-service", port = 8082, db = true }
     notification-service = { cpu = 256, memory = 1024, container = "notification-service", port = 8084, db = true }
+    assistant-service = { cpu = 512, memory = 1024, container = "assistant-service", port = 8088, db = true }
   }
   runtime_secret_properties = {
-    identity-service = ["spring.datasource.username", "spring.datasource.password", "identity.token.signing-key", "identity.obligations.service-token", "identity.internal.clients.cart-service", "identity.internal.clients.order-service", "identity.internal.clients.product-service", "identity.internal.clients.payment-service", "identity.internal.clients.finance-service", "identity.internal.clients.notification-service"]
+    identity-service = ["spring.datasource.username", "spring.datasource.password", "identity.token.signing-key", "identity.obligations.service-token", "identity.internal.clients.cart-service", "identity.internal.clients.order-service", "identity.internal.clients.product-service", "identity.internal.clients.payment-service", "identity.internal.clients.finance-service", "identity.internal.clients.notification-service", "identity.internal.clients.assistant-service"]
     product-service = ["spring.datasource.username", "spring.datasource.password", "internal.security.service-token", "product.order.service-token", "product.notification.service-token", "product.internal.tokens.order", "product.internal.tokens.cart"]
     cart-service = ["spring.datasource.username", "spring.datasource.password", "cart.internal.service-token", "cart.internal.order-token", "cart.product-token", "cart.order-token"]
     order-service = ["spring.datasource.username", "spring.datasource.password", "order.identity.service-token", "order.product.service-token", "order.cart.service-token", "order.payment.service-token", "order.finance.service-token", "order.internal.tokens.product", "order.internal.tokens.cart", "order.internal.tokens.payment", "order.internal.tokens.finance", "order.internal.tokens.identity", "order.checkout.quote-key"]
-    payment-service = ["spring.datasource.username", "spring.datasource.password", "payment.order.credential", "payment.identity.service-token", "payment.internal.order-token", "payment.internal.finance-token", "payment.provider.credential", "payment.provider.webhook-secret"]
+    payment-service = ["spring.datasource.username", "spring.datasource.password", "payment.order.credential", "payment.identity.service-token", "payment.internal.order-token", "payment.internal.finance-token", "payment.vnpay.tmn-code", "payment.vnpay.hash-secret"]
     finance-service = ["spring.datasource.username", "spring.datasource.password", "finance.identity.service-token", "finance.order.credential", "finance.payment.credential", "finance.internal.tokens.order", "finance.internal.tokens.identity"]
     notification-service = ["spring.datasource.username", "spring.datasource.password", "notification.internal.service-token", "notification.internal.clients.identity-service", "notification.internal.clients.product-service", "notification.internal.clients.order-service", "notification.internal.clients.payment-service", "notification.internal.clients.finance-service"]
+    assistant-service = ["spring.datasource.username", "spring.datasource.password", "assistant.internal.service-token", "assistant.llm.api-key"]
   }
   runtime_secret_environment = { for service, properties in local.runtime_secret_properties : service => { for key in properties : key => "CONFIG_SECRET_${upper(replace(replace(key, ".", "_"), "-", "_"))}" } }
-  required_runtime_secrets_valid = alltrue([for service, properties in local.runtime_secret_properties : try(toset(keys(var.runtime_secret_arns[service])) == toset(properties), false)]) && try(toset(keys(var.runtime_secret_arns["payment-simulator"])) == toset(["SIMULATOR_DB_USERNAME", "SIMULATOR_DB_PASSWORD", "SIMULATOR_CREDENTIAL", "SIMULATOR_WEBHOOK_SECRET"]), false)
-  provider_secret_arns_aligned = try(var.runtime_secret_arns["payment-service"]["payment.provider.credential"] == var.runtime_secret_arns["payment-simulator"]["SIMULATOR_CREDENTIAL"] && var.runtime_secret_arns["payment-service"]["payment.provider.webhook-secret"] == var.runtime_secret_arns["payment-simulator"]["SIMULATOR_WEBHOOK_SECRET"] && var.runtime_secret_arns["payment-service"]["spring.datasource.username"] != var.runtime_secret_arns["payment-simulator"]["SIMULATOR_DB_USERNAME"] && var.runtime_secret_arns["payment-service"]["spring.datasource.password"] != var.runtime_secret_arns["payment-simulator"]["SIMULATOR_DB_PASSWORD"], false)
-  bootstrap_password_arns_aligned = try(var.bootstrap_runtime_secret_arns["identity_app"] == var.runtime_secret_arns["identity-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["product_app"] == var.runtime_secret_arns["product-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["cart_app"] == var.runtime_secret_arns["cart-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["order_app"] == var.runtime_secret_arns["order-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["payment_app"] == var.runtime_secret_arns["payment-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["finance_app"] == var.runtime_secret_arns["finance-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["notification_app"] == var.runtime_secret_arns["notification-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["simulator_app"] == var.runtime_secret_arns["payment-simulator"]["SIMULATOR_DB_PASSWORD"], false)
-  task_execution_secret_arns = { for service in keys(local.application_services) : service => (service == "payment-service" ? concat(try(values(var.runtime_secret_arns[service]), []), try(values(var.runtime_secret_arns["payment-simulator"]), [])) : try(values(var.runtime_secret_arns[service]), [])) }
+  required_runtime_secrets_valid = alltrue([for service, properties in local.runtime_secret_properties : try(toset(keys(var.runtime_secret_arns[service])) == toset(properties), false)])
+  bootstrap_password_arns_aligned = try(var.bootstrap_runtime_secret_arns["identity_app"] == var.runtime_secret_arns["identity-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["product_app"] == var.runtime_secret_arns["product-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["cart_app"] == var.runtime_secret_arns["cart-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["order_app"] == var.runtime_secret_arns["order-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["payment_app"] == var.runtime_secret_arns["payment-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["finance_app"] == var.runtime_secret_arns["finance-service"]["spring.datasource.password"] &&       var.bootstrap_runtime_secret_arns["notification_app"] == var.runtime_secret_arns["notification-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["assistant_app"] == var.runtime_secret_arns["assistant-service"]["spring.datasource.password"], false)
+  task_execution_secret_arns = { for service in keys(local.application_services) : service => try(values(var.runtime_secret_arns[service]), []) }
   api_origin = var.access_mode == "ssm" ? "https://localhost:8443" : (var.access_mode == "cloudfront" ? "https://${aws_cloudfront_distribution.edge[0].domain_name}" : (var.access_mode == "api_gateway" ? aws_apigatewayv2_api.edge[0].api_endpoint : "https://api.${var.domain_name}"))
   pay_origin = var.access_mode == "ssm" ? "https://localhost:8444" : (var.access_mode == "cloudfront" ? "https://${aws_cloudfront_distribution.edge[0].domain_name}" : (var.access_mode == "api_gateway" ? aws_apigatewayv2_api.edge[0].api_endpoint : "https://pay.${var.domain_name}"))
   frontend_origin = var.access_mode == "ssm" ? (var.frontend_origin == null ? "https://localhost:8445" : var.frontend_origin) : (var.access_mode == "cloudfront" ? (var.frontend_origin == null ? "https://${aws_cloudfront_distribution.edge[0].domain_name}" : var.frontend_origin) : (var.access_mode == "api_gateway" ? aws_apigatewayv2_api.edge[0].api_endpoint : var.frontend_origin))
@@ -44,17 +45,21 @@ locals {
 }
 
 locals {
-  collector_kinds = { sanitizer = { name = "otel-sanitizer", memory = 256, cpu = 32 }, cwagent = { name = "cwagent", memory = 256, cpu = 64 } }
+  collector_kinds = {
+    sanitizer = { name = "otel-sanitizer", cpu = 32 }
+    cwagent   = { name = "cwagent", cpu = 64 }
+  }
   instrumented_task_memory = {
-    discovery-service = 1024
+    discovery-service = 2048
     gateway-service = 2048
     identity-service = 3072
     product-service = 3072
     cart-service = 2048
     order-service = 3072
     payment-service = 3072
-    finance-service = 2048
+    finance-service = 3072
     notification-service = 2048
+    assistant-service = 2048
   }
   observability_app_environment = {
     OTEL_AWS_APPLICATION_SIGNALS_ENABLED = "true"
@@ -151,8 +156,8 @@ resource "aws_iam_role_policy" "task_execution" {
     Statement = concat(
       [
         { Effect = "Allow", Action = ["ecr:GetAuthorizationToken"], Resource = "*" },
-        { Effect = "Allow", Action = ["ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage"], Resource = each.key == "payment-service" ? [aws_ecr_repository.service["payment-service"].arn, aws_ecr_repository.service["payment-simulator"].arn] : [aws_ecr_repository.service[each.value.container].arn] },
-        { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = each.key == "payment-service" ? [for key in ["payment-service", "payment-simulator"] : "${aws_cloudwatch_log_group.service[key].arn}:*"] : ["${aws_cloudwatch_log_group.service[each.value.container].arn}:*"] },
+        { Effect = "Allow", Action = ["ecr:BatchCheckLayerAvailability", "ecr:GetDownloadUrlForLayer", "ecr:BatchGetImage"], Resource = [aws_ecr_repository.service[each.value.container].arn] },
+        { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = ["${aws_cloudwatch_log_group.service[each.value.container].arn}:*"] },
         { Sid = "NeverAccessTerraformState", Effect = "Deny", Action = "s3:*", Resource = ["arn:aws:s3:::${local.state_bucket}", "arn:aws:s3:::${local.state_bucket}/*"] }
       ],
       var.enable_observability ? [
@@ -189,6 +194,12 @@ resource "aws_iam_role_policy" "task_permissions" {
         { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = compact([try("${aws_cloudwatch_log_group.application_signals[0].arn}:*", null), try("${aws_cloudwatch_log_group.service_events[each.key].arn}:*", null)]) },
         { Effect = "Allow", Action = ["cloudwatch:PutMetricData"], Resource = "*", Condition = { StringEquals = { "cloudwatch:namespace" = ["ApplicationSignals", "CWAgent"] } } }
       ] : statement if var.enable_observability],
+      var.enable_observability && each.key == "product-service" ? [{
+        Sid      = "PublishProductOtlpMetrics"
+        Effect   = "Allow"
+        Action   = ["cloudwatch:PutMetricData"]
+        Resource = "arn:aws:cloudwatch:${local.region}:${var.aws_account_id}:dataset/default"
+      }] : [],
       flatten([
         for service, permissions in {
           identity-service = [
@@ -222,14 +233,14 @@ resource "aws_ecs_task_definition" "application" {
     operating_system_family = "LINUX"
     cpu_architecture        = "X86_64"
   }
-  container_definitions = jsonencode(concat([for container_name in (each.key == "payment-service" ? ["payment-service", "payment-simulator"] : [each.key]) : {
+  container_definitions = jsonencode(concat([for container_name in [each.key] : {
     name      = container_name
     image     = "${aws_ecr_repository.service[container_name].repository_url}@${var.image_digests[container_name]}"
     essential = true
     user      = "10001"
-    memory    = container_name == "payment-simulator" ? 512 : (container_name == "payment-service" || container_name == "finance-service" ? 1536 : local.application_services[each.key].memory)
+    memory    = (container_name == "payment-service" || container_name == "finance-service") ? 1536 : local.application_services[each.key].memory
     entryPoint = ["/bin/bash", "-c"]
-    command    = concat([file("${path.module}/../../aws/fargate-entrypoint.sh"), "--", file("${path.module}/../../aws/start-service.sh"), "java"], var.enable_observability && container_name != "payment-simulator" ? ["-javaagent:/opt/otel/aws-opentelemetry-agent.jar"] : [], ["-jar", "/app/app.jar"])
+    command    = concat([file("${path.module}/../../aws/fargate-entrypoint.sh"), "--", file("${path.module}/../../aws/start-service.sh"), "java"], var.enable_observability ? ["-javaagent:/opt/otel/aws-opentelemetry-agent.jar"] : [], ["-jar", "/app/app.jar"])
     environment = [for key, value in merge(
       local.runtime_environment[container_name],
       container_name == "order-service" ? {
@@ -237,28 +248,27 @@ resource "aws_ecs_task_definition" "application" {
         ORDER_CHECKOUT_DELIVERY_REGION    = local.region
         ORDER_CHECKOUT_DELIVERY_QUEUE_URL = aws_sqs_queue.checkout_expiry.url
       } : {},
-      container_name != "payment-simulator" ? {
+      {
         SPRING_PROFILES_INCLUDE = "observability-json"
         SPRING_MAIN_BANNER_MODE = "off"
         APP_ENVIRONMENT         = "cloud-course"
         APP_RELEASE             = var.image_release
-      } : {},
-      var.enable_observability && container_name != "payment-simulator" ? merge(local.observability_app_environment, {
+      },
+      var.enable_observability ? merge(local.observability_app_environment, {
         OTEL_SERVICE_NAME         = each.key
         OTEL_RESOURCE_ATTRIBUTES  = "deployment.environment=cloud-course,service.version=${var.image_release},aws.log.group.names=${aws_cloudwatch_log_group.service[container_name].name}"
       }) : {},
       contains(keys(local.runtime_secret_environment), container_name) ? { CONFIGTREE_MAPPING = jsonencode(local.runtime_secret_environment[container_name]) } : {}
     ) : { name = key, value = value }]
-    secrets = [for key, arn in (container_name == "payment-simulator" ? try(var.runtime_secret_arns["payment-simulator"], {}) : try(var.runtime_secret_arns[container_name], {})) : { name = container_name == "payment-simulator" ? key : local.runtime_secret_environment[container_name][key], valueFrom = arn }]
-    portMappings = [{ containerPort = container_name == "payment-simulator" ? 8089 : local.application_services[each.key].port, protocol = "tcp" }]
+    secrets = [for key, arn in try(var.runtime_secret_arns[container_name], {}) : { name = local.runtime_secret_environment[container_name][key], valueFrom = arn }]
+    portMappings = [{ containerPort = local.application_services[each.key].port, protocol = "tcp" }]
     stopTimeout = 60
     healthCheck = {
-      command  = ["CMD-SHELL", container_name == "payment-simulator" ? "curl -fsS http://127.0.0.1:8089/__sim/health || exit 1" : "curl -fsS http://127.0.0.1:${local.application_services[each.key].port}/actuator/health || exit 1"]
+      command  = ["CMD-SHELL", "curl -fsS http://127.0.0.1:${local.application_services[each.key].port}/actuator/health || exit 1"]
       interval = 10
       timeout  = 3
       retries  = 3
       startPeriod = lookup({
-        payment-simulator    = 30
         discovery-service    = 180
         product-service      = 180
         cart-service         = 300
@@ -267,6 +277,7 @@ resource "aws_ecs_task_definition" "application" {
         payment-service      = 120
         finance-service      = 120
         notification-service = 300
+        assistant-service      = 180
       }, container_name, 60)
     }
     logConfiguration = { logDriver = "awslogs", options = { awslogs-group = aws_cloudwatch_log_group.service[container_name].name, awslogs-region = local.region, awslogs-stream-prefix = "ecs" } }
@@ -274,7 +285,7 @@ resource "aws_ecs_task_definition" "application" {
     name      = collector.name
     image     = "${aws_ecr_repository.observability[kind].repository_url}@${lookup(var.observability_image_digests, kind, "")}"
     essential = false
-    memory    = collector.memory
+    memory    = 512
     cpu       = collector.cpu
     environment = concat(
       [{ name = "AWS_REGION", value = local.region }, { name = "AWS_DEFAULT_REGION", value = local.region }],
@@ -284,8 +295,14 @@ resource "aws_ecs_task_definition" "application" {
   }]))
   lifecycle {
     precondition {
-      condition = local.required_runtime_secrets_valid && local.provider_secret_arns_aligned && local.bootstrap_password_arns_aligned && length(var.rds_ca_bundle_pem) > 0 && var.bootstrap_image_digest != null && length(var.image_digests) == 10
-      error_message = "Application rollout requires exact canonical secret ARN keys, aligned provider secrets, separate simulator database credentials, public RDS CA PEM and immutable image digests."
+      condition = local.required_runtime_secrets_valid && local.bootstrap_password_arns_aligned && length(var.rds_ca_bundle_pem) > 0 && var.bootstrap_image_digest != null && length(var.image_digests) == length(local.application_services)
+      error_message = "Application rollout requires exact canonical secret ARN keys, aligned bootstrap database passwords, public RDS CA PEM and ten immutable image digests."
+    }
+    precondition {
+      condition = each.key != "assistant-service" || try(
+        var.runtime_secret_arns["assistant-service"]["assistant.internal.service-token"] == var.runtime_secret_arns["identity-service"]["identity.internal.clients.assistant-service"], false
+      )
+      error_message = "Assistant and Identity must reference the same Assistant service token ARN."
     }
   }
 }
@@ -294,12 +311,12 @@ resource "aws_ecs_service" "application" {
   name                               = each.key
   cluster                            = aws_ecs_cluster.main.id
   task_definition                    = aws_ecs_task_definition.application[each.key].arn
-  health_check_grace_period_seconds  = contains(["public", "cloudfront", "api_gateway"], var.access_mode) && (each.key == "gateway-service" || each.key == "payment-service") ? 180 : null
+  health_check_grace_period_seconds  = contains(["public", "cloudfront", "api_gateway"], var.access_mode) && each.key == "gateway-service" ? 180 : null
   desired_count                      = 0
   launch_type                        = "FARGATE"
   platform_version                   = "1.4.0"
-  deployment_minimum_healthy_percent = each.key == "payment-service" ? 0 : 100
-  deployment_maximum_percent         = each.key == "payment-service" ? 100 : 200
+  deployment_minimum_healthy_percent = 100
+  deployment_maximum_percent         = 200
   deployment_circuit_breaker {
     enable   = true
     rollback = true
@@ -310,17 +327,17 @@ resource "aws_ecs_service" "application" {
     assign_public_ip = true
   }
   dynamic "load_balancer" {
-    for_each = contains(["public", "cloudfront", "api_gateway"], var.access_mode) && (each.key == "gateway-service" || each.key == "payment-service") ? [1] : []
+    for_each = contains(["public", "cloudfront", "api_gateway"], var.access_mode) && each.key == "gateway-service" ? [1] : []
     content {
-      target_group_arn = each.key == "gateway-service" ? aws_lb_target_group.gateway[0].arn : aws_lb_target_group.simulator[0].arn
-      container_name   = each.key == "gateway-service" ? "gateway-service" : "payment-simulator"
-      container_port   = each.key == "gateway-service" ? 8081 : 8089
+      target_group_arn = aws_lb_target_group.gateway[0].arn
+      container_name   = "gateway-service"
+      container_port   = 8081
     }
   }
   service_registries {
     registry_arn = aws_service_discovery_service.application[each.key].arn
   }
-  depends_on = [aws_lb_listener_rule.maintenance, aws_lb_listener_rule.api, aws_lb_listener_rule.pay_get, aws_lb_listener_rule.pay_post, aws_lb_listener_rule.cloudfront_maintenance, aws_lb_listener_rule.cloudfront_api, aws_lb_listener_rule.cloudfront_pay_get, aws_lb_listener_rule.cloudfront_pay_post, aws_cloudfront_vpc_origin.edge, aws_apigatewayv2_vpc_link.edge, aws_apigatewayv2_stage.edge]
+  depends_on = [aws_lb_listener_rule.maintenance, aws_lb_listener_rule.api, aws_lb_listener_rule.cloudfront_maintenance, aws_lb_listener_rule.cloudfront_api, aws_cloudfront_vpc_origin.edge, aws_apigatewayv2_vpc_link.edge, aws_apigatewayv2_stage.edge]
   # The backend CD (.github/workflows/deploy.yml) rolls out new images, so Terraform must not put a service back on its
   # own revision. A changed task definition reaches the services through scripts/aws/deploy.py.
   lifecycle { ignore_changes = [desired_count, task_definition] }

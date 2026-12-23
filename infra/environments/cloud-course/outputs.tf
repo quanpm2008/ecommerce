@@ -30,7 +30,7 @@ output "edge" {
     maintenance_rule_arn = var.access_mode == "public" ? aws_lb_listener_rule.maintenance[0].arn : contains(["cloudfront", "api_gateway"], var.access_mode) ? aws_lb_listener_rule.cloudfront_maintenance[0].arn : null
     maintenance_priority = 1
     gateway_target_group_arn = contains(["public", "cloudfront", "api_gateway"], var.access_mode) ? aws_lb_target_group.gateway[0].arn : null
-    simulator_target_group_arn = contains(["public", "cloudfront", "api_gateway"], var.access_mode) ? aws_lb_target_group.simulator[0].arn : null
+    simulator_target_group_arn = null
     api_origin = local.api_origin
     pay_origin = local.pay_origin
     trusted_cidrs = var.access_mode == "public" ? [for subnet in aws_subnet.public : subnet.cidr_block] : contains(["cloudfront", "api_gateway"], var.access_mode) ? [for subnet in aws_subnet.database : subnet.cidr_block] : []
@@ -50,7 +50,7 @@ output "edge" {
     vpc_id = aws_vpc.main.id
     public_ingress_security_group_ids = contains(["cloudfront", "api_gateway"], var.access_mode) ? [] : [aws_security_group.task["gateway-service"].id, aws_security_group.task["payment-service"].id, aws_security_group.host["d"].id]
     ssm_target_instance_id = aws_instance.host["d"].id
-    ssm_remote_hosts = { gateway = "gateway-service.ecommerce.internal", simulator = "payment-service.ecommerce.internal" }
+    ssm_remote_hosts = { gateway = "gateway-service.ecommerce.internal" }
   }
 }
 output "dns_name_servers" { value = var.access_mode == "public" ? aws_route53_zone.main[0].name_servers : null }

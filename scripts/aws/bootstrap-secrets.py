@@ -23,6 +23,7 @@ SERVICES: dict[str, tuple[str, ...]] = {
         "identity.internal.clients.order-service", "identity.internal.clients.product-service",
         "identity.internal.clients.payment-service", "identity.internal.clients.finance-service",
         "identity.internal.clients.notification-service",
+        "identity.internal.clients.assistant-service",
     ),
     "product-service": (
         "spring.datasource.username", "spring.datasource.password", "internal.security.service-token",
@@ -43,7 +44,7 @@ SERVICES: dict[str, tuple[str, ...]] = {
     "payment-service": (
         "spring.datasource.username", "spring.datasource.password", "payment.order.credential",
         "payment.identity.service-token", "payment.internal.order-token", "payment.internal.finance-token",
-        "payment.provider.credential", "payment.provider.webhook-secret",
+        "payment.vnpay.tmn-code", "payment.vnpay.hash-secret",
     ),
     "finance-service": (
         "spring.datasource.username", "spring.datasource.password", "finance.identity.service-token",
@@ -56,16 +57,20 @@ SERVICES: dict[str, tuple[str, ...]] = {
         "notification.internal.clients.order-service", "notification.internal.clients.payment-service",
         "notification.internal.clients.finance-service",
     ),
+    "assistant-service": (
+        "spring.datasource.username", "spring.datasource.password", "assistant.internal.service-token",
+        "assistant.llm.api-key",
+    ),
 }
-DB_ROLES = ("identity_app", "product_app", "cart_app", "order_app", "payment_app", "finance_app", "notification_app", "simulator_app")
+DB_ROLES = ("identity_app", "product_app", "cart_app", "order_app", "payment_app", "finance_app", "notification_app", "assistant_app", "simulator_app")
 
 # Each tuple represents one credential shared by all listed caller/callee properties.
 SHARED = (
     ("identity-service:identity.internal.clients.cart-service", "cart-service:cart.internal.service-token"),
-    ("identity-service:identity.internal.clients.order-service", "order-service:order.identity.service-token", "order-service:order.internal.tokens.identity"),
+    ("identity-service:identity.internal.clients.order-service", "order-service:order.identity.service-token"),
     ("identity-service:identity.internal.clients.product-service", "product-service:internal.security.service-token"),
     ("identity-service:identity.internal.clients.payment-service", "payment-service:payment.identity.service-token"),
-    ("identity-service:identity.internal.clients.finance-service", "finance-service:finance.identity.service-token", "finance-service:finance.internal.tokens.identity"),
+    ("identity-service:identity.internal.clients.finance-service", "finance-service:finance.identity.service-token"),
     ("identity-service:identity.internal.clients.notification-service", "notification-service:notification.internal.service-token"),
     ("order-service:order.product.service-token", "product-service:product.internal.tokens.order"),
     ("product-service:product.order.service-token", "order-service:order.internal.tokens.product"),
@@ -76,7 +81,9 @@ SHARED = (
     ("finance-service:finance.order.credential", "order-service:order.internal.tokens.finance"),
     ("payment-service:payment.internal.finance-token", "finance-service:finance.payment.credential"),
     ("product-service:product.notification.service-token", "notification-service:notification.internal.clients.product-service"),
-    ("identity-service:identity.obligations.service-token", "notification-service:notification.internal.clients.identity-service"),
+    ("identity-service:identity.obligations.service-token", "order-service:order.internal.tokens.identity",
+     "finance-service:finance.internal.tokens.identity", "notification-service:notification.internal.clients.identity-service"),
+    ("identity-service:identity.internal.clients.assistant-service", "assistant-service:assistant.internal.service-token"),
 )
 
 
@@ -191,13 +198,22 @@ def main() -> int:
         env["AWS_PROFILE"] = args.profile
     os.environ.update({key: value for key, value in env.items() if key.startswith("AWS_")})
     try:
+        assistant_key_path = f"{PREFIX}/assistant-service/assistant.llm.api-key"
+        assistant_key_prior = read_parameter(assistant_key_path)
+        if assistant_key_prior:
+            assistant_api_key = assistant_key_prior[0]
+        elif args.prompt:
+            assistant_api_key = getpass.getpass("Gemini API key (input hidden): ")
+        else:
+            raise RuntimeError("assistant.llm.api-key is missing; rerun with --prompt and enter the Gemini API key")
+        if not assistant_api_key.strip():
+            raise RuntimeError("Gemini API key must not be empty")
         kafka_cluster_arn = ensure_kafka_cluster_id(args.initialize_kafka)
         arn_by_key: dict[str, str] = {}
         value_by_key: dict[str, str] = {}
         db_arns: dict[str, str] = {}
         db_user_arns: dict[str, str] = {}
         db_values: dict[str, str] = {}
-        role_by_service = {service: role for service, role in zip(SERVICES, DB_ROLES)}
         for role in DB_ROLES:
             user_name = role
             user_path = f"{PREFIX}/database/{role}/username"
@@ -211,7 +227,7 @@ def main() -> int:
             db_arns[role] = store(password_path, password_value, args.kms_key_id)
             db_values[role] = password_value
         for service, keys in SERVICES.items():
-            role = role_by_service[service]
+            role = service.removesuffix("-service") + "_app"
             for key in keys:
                 alias = f"{service}:{key}"
                 if key == "spring.datasource.username":
@@ -222,10 +238,12 @@ def main() -> int:
                     value_by_key[alias] = db_values[role]
                 else:
                     parameter = f"{PREFIX}/{service}/{key}"
-                    prior = read_parameter(parameter)
+                    prior = assistant_key_prior if parameter == assistant_key_path else read_parameter(parameter)
                     if prior:
                         value_by_key[alias] = prior[0]
                         arn_by_key[alias] = prior[1]
+                    elif parameter == assistant_key_path:
+                        value_by_key[alias] = assistant_api_key
         # Legacy bootstrap stored Finance -> Order at the Order outbound path
         # and created a separate Finance inbound parameter. Preserve both ARNs.
         outbound = "order-service:order.finance.service-token"
@@ -287,12 +305,6 @@ def main() -> int:
         runtime: dict[str, dict[str, str]] = {}
         for service, keys in SERVICES.items():
             runtime[service] = {key: arn_by_key[f"{service}:{key}"] for key in keys}
-        runtime["payment-simulator"] = {
-            "SIMULATOR_DB_USERNAME": db_user_arns["simulator_app"],
-            "SIMULATOR_DB_PASSWORD": db_arns["simulator_app"],
-            "SIMULATOR_CREDENTIAL": runtime["payment-service"]["payment.provider.credential"],
-            "SIMULATOR_WEBHOOK_SECRET": runtime["payment-service"]["payment.provider.webhook-secret"],
-        }
         print(json.dumps({"db_password_parameter_arns": db_arns, "runtime_secret_arns": runtime,
                           "kafka_cluster_id_parameter_arn": kafka_cluster_arn}, sort_keys=True, separators=(",", ":")))
         return 0

@@ -56,10 +56,10 @@ test("only the role may use a command that can lead to a deploy", async () => {
 
 test("/promote only starts a dry run", async () => {
   const calls = fakeGithub();
-  await run(command("promote", { services: "cart-service, order-service", migrations: true }), env);
+  await run(command("promote", { services: "identity-service, assistant-service", migrations: true }), env);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].path, "/actions/workflows/deploy.yml/dispatches");
-  assert.deepEqual(calls[0].body, { ref: "main", inputs: { dry_run: "true", commit: SHA, services: "cart-service,order-service",
+  assert.deepEqual(calls[0].body, { ref: "main", inputs: { dry_run: "true", commit: SHA, services: "identity-service,assistant-service",
     allow_migrations: "true", requested_by: "binh(2)" } });
 });
 

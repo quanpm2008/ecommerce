@@ -6,7 +6,7 @@
 const GITHUB = "https://api.github.com";
 const DISCORD = "https://discord.com/api/v10";
 const SERVICES = ["discovery-service", "identity-service", "product-service", "cart-service", "order-service",
-  "payment-service", "finance-service", "notification-service", "gateway-service"];
+  "payment-service", "finance-service", "notification-service", "assistant-service", "gateway-service"];
 // run-name in deploy.yml. The last field is fixed text, so a name GitHub cut short does not match at all.
 const PLAN_NAME = /^(Plan|Deploy) (rollback|[0-9a-f]{40}) by=(\S+) services=([a-z, -]+) migrations=(true|false)$/;
 

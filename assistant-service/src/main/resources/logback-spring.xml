@@ -3,6 +3,14 @@
 	<include resource="org/springframework/boot/logging/logback/defaults.xml"/>
 	<include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
 	<springProperty scope="context" name="SERVICE" source="spring.application.name" defaultValue="unknown"/>
+	<springProperty scope="context" name="ENVIRONMENT" source="APP_ENVIRONMENT" defaultValue="unknown"/>
+	<springProperty scope="context" name="RELEASE" source="APP_RELEASE" defaultValue="unknown"/>
+
+	<appender name="OBSERVABILITY_CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+		<encoder class="net.logstash.logback.encoder.LogstashEncoder">
+			<customFields>{"service":"${SERVICE}","environment":"${ENVIRONMENT}","release":"${RELEASE}"}</customFields>
+		</encoder>
+	</appender>
 
 	<appender name="JSON_FILE" class="ecommerce.logging.OptionalAppenders$File">
 		<dir>${LOG_FILE_DIR:-}</dir>
@@ -24,9 +32,18 @@
 		</encoder>
 	</appender>
 
-	<root level="INFO">
-		<appender-ref ref="CONSOLE"/>
-		<appender-ref ref="JSON_FILE"/>
-		<appender-ref ref="JSON_TCP"/>
-	</root>
+	<springProfile name="!observability-json">
+		<root level="INFO">
+			<appender-ref ref="CONSOLE"/>
+			<appender-ref ref="JSON_FILE"/>
+			<appender-ref ref="JSON_TCP"/>
+		</root>
+	</springProfile>
+	<springProfile name="observability-json">
+		<root level="INFO">
+			<appender-ref ref="OBSERVABILITY_CONSOLE"/>
+			<appender-ref ref="JSON_FILE"/>
+			<appender-ref ref="JSON_TCP"/>
+		</root>
+	</springProfile>
 </configuration>

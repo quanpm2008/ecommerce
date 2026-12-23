@@ -40,7 +40,7 @@ class GateAws:
 def outputs():
     return {"aws_account_id": "123456789012", "image_release": "a" * 40, "region": "ap-southeast-1", "domain_name": "shop.example.net",
             "edge": {"listener_arn": "arn:listener", "maintenance_rule_arn": "arn:terraform-rule", "maintenance_priority": 1,
-                     "gateway_target_group_arn": "arn:gateway-tg", "simulator_target_group_arn": "arn:pay-tg",
+                     "gateway_target_group_arn": "arn:gateway-tg",
                      "api_origin": "https://api.shop.example.net", "pay_origin": "https://pay.shop.example.net"},
             "observability": {"enabled": False, "probe_enabled": True, "expectation_parameter_name": "/ops/expectation", "probe_function_name": "probe", "alarm_names": []}}
 
@@ -240,7 +240,7 @@ class LifecycleTests(unittest.TestCase):
                     aws = FailingGateAws(initial, failure)
                     receipt = Path(directory, "acceptance.json")
                     receipt.write_text(json.dumps({"provider_test_status": "passed", "payment_id": "fixture-id",
-                        "provider_transaction_id": "provider-fixture", "payment_token": "fixture-token",
+                        "provider_transaction_id": "provider-fixture", "provider": "VNPAY", "environment": "SANDBOX",
                         "api_path": "/api/v1/products"}))
                     with self.assertRaises(operations.OperationError):
                         lifecycle.prove_acceptance(aws, o, str(receipt), lease_end="2099-01-01T00:00:00+00:00", owner="00000000-0000-0000-0000-000000000001")
@@ -250,7 +250,7 @@ class LifecycleTests(unittest.TestCase):
 
     def test_gate_open_waits_only_for_its_exact_alb_maintenance_response(self):
         for mode in ("public", "api_gateway"):
-            for scenario in ("propagating", "backend_body", "backend_server", "expired"):
+            for scenario in ("propagating", "backend_body", "backend_server", "expired", "ipn_accepted"):
                 with self.subTest(mode=mode, scenario=scenario), tempfile.TemporaryDirectory() as directory:
                     o = outputs()
                     o["access_mode"] = mode
@@ -261,17 +261,18 @@ class LifecycleTests(unittest.TestCase):
                     aws = GateAws(initial)
                     receipt = Path(directory, "acceptance.json")
                     receipt.write_text(json.dumps({"provider_test_status": "passed", "payment_id": "fixture-id",
-                        "provider_transaction_id": "provider-fixture", "payment_token": "fixture-token",
+                        "provider_transaction_id": "provider-fixture", "provider": "VNPAY", "environment": "SANDBOX",
                         "api_path": "/api/v1/products"}))
                     error = urllib.error.HTTPError(o["edge"]["api_origin"], 503, "Service Unavailable",
                         {"Server": "backend" if scenario == "backend_server" else "awselb/2.0"},
                         io.BytesIO(b"backend unavailable" if scenario == "backend_body" else b"maintenance"))
                     api = io.BytesIO(b"{}")
                     api.status = 200
-                    page = io.BytesIO(b"provider-fixture")
-                    page.status = 200
+                    ipn = io.BytesIO(b'{"RspCode":"00"}' if scenario == "ipn_accepted" else b'{"RspCode":"97"}')
+                    ipn.status = 200
                     ticks = [100, 161 if scenario == "expired" else 101]
-                    with patch("urllib.request.urlopen", side_effect=[error, api, page]), \
+                    responses = [api, ipn] if scenario == "ipn_accepted" else [error, api, ipn]
+                    with patch("urllib.request.urlopen", side_effect=responses), \
                          patch.object(lifecycle.time, "monotonic", side_effect=ticks), \
                          patch.object(lifecycle.time, "sleep") as sleep:
                         if scenario == "propagating":
@@ -292,7 +293,7 @@ class LifecycleTests(unittest.TestCase):
         o["edge"]={"api_origin":"https://localhost:8443","pay_origin":"https://localhost:8444",
                    "alb_arn":None,"listener_arn":None,"maintenance_rule_arn":None,
                    "ssm_target_instance_id":"i-target",
-                   "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"},
+                   "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal"},
                    "public_ingress_security_group_ids":["sg-a","sg-b","sg-c"],"vpc_id":"vpc-1"}
         class IsolationAws:
             def __init__(self,rules=(),lbs=(),extra_groups=()): self.rules=rules; self.lbs=lbs; self.extra_groups=extra_groups
@@ -338,10 +339,11 @@ class LifecycleTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             lifecycle.start_services(aws,o,10)
         started=[u[u.index("--service")+1] for u in aws.updates]
-        self.assertEqual((started[0],started[-1],len(started)),("discovery-service","gateway-service",8))
+        self.assertEqual((started[0],started[-1],len(started)),("discovery-service","gateway-service",9))
         self.assertNotIn("cart-service",started)
         self.assertTrue(all("--task-definition" not in u for u in aws.updates))
-        self.assertEqual(len(aws.waits),9)
+        self.assertEqual(len(aws.waits),10)
+        self.assertLess(aws.waits.index("assistant-service"), aws.waits.index("gateway-service"))
         self.assertEqual(len(aws.scaling),1); self.assertNotIn("true",aws.scaling[0])  # auto scaling resumes where there is a target
         self.assertIn("order-service:7",out.getvalue()); self.assertNotIn("product-service",out.getvalue())
         foreign=ServicesAws(discovery_service={"taskDefinition":arn("something-else",1)})
@@ -357,7 +359,7 @@ class LifecycleTests(unittest.TestCase):
            "access_mode":"ssm","hosts":{"d":{"instance_id":"i-target","private_ip":"10.42.1.40"}},
            "domain_name":None,"edge":{"api_origin":"https://localhost:8443","pay_origin":"https://localhost:8444",
              "alb_arn":None,"listener_arn":None,"maintenance_rule_arn":None,"ssm_target_instance_id":"i-target",
-             "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"},
+             "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal"},
              "public_ingress_security_group_ids":["sg-a","sg-b","sg-c"],"vpc_id":"vpc-1"},
            "ecs":{"service_names":{k:k for k in operations.KEYS},
              "task_definition_arns":{k:f"arn:aws:ecs:ap-southeast-1:{account}:task-definition/{k}:1" for k in operations.KEYS},
@@ -382,8 +384,8 @@ class LifecycleTests(unittest.TestCase):
            "domain_name":None,"edge":{"api_origin":"https://d123abc.cloudfront.net","pay_origin":"https://d123abc.cloudfront.net",
              "cloudfront_domain_name":"d123abc.cloudfront.net","cloudfront_distribution_id":"E123ABC","vpc_origin_id":"vo-123",
              "alb_arn":"arn:alb","alb_scheme":"internal","listener_arn":"arn:http80","listener_port":80,"maintenance_rule_arn":"arn:rule","maintenance_priority":1,
-             "gateway_target_group_arn":"arn:gateway","simulator_target_group_arn":"arn:simulator","alb_security_group_id":"sg-alb",
-             "ssm_target_instance_id":"i-target","ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"}},
+             "gateway_target_group_arn":"arn:gateway","alb_security_group_id":"sg-alb",
+             "ssm_target_instance_id":"i-target","ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal"}},
            "ecs":{"service_names":{k:k for k in operations.KEYS},
              "task_definition_arns":{k:f"arn:aws:ecs:ap-southeast-1:{account}:task-definition/{k}:1" for k in operations.KEYS},
              "security_group_ids":{k:"sg-task" for k in operations.KEYS},"bootstrap_security_group_id":"sg-bootstrap",
@@ -414,9 +416,9 @@ class LifecycleTests(unittest.TestCase):
             "pay_origin":"https://ybgsjo6u0k.execute-api.ap-southeast-1.amazonaws.com",
             "alb_arn":"arn:alb","alb_scheme":"internal","listener_arn":"arn:http80","listener_port":80,
             "maintenance_rule_arn":"arn:rule","maintenance_priority":1,"gateway_target_group_arn":"arn:gateway",
-            "simulator_target_group_arn":"arn:simulator","alb_security_group_id":"sg-alb","vpc_id":"vpc-1",
+            "alb_security_group_id":"sg-alb","vpc_id":"vpc-1",
             "trusted_cidrs":["10.42.0.0/16"],"ssm_target_instance_id":o["hosts"]["d"]["instance_id"],
-            "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"}}
+            "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal"}}
         lifecycle.validate_outputs(o)
         for key,value in (("api_gateway_endpoint","https://internal.example"),
                           ("api_gateway_endpoint","https://other123.execute-api.ap-southeast-1.amazonaws.com"),

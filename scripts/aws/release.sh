@@ -8,7 +8,7 @@ usage() {
 Usage: scripts/aws/release.sh --outputs FILE --release 40_HEX_SHA [--secret-arns FILE] [--profile NAME]
 
 Requires Docker, AWS CLI, jq, Terraform outputs, and production Dockerfiles.
-Publishes nine Spring services, payment-simulator, and one DB-bootstrap image
+Publishes ten Spring services, payment-simulator, and one DB-bootstrap image
 with immutable SHA tags, then uploads a checksummed Kafka runtime bundle. It
 never registers task definitions, changes ECS desired counts, or applies Terraform.
 The output must contain exact runtime-secret ARNs and public RDS CA, or pass
@@ -65,7 +65,7 @@ case "$access_mode" in
       ($e.alb_scheme == "internal") and ($e.listener_port == 80) and
       (($e.maintenance_priority // 1) == 1) and
       (["cloudfront_distribution_id", "vpc_origin_id", "alb_arn", "alb_security_group_id",
-        "listener_arn", "maintenance_rule_arn", "gateway_target_group_arn", "simulator_target_group_arn"] |
+        "listener_arn", "maintenance_rule_arn", "gateway_target_group_arn"] |
         all(.[]; . as $key | $e[$key] | type == "string" and length > 0))
     ' "$outputs" >/dev/null || fail 'CloudFront access requires exact default-domain HTTPS origins and a private gated VPC origin'
     ;;
@@ -79,11 +79,11 @@ case "$access_mode" in
       ($e.api_origin == $e.api_gateway_endpoint) and ($e.pay_origin == $e.api_gateway_endpoint) and
       ($e.alb_scheme == "internal") and ($e.listener_port == 80) and ($e.maintenance_priority == 1) and
       ($e.ssm_target_instance_id == .hosts.value.d.instance_id) and
-      ($e.ssm_remote_hosts == {"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"}) and
+      ($e.ssm_remote_hosts == {"gateway":"gateway-service.ecommerce.internal"}) and
       (($e.trusted_cidrs|type) == "array" and ($e.trusted_cidrs|length) > 0) and
       (["api_gateway_id", "api_gateway_vpc_link_id", "api_gateway_integration_id", "api_gateway_vpc_link_security_group_id",
         "alb_arn", "alb_security_group_id", "listener_arn", "maintenance_rule_arn",
-        "gateway_target_group_arn", "simulator_target_group_arn", "vpc_id"] |
+        "gateway_target_group_arn", "vpc_id"] |
         all(.[]; . as $key | $e[$key] | type == "string" and length > 0))
     ' "$outputs" >/dev/null || fail 'API Gateway access requires exact execute-api HTTPS origins and a private gated VPC origin'
     ;;
@@ -95,16 +95,16 @@ arn_prefix="arn:aws:ssm:$region:$account:parameter/"
 if [[ -n "$secret_arns" ]]; then
   [[ -f "$secret_arns" ]] || fail 'bootstrap secret ARN file is unavailable'
   jq -e --arg prefix "$arn_prefix" '
-    (.db_password_parameter_arns|type=="object" and (keys|sort)==["cart_app","finance_app","identity_app","notification_app","order_app","payment_app","product_app","simulator_app"]) and
+    (.db_password_parameter_arns|type=="object" and (keys|sort)==["assistant_app","cart_app","finance_app","identity_app","notification_app","order_app","payment_app","product_app","simulator_app"]) and
     ([.db_password_parameter_arns[]] | all(type=="string" and startswith($prefix) and length>($prefix|length))) and
-    (.runtime_secret_arns|type=="object" and (keys|sort)==["cart-service","finance-service","identity-service","notification-service","order-service","payment-service","payment-simulator","product-service"]) and
+    (.runtime_secret_arns|type=="object" and (keys|sort)==["assistant-service","cart-service","finance-service","identity-service","notification-service","order-service","payment-service","product-service"]) and
     ([.runtime_secret_arns[] | type=="object" and length>0 and ([.[]] | all(type=="string" and startswith($prefix) and length>($prefix|length)))] | all)
   ' "$secret_arns" >/dev/null || fail 'bootstrap secret ARN file has invalid or mismatched account/region mappings'
 fi
 if jq -e --arg prefix "$arn_prefix" '
-    (.bootstrap_runtime_secret_arns.value|type=="object" and (keys|sort)==["cart_app","finance_app","identity_app","notification_app","order_app","payment_app","product_app","simulator_app"]) and
+    (.bootstrap_runtime_secret_arns.value|type=="object" and (keys|sort)==["assistant_app","cart_app","finance_app","identity_app","notification_app","order_app","payment_app","product_app","simulator_app"]) and
     ([.bootstrap_runtime_secret_arns.value[]] | all(type=="string" and startswith($prefix) and length>($prefix|length))) and
-    (.runtime_secret_arns.value|type=="object" and (keys|sort)==["cart-service","finance-service","identity-service","notification-service","order-service","payment-service","payment-simulator","product-service"]) and
+    (.runtime_secret_arns.value|type=="object" and (keys|sort)==["assistant-service","cart-service","finance-service","identity-service","notification-service","order-service","payment-service","product-service"]) and
     ([.runtime_secret_arns.value[] | type=="object" and length>0 and ([.[]] | all(type=="string" and startswith($prefix) and length>($prefix|length)))] | all)
   ' "$outputs" >/dev/null 2>&1; then
   :
@@ -131,7 +131,7 @@ aws_args=(--region "$region"); [[ -z "$profile" ]] || aws_args+=(--profile "$pro
 identity=$(aws "${aws_args[@]}" sts get-caller-identity --output json) || fail 'cannot verify AWS caller identity'
 [[ "$(jq -r .Account <<<"$identity")" == "$account" ]] || fail 'AWS caller account differs from Terraform target'
 
-services=(discovery-service gateway-service identity-service product-service cart-service order-service payment-service finance-service notification-service payment-simulator)
+services=(discovery-service gateway-service identity-service product-service cart-service order-service payment-service finance-service notification-service assistant-service payment-simulator)
 manifest=$(mktemp)
 artifact_dir=$(mktemp -d)
 cleanup() { rm -f "$manifest"; rm -rf "$artifact_dir"; }

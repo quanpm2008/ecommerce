@@ -16,7 +16,7 @@ PAYMENT_KEYS = [
     "spring.datasource.username", "spring.datasource.password",
     "payment.order.credential", "payment.identity.service-token",
     "payment.internal.order-token", "payment.internal.finance-token",
-    "payment.provider.credential", "payment.provider.webhook-secret",
+    "payment.vnpay.tmn-code", "payment.vnpay.hash-secret",
 ]
 CA_BUNDLE = Path("/etc/ssl/certs/ca-certificates.crt").read_bytes()
 CERT_START = CA_BUNDLE.index(b"-----BEGIN CERTIFICATE-----")
@@ -154,17 +154,32 @@ class FargateRuntimeTests(unittest.TestCase):
 
     def test_pem_secret_bytes_file_modes_and_secret_environment_unset(self):
         secret = "-----BEGIN PRIVATE KEY-----\nprivate-sentinel\n-----END PRIVATE KEY-----\n"
-        env_name = secret_env_name("payment.provider.webhook-secret")
-        result = self.run_wrapper({env_name: secret}, command='printf "secret-env=%s\\n" "${CONFIG_SECRET_PAYMENT_PROVIDER_WEBHOOK_SECRET-unset}"')
+        env_name = secret_env_name("payment.vnpay.hash-secret")
+        result = self.run_wrapper({env_name: secret}, command='printf "secret-env=%s\\n" "${CONFIG_SECRET_PAYMENT_VNPAY_HASH_SECRET-unset}"')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), "secret-env=unset")
         self.assertNotIn("private-sentinel", result.stdout + result.stderr)
-        path = self.runtime_root / "secrets/payment.provider.webhook-secret"
+        path = self.runtime_root / "secrets/payment.vnpay.hash-secret"
         self.assertEqual(path.read_bytes(), secret.encode())
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertEqual((self.runtime_root / "secrets").stat().st_mode & 0o777, 0o700)
         self.assertEqual((self.runtime_root / "rds-ca-bundle.pem").read_bytes(), PEM)
         self.assertEqual((self.runtime_root / "rds-ca-bundle.pem").stat().st_mode & 0o777, 0o644)
+
+    def test_assistant_requires_gemini_key_and_removes_it_from_process_environment(self):
+        keys = ["spring.datasource.username", "spring.datasource.password",
+                "assistant.internal.service-token", "assistant.llm.api-key"]
+        env = {"APP_SERVICE": "assistant-service", "APP_PORT": "8088",
+               "CONFIGTREE_MAPPING": json.dumps({key: secret_env_name(key) for key in keys}),
+               "CONFIG_SECRET_ASSISTANT_INTERNAL_SERVICE_TOKEN": "smoke-only"}
+        missing = self.run_wrapper(env)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("assistant.llm.api-key", missing.stderr)
+        env["CONFIG_SECRET_ASSISTANT_LLM_API_KEY"] = "private-sentinel"
+        result = self.run_wrapper(env, 'printf "%s" "${CONFIG_SECRET_ASSISTANT_LLM_API_KEY-unset}"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "unset")
+        self.assertEqual((self.runtime_root / "secrets/assistant.llm.api-key").read_text(), "private-sentinel")
 
     def test_invalid_ca_stops_before_command(self):
         for value in ("not-base64!", base64.b64encode(b"not a certificate").decode()):

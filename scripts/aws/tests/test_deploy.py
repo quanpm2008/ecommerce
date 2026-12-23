@@ -14,13 +14,13 @@ DIGEST = "sha256:" + "a" * 64
 
 
 def outputs():
-    image_names = operations.KEYS + ("payment-simulator",)
-    repositories = {name: f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/ecommerce/{name}" for name in image_names}
+    image_names = operations.KEYS
+    repositories = {name: f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/ecommerce/{name}" for name in operations.KEYS + ("payment-simulator",)}
     return {
         "aws_account_id": ACCOUNT, "region": REGION, "project_start_at": "2026-01-01T00:00:00Z", "project_end_at": "2099-12-31T00:00:00Z", "forecast_total_usd": 100,
         "image_release": "b" * 40, "image_digests": {name: DIGEST for name in image_names}, "bootstrap_image_digest": DIGEST,
         "enable_applications": True, "bootstrap_repository": f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com/ecommerce/bootstrap",
-        "bootstrap_runtime_secret_arns": {r: f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/ecommerce/{r}" for r in ("identity_app", "product_app", "cart_app", "order_app", "payment_app", "finance_app", "notification_app", "simulator_app")},
+        "bootstrap_runtime_secret_arns": {r: f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/ecommerce/{r}" for r in ("identity_app", "product_app", "cart_app", "order_app", "payment_app", "finance_app", "notification_app", "assistant_app", "simulator_app")},
         "runtime_secret_arns": {name: {"secret": f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/ecommerce/{name}/secret"} for name in image_names if name not in ("discovery-service", "gateway-service")},
         "log_groups": {name: f"/ecs/{name}" for name in operations.KEYS + ("bootstrap",)},
         "rds_ca_bundle_base64": "cHVibGljLWNh", "artifacts_bucket": "artifacts-123", "domain_name": "shop.uet.edu.vn",
@@ -52,10 +52,10 @@ class DeployTests(unittest.TestCase):
         fixture = outputs()
         deploy.validate_outputs(fixture)
         del fixture["ecs"]["service_names"]["finance-service"]
-        with self.assertRaisesRegex(operations.OperationError, "exactly nine"):
+        with self.assertRaisesRegex(operations.OperationError, "exactly ten"):
             deploy.validate_outputs(fixture)
 
-    def test_runtime_secrets_require_only_the_eight_credential_bearing_containers(self):
+    def test_runtime_secrets_require_all_eight_credential_bearing_containers(self):
         fixture = outputs()
         deploy.validate_outputs(fixture)
         for missing in fixture["runtime_secret_arns"]:
@@ -70,7 +70,7 @@ class DeployTests(unittest.TestCase):
         fixture["edge"]={"api_origin":"https://localhost:8443","pay_origin":"https://localhost:8444",
                          "alb_arn":None,"listener_arn":None,"maintenance_rule_arn":None,
                          "ssm_target_instance_id":fixture["hosts"]["d"]["instance_id"],
-                         "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"},
+                         "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal"},
                          "public_ingress_security_group_ids":["sg-a","sg-b","sg-c"],"vpc_id":"vpc-1"}
         deploy.validate_outputs(fixture)
         self.assertEqual(json.loads(deploy.network_config(fixture))["awsvpcConfiguration"]["assignPublicIp"],"ENABLED")
@@ -104,13 +104,13 @@ class DeployTests(unittest.TestCase):
                          "alb_arn":"arn:alb","alb_scheme":"internal","listener_arn":"arn:http80","listener_port":80,"maintenance_rule_arn":"arn:rule","maintenance_priority":1,
                          "gateway_target_group_arn":"arn:gateway","simulator_target_group_arn":"arn:simulator","alb_security_group_id":"sg-alb",
                          "ssm_target_instance_id":fixture["hosts"]["d"]["instance_id"],
-                         "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"}}
+                         "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal"}}
         deploy.validate_outputs(fixture)
         for patch in ({"cloudfront_domain_name":"fake.example"},
                       {"pay_origin":"https://else.cloudfront.net"},
                       {"listener_port":443},
                       {"alb_scheme":"internet-facing"},
-                      {"ssm_remote_hosts":{"gateway":"arbitrary.internal","simulator":"payment-service.ecommerce.internal"}}):
+                      {"ssm_remote_hosts":{"gateway":"arbitrary.internal"}}):
             broken={**fixture,"edge":{**fixture["edge"],**patch}}
             with self.assertRaises(operations.OperationError):
                 deploy.validate_outputs(broken)
@@ -131,7 +131,7 @@ class DeployTests(unittest.TestCase):
             "maintenance_rule_arn":"arn:rule","maintenance_priority":1,"gateway_target_group_arn":"arn:gateway",
             "simulator_target_group_arn":"arn:simulator","alb_security_group_id":"sg-alb","vpc_id":"vpc-1",
             "trusted_cidrs":["10.42.0.0/16"],"ssm_target_instance_id":fixture["hosts"]["d"]["instance_id"],
-            "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"}}
+            "ssm_remote_hosts":{"gateway":"gateway-service.ecommerce.internal"}}
         deploy.validate_outputs(fixture)
         for key,value in (("api_gateway_endpoint","https://internal.example"),
                           ("api_gateway_endpoint","https://other123.execute-api.ap-southeast-1.amazonaws.com"),
@@ -180,7 +180,7 @@ class DeployTests(unittest.TestCase):
     def test_bootstrap_requires_exact_role_mapping_not_container_keys(self):
         fixture = outputs()
         fixture["bootstrap_runtime_secret_arns"] = {"payment-service": "arn:wrong"}
-        with self.assertRaisesRegex(operations.OperationError, "exactly eight"):
+        with self.assertRaisesRegex(operations.OperationError, "bootstrap password ARN map"):
             deploy.validate_outputs(fixture)
 
 
