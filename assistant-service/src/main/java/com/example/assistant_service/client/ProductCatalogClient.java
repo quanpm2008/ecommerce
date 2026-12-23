@@ -6,7 +6,9 @@ import com.example.assistant_service.config.AssistantProperties;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -211,6 +213,66 @@ public class ProductCatalogClient {
 		}
 	}
 
+	public Map<String, Object> getProductReviews(
+			UUID productId, Integer rating, int limit, String bearerToken, String requestId) {
+		if (productId == null) {
+			return Map.of("error", "invalid_product_id");
+		}
+		int size = Math.max(1, Math.min(limit <= 0 ? 5 : limit, 10));
+		try {
+			ApiPageWithSummaryData<ProductReviewItem, ReviewSummary> response = client.get()
+					.uri(uriBuilder -> {
+						uriBuilder.path("/products/{productId}/reviews")
+								.queryParam("page", 1)
+								.queryParam("size", size);
+						if (rating != null && rating >= 1 && rating <= 5) {
+							uriBuilder.queryParam("rating", rating);
+						}
+						return uriBuilder.build(productId);
+					})
+					.headers(h -> applyHeaders(h, bearerToken, requestId))
+					.retrieve()
+					.body(new ParameterizedTypeReference<>() {});
+			if (response == null) {
+				return Map.of("error", "reviews_unavailable");
+			}
+			Map<String, Object> out = new LinkedHashMap<>();
+			out.put("productId", productId.toString());
+			if (response.summary() != null) {
+				Map<String, Object> sum = new LinkedHashMap<>();
+				sum.put("ratingAverage", response.summary().ratingAverage());
+				sum.put("ratingCount", response.summary().ratingCount());
+				if (response.summary().countByStar() != null) {
+					sum.put("countByStar", response.summary().countByStar());
+				}
+				out.put("summary", sum);
+			}
+			List<Map<String, Object>> reviews = response.data() == null ? List.of() : response.data().stream()
+					.map(r -> {
+						Map<String, Object> m = new LinkedHashMap<>();
+						if (r.rating() != null) {
+							m.put("rating", r.rating());
+						}
+						if (r.content() != null && !r.content().isBlank()) {
+							m.put("content", r.content().length() > 300 ? r.content().substring(0, 300) + "..." : r.content());
+						}
+						if (r.reviewerDisplayName() != null && !r.reviewerDisplayName().isBlank()) {
+							m.put("reviewerDisplayName", r.reviewerDisplayName());
+						}
+						if (r.createdAt() != null && !r.createdAt().isBlank()) {
+							m.put("createdAt", r.createdAt());
+						}
+						return m;
+					})
+					.toList();
+			out.put("reviews", reviews);
+			return out;
+		}
+		catch (RestClientException ex) {
+			return Map.of("error", "reviews_unavailable");
+		}
+	}
+
 	private static void applyHeaders(HttpHeaders headers, String bearerToken, String requestId) {
 		if (bearerToken != null && !bearerToken.isBlank()) {
 			headers.setBearerAuth(bearerToken);
@@ -277,9 +339,23 @@ public class ProductCatalogClient {
 
 	public record SellerRef(UUID sellerId, String sellerName) {}
 
+	public record ProductReviewItem(
+			UUID reviewId,
+			Integer rating,
+			String content,
+			String reviewerDisplayName,
+			String createdAt) {}
+
+	public record ReviewSummary(
+			Double ratingAverage,
+			Long ratingCount,
+			Map<String, Long> countByStar) {}
+
 	record ApiData<T>(T data) {}
 
 	record ApiPageData<T>(List<T> data, Object meta) {}
+
+	record ApiPageWithSummaryData<T, S>(List<T> data, Object meta, S summary) {}
 
 	record CachedCategories(List<CategorySummary> categories, Instant expiresAt) {}
 }

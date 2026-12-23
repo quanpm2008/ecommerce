@@ -352,6 +352,7 @@ services:
       ASSISTANT_ORDER_URL: http://order-service:8085
       ASSISTANT_PAYMENT_URL: http://payment-service:8086
       ASSISTANT_FINANCE_URL: http://finance-service:8082
+      ASSISTANT_NOTIFICATION_URL: http://notification-service:8084
       ASSISTANT_IDENTITY_SERVICE_TOKEN: ${IDENTITY_INTERNAL_TOKEN_ASSISTANT:-assistant-service-dev-token-0123456789abcdef}
       ASSISTANT_LLM: ${ASSISTANT_LLM:-gemini}
       ASSISTANT_LLM_ENABLED: ${ASSISTANT_LLM_ENABLED:-true}

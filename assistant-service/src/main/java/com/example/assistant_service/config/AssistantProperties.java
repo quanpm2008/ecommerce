@@ -12,7 +12,7 @@ public record AssistantProperties(
 		Knowledge knowledge) {
 
 	public AssistantProperties {
-		clients = clients == null ? new Clients("", "", "", "", "", "", 1000, 1500, 2000, 3500) : clients;
+		clients = clients == null ? new Clients("", "", "", "", "", "", "", 1000, 1500, 2000, 3500) : clients;
 		internal = internal == null ? new Internal("") : internal;
 		llm = llm == null ? new Llm("gemini", true, "gemini-3.5-flash-lite", "", "https://generativelanguage.googleapis.com", "minimal", -1, 700, 12000, 2, 16) : llm;
 		limits = limits == null ? new Limits(500, 6, 1000, 10, 10, 30, Duration.ZERO, Duration.ofSeconds(5), 50, 200) : limits;
@@ -26,6 +26,7 @@ public record AssistantProperties(
 			String orderUrl,
 			String paymentUrl,
 			String financeUrl,
+			String notificationUrl,
 			int connectTimeoutMs,
 			int productReadTimeoutMs,
 			int identityReadTimeoutMs,
