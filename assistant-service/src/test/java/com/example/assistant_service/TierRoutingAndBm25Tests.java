@@ -250,8 +250,18 @@ class TierRoutingAndBm25Tests {
 		assertThat(Tier2RuleParser.isShopOnlyRequest(topShops)).isTrue();
 
 		ParsedQuery shopGreeting = tier2.parse("shop ơi tìm laptop dưới 20 triệu", SAMPLE_CATEGORIES);
+		assertThat(shopGreeting.requiresTier3()).isFalse();
 		assertThat(shopGreeting.query()).isEqualTo("laptop");
 		assertThat(Tier2RuleParser.isShopOnlyRequest(shopGreeting)).isFalse();
+
+		// Specific shop name product search must route to Tier 3 so LLM resolves sellerId via search_shops -> search_products(sellerId)
+		ParsedQuery shopBeYeu = tier2.parse("shop bé yêu kids dưới 200k", SAMPLE_CATEGORIES);
+		assertThat(shopBeYeu.requiresTier3()).isTrue();
+		assertThat(shopBeYeu.maxPriceVnd()).isEqualTo(200_000L);
+
+		ParsedQuery productsOfShop = tier2.parse("sản phẩm của shop Bé Yêu Kids dưới 500k", SAMPLE_CATEGORIES);
+		assertThat(productsOfShop.requiresTier3()).isTrue();
+		assertThat(productsOfShop.maxPriceVnd()).isEqualTo(500_000L);
 
 		// Rating & star filter parsing (lowest rating must NOT collide with price sort; star numbers must NOT leak as query or VND price)
 		ParsedQuery lowestNoNum = tier2.parse("top sản phẩm có đánh giá thấp nhất", SAMPLE_CATEGORIES);
@@ -355,7 +365,14 @@ class TierRoutingAndBm25Tests {
 				"shop tôi có sản phẩm nào sắp hết hàng không?",
 				"tôi có thông báo chưa đọc nào không?",
 				"đánh giá sản phẩm này thế nào?",
-				"đơn nào của shop sắp quá hạn xử lý?");
+				"đơn nào của shop sắp quá hạn xử lý?",
+				"tài khoản tôi đã đủ điều kiện đặt hàng chưa?",
+				"tôi đã lưu bao nhiêu địa chỉ nhận hàng?",
+				"kiểm tra hoàn tiền của tôi",
+				"quyết toán đơn hàng gần nhất của shop tôi",
+				"lịch sử biến động kho của sản phẩm này",
+				"sàn có những ngành hàng nào?",
+				"tìm shop Tech Store trên sàn");
 		for (String q : tier3BehavioralQueries) {
 			assertThat(tier1.match(q, Set.of("PUBLIC", "SELLER")))
 					.as("Tier1 must defer personal/shop/review query to Tier3: %s", q)

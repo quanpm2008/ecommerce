@@ -59,8 +59,11 @@ public class Tier2RuleParser {
 	private static final Pattern PREVIOUS_CONTEXT_CUES = Pattern.compile(
 			"\\b(cai thu|mau thu|san pham thu|may thu|thu nhat|thu hai|thu ba|thu tu|thu nam|mau nay|mau do|mau tren|mau vua|san pham nay|san pham tren|san pham vua|cai nay|cai do|may nay|may vua|vua hien|vua xem|vua roi|o tren|so sanh|lien quan|tuong tu|thay the|cua shop nay|con hang|het hang|chi tiet|thong so)\\b");
 
+	private static final Pattern SHOP_LOOKUP_CUES = Pattern.compile(
+			"\\b(?:cua\\s+(?:shop|cua\\s+hang)|(?:tim|xem|thong\\s+tin)\\s+(?:shop|cua\\s+hang)|(?:shop|cua\\s+hang)\\s+(?!(?:oi|co|tim|cho|gui|xem|giup|tu\\s+van|khong|nao|duoc|bi|toi|minh|nay|do|tren|vua)\\b)[a-z0-9]{2,})\\b");
+
 	private static final Pattern OWN_DATA_CUES = Pattern.compile(
-			"\\b((?:don hang|don|gio hang|vi|so du|giao dich|rut tien|thanh toan|hoan tien|thong bao).{0,24}(?:cua toi|cua minh|gan nhat|hien tai|toi dat|cua shop|shop toi|shop minh)|(?:san pham|mat hang|hang).{0,24}(?:cua shop|shop toi|shop minh)|(?:xem|kiem tra|check)\\s+(?:don hang|don|gio hang|vi|so du|giao dich|lich su rut tien|lich su giao dich|ton kho|thong bao|doanh thu|doanh so)|(?:da\\s+tieu|chi\\s+tieu|tieu\\s+(?:het\\s+)?bao\\s+nhieu|mua\\s+het\\s+bao\\s+nhieu)|(?:doanh\\s+so|doanh\\s+thu|sap\\s+het\\s+hang|ton\\s+kho|sap\\s+qua\\s+han|don\\s+can\\s+xu\\s+ly|phien\\s+thanh\\s+toan\\s+hien\\s+tai|cho\\s+thanh\\s+toan\\s+hien\\s+tai)|(?:thong\\s+bao\\s+(?:chua\\s+doc|moi|cua\\s+toi)|co\\s+thong\\s+bao)|(?:danh\\s+gia\\s+san\\s+pham\\s+nay|review\\s+san\\s+pham|nguoi\\s+mua\\s+(?:che|khen|danh\\s+gia)|binh\\s+luan\\s+san\\s+pham))\\b");
+			"\\b((?:don hang|don|gio hang|vi|so du|giao dich|rut tien|thanh toan|hoan tien|thong bao|tai khoan|ho so|dia chi|quyet toan).{0,24}(?:cua toi|cua minh|gan nhat|hien tai|toi dat|cua shop|shop toi|shop minh|toi da luu)|(?:san pham|mat hang|hang).{0,24}(?:cua shop|shop toi|shop minh)|(?:xem|kiem tra|check)\\s+(?:don hang|don|gio hang|vi|so du|giao dich|lich su rut tien|lich su giao dich|ton kho|thong bao|doanh thu|doanh so|tai khoan|dia chi|quyet toan|hoan tien|bien lai)|(?:da\\s+tieu|chi\\s+tieu|tieu\\s+(?:het\\s+)?bao\\s+nhieu|mua\\s+het\\s+bao\\s+nhieu)|(?:doanh\\s+so|doanh\\s+thu|sap\\s+het\\s+hang|ton\\s+kho|bien\\s+dong\\s+kho|lich\\s+su\\s+kho|sap\\s+qua\\s+han|don\\s+can\\s+xu\\s+ly|phien\\s+thanh\\s+toan\\s+(?:hien\\s+tai|bi\\s+dong|cua\\s+toi)|cho\\s+thanh\\s+toan\\s+hien\\s+tai|bien\\s+lai\\s+rut\\s+tien|ly\\s+do\\s+bi\\s+go)|(?:don\\s+nay\\s+(?:co\\s+)?(?:huy|danh\\s+gia|xac\\s+nhan))|(?:thong\\s+bao\\s+(?:chua\\s+doc|moi|cua\\s+toi)|co\\s+thong\\s+bao)|(?:danh\\s+gia\\s+san\\s+pham\\s+nay|review\\s+san\\s+pham|nguoi\\s+mua\\s+(?:che|khen|danh\\s+gia)|binh\\s+luan\\s+san\\s+pham)|(?:da\\s+luu\\s+(?:bao\\s+nhieu|may)\\s+dia\\s+chi|du\\s+dieu\\s+kien\\s+dat\\s+hang|shop\\s+(?:toi|minh)\\s+duoc\\s+duyet\\s+chua|quyet\\s+toan\\s+don)|(?:nganh\\s+hang\\s+nao|danh\\s+muc\\s+nao|tim\\s+shop|tim\\s+cua\\s+hang|thong\\s+tin\\s+shop))\\b");
 
 	private static final Map<String, List<String>> CATEGORY_HINTS = Map.ofEntries(
 			Map.entry("thoi trang", List.of("ao khoac", "ao phong", "ao so mi", "quan ao", "quan ", "vay", "giay", "tui xach", "ao")),
@@ -200,7 +203,8 @@ public class Tier2RuleParser {
 
 		boolean hasReasoning = REASONING_CUES.matcher(norm).find()
 				|| POLICY_CUES.matcher(norm).find()
-				|| OWN_DATA_CUES.matcher(norm).find();
+				|| OWN_DATA_CUES.matcher(norm).find()
+				|| SHOP_LOOKUP_CUES.matcher(norm).find();
 		boolean hasPrice = minPrice != null || maxPrice != null;
 		boolean hasRatingFilter = minRating != null || maxRating != null;
 		String nfcLower = message == null ? "" : Normalizer.normalize(message, Normalizer.Form.NFC).toLowerCase(Locale.ROOT);

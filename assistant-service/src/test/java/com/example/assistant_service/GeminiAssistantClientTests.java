@@ -684,6 +684,225 @@ class GeminiAssistantClientTests {
 		}
 	}
 
+	@Test
+	void executesAccountAddressRefundShopCategorySettlementAndMovementToolsWithStrictPiiStripAndRoleIsolation() throws Exception {
+		UUID prodId = UUID.randomUUID();
+		UUID orderId = UUID.randomUUID();
+		UUID checkoutId = UUID.randomUUID();
+		AtomicInteger sellerToolHitsByCustomer = new AtomicInteger(0);
+		AtomicInteger customerToolHitsBySeller = new AtomicInteger(0);
+
+		HttpServer identityMock = startServer(exchange -> {
+			String path = exchange.getRequestURI().getPath();
+			String auth = exchange.getRequestHeaders().getFirst("Authorization");
+			if ("Bearer seller-jwt".equals(auth) && path.startsWith("/api/v1/identity/customers/")) {
+				customerToolHitsBySeller.incrementAndGet();
+			}
+			if (path.equals("/api/v1/identity/sellers")) {
+				return new HttpReply(200, """
+						{"data":[{"sellerId":"%s","sellerName":"Tech Store VN","description":"Chuyên phụ kiện chính hãng"}],"meta":{"totalItems":1}}
+						""".formatted(UUID.randomUUID()));
+			}
+			if (path.equals("/api/v1/identity/users/me")) {
+				if ("Bearer seller-jwt".equals(auth)) {
+					return new HttpReply(200, """
+							{"data":{"userId":"%s","accountType":"SELLER","email":"seller-secret@mail.vn","authMethod":"EMAIL",
+							"fullName":"Tech Store VN","phoneNumber":"0911222333","accountStatus":"ACTIVE","userStatus":"ACTIVE",
+							"accessMode":"FULL","sellerProfile":{"approvalStatus":"APPROVED","sellerStatus":"ACTIVE","description":"Uy tín"}}}
+							""".formatted(UUID.randomUUID()));
+				}
+				return new HttpReply(200, """
+						{"data":{"userId":"%s","accountType":"CUSTOMER","email":"cust-secret@mail.vn","authMethod":"EMAIL",
+						"fullName":"Nguyen Secret Name","phoneNumber":"0988111222","accountStatus":"ACTIVE","userStatus":"ACTIVE",
+						"accessMode":"FULL","customerProfile":{"status":"ACTIVE","paymentBlocked":false}}}
+						""".formatted(UUID.randomUUID()));
+			}
+			if (path.equals("/api/v1/identity/customers/me/addresses")) {
+				return new HttpReply(200, """
+						{"data":[{"addressId":"%s","recipientName":"Private Recipient","recipientPhone":"0977666555",
+						"provinceName":"Hà Nội","wardName":"Phường Dịch Vọng","addressDetail":"Số 88 Ngõ Bí Mật"}],
+						"meta":{"maxAddresses":3}}
+						""".formatted(UUID.randomUUID()));
+			}
+			return new HttpReply(404, "{}");
+		});
+
+		HttpServer paymentMock = startServer(exchange -> {
+			if ("Bearer seller-jwt".equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
+				customerToolHitsBySeller.incrementAndGet();
+			}
+			return new HttpReply(200, """
+					{"data":[{"refundId":"%s","orderId":"%s","amountVnd":250000,"status":"SUCCESS","retryCycle":0,"canRetry":false,"isSimulated":true}],
+					"meta":{"page":1,"size":1,"totalItems":1,"totalPages":1}}
+					""".formatted(UUID.randomUUID(), orderId));
+		});
+
+		HttpServer orderMock = startServer(exchange -> {
+			String path = exchange.getRequestURI().getPath();
+			if ("Bearer cust-jwt".equals(exchange.getRequestHeaders().getFirst("Authorization"))
+					&& path.startsWith("/api/v1/orders/seller/")) {
+				sellerToolHitsByCustomer.incrementAndGet();
+			}
+			if (path.startsWith("/api/v1/orders/checkout-sessions/")) {
+				return new HttpReply(200, """
+						{"data":{"checkoutSessionId":"%s","source":"CART","status":"CLOSED","closeReason":"EXPIRED",
+						"paymentStatus":"EXPIRED","totalAmountVnd":250000,"shippingFeeVnd":0,"isSimulated":true,"orders":[]}}
+						""".formatted(checkoutId));
+			}
+			return new HttpReply(200, """
+					{"data":[{"movementId":"%s","movementType":"SALE","quantityDelta":-2,"actorType":"SYSTEM","note":"Checkout paid","createdAt":"2026-12-20T05:00:00Z"}],
+					"meta":{"page":1,"size":5,"totalItems":1,"totalPages":1}}
+					""".formatted(UUID.randomUUID()));
+		});
+
+		HttpServer financeMock = startServer(exchange -> {
+			if ("Bearer cust-jwt".equals(exchange.getRequestHeaders().getFirst("Authorization"))) {
+				sellerToolHitsByCustomer.incrementAndGet();
+			}
+			return new HttpReply(200, """
+					{"data":[{"settlementId":"%s","orderId":"%s","grossAmountVnd":1000000,"commissionBpsSnapshot":500,"commissionAmountVnd":50000,"sellerAmountVnd":950000,"status":"SETTLED","isSimulated":true}],
+					"meta":{"page":1,"size":5,"totalItems":1,"totalPages":1}}
+					""".formatted(UUID.randomUUID(), orderId));
+		});
+
+		try {
+			// 1. CUSTOMER: list_categories, search_shops, get_shop_detail, get_my_account_status, get_my_address_summary, get_my_refunds, get_my_checkout_detail + blocks seller tools
+			AtomicInteger custRound = new AtomicInteger(0);
+			AtomicReference<String> custRound2 = new AtomicReference<>();
+			geminiServer = startServer(exchange -> {
+				String body = readBody(exchange);
+				if (custRound.incrementAndGet() == 1) {
+					return new HttpReply(200, """
+							{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[
+							  {"functionCall":{"id":"c1","name":"list_categories","args":{}}},
+							  {"functionCall":{"id":"c2","name":"search_shops","args":{"query":"Tech","limit":5}}},
+							  {"functionCall":{"id":"c2b","name":"get_shop_detail","args":{"sellerId":"%s"}}},
+							  {"functionCall":{"id":"c3","name":"get_my_account_status","args":{}}},
+							  {"functionCall":{"id":"c4","name":"get_my_address_summary","args":{}}},
+							  {"functionCall":{"id":"c5","name":"get_my_refunds","args":{"checkoutSessionId":"%s"}}},
+							  {"functionCall":{"id":"c6","name":"get_my_checkout_detail","args":{"checkoutSessionId":"%s"}}},
+							  {"functionCall":{"id":"x1","name":"get_seller_settlements","args":{}}},
+							  {"functionCall":{"id":"x2","name":"get_seller_inventory_movements","args":{"productId":"%s"}}},
+							  {"functionCall":{"id":"x3","name":"get_seller_product_detail","args":{"productId":"%s"}}},
+							  {"functionCall":{"id":"x4","name":"get_seller_withdrawal_detail","args":{"withdrawalId":"%s"}}}
+							]}}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":40}}
+							""".formatted(UUID.randomUUID(), checkoutId, checkoutId, prodId, prodId, UUID.randomUUID()));
+				}
+				custRound2.set(body);
+				return new HttpReply(200, """
+						{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[
+						  {"functionCall":{"id":"a1","name":"answer","args":{"text":"Tài khoản của bạn đang ACTIVE, đã lưu 1/3 địa chỉ tại Hà Nội và có 1 khoản hoàn tiền 250.000đ thành công (mô phỏng).","productIds":[],"policyIds":[]}}}
+						]}}],"usageMetadata":{"promptTokenCount":190,"candidatesTokenCount":30}}
+						""");
+			});
+
+			AssistantProperties props = new AssistantProperties(
+					new AssistantProperties.Clients(
+							"http://127.0.0.1:" + identityMock.getAddress().getPort(),
+							"",
+							"",
+							"http://127.0.0.1:" + orderMock.getAddress().getPort(),
+							"http://127.0.0.1:" + paymentMock.getAddress().getPort(),
+							"http://127.0.0.1:" + financeMock.getAddress().getPort(),
+							"",
+							1000, 1500, 2000, 1500),
+					new AssistantProperties.Internal("service-token-0123456789abcdef012345"),
+					new AssistantProperties.Llm("gemini", true, "gemini-3.5-flash-lite", "test-gemini-key",
+							"http://127.0.0.1:" + geminiServer.getAddress().getPort(), "minimal", -1, 700, 8000, 2, 16),
+					new AssistantProperties.Limits(500, 6, 1000, 10, 10, 30, Duration.ZERO, Duration.ofSeconds(5), 50, 200),
+					new AssistantProperties.Knowledge(""));
+			KnowledgeLoader loader = new KnowledgeLoader(props, JSON);
+			PolicyBm25Index bm25 = new PolicyBm25Index(loader);
+			ProductCatalogClient catalog = new ProductCatalogClient(RestClient.builder(), RestClient.builder(), props, Clock.systemUTC());
+			OwnAccountDataClient ownData = new OwnAccountDataClient(RestClient.builder(), RestClient.builder(), props, JSON);
+
+			try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+				GeminiAssistantClient custClient = new GeminiAssistantClient(
+						RestClient.builder(), props, catalog, ownData, bm25, executor, JSON);
+				AssistantPrincipal customer = new AssistantPrincipal(UUID.randomUUID(), "CUSTOMER", "ACTIVE", "cust-jwt");
+				ParsedQuery hints = new ParsedQuery("", null, null, null, null, "createdAt,desc", true, false);
+				List<ProductCatalogClient.CategorySummary> cats = List.of(
+						new ProductCatalogClient.CategorySummary(UUID.randomUUID(), "Thời trang", "VISIBLE"),
+						new ProductCatalogClient.CategorySummary(UUID.randomUUID(), "Sức khỏe", "VISIBLE"));
+				LlmResult custRes = custClient.generateAnswer(new LlmRequest(
+						customer, "req-full-cust", "kiểm tra tài khoản, địa chỉ và hoàn tiền của tôi", List.of(), null,
+						List.of(), cats, hints, List.of(), List.of(), Set.of("PUBLIC"), System.nanoTime() + 8_000_000_000L, null));
+
+				assertThat(custRes.success()).isTrue();
+				assertThat(custRes.ownDataToolCalled()).isTrue();
+				assertThat(sellerToolHitsByCustomer.get()).isZero();
+				assertThat(custRound2.get())
+						.contains("Thời trang", "Sức khỏe")
+						.contains("Tech Store VN")
+						.contains("\"hasPhoneNumber\":true")
+						.contains("\"savedCount\":1", "\"maxAddresses\":3", "Hà Nội")
+						.contains("\"totalSucceededRefundVnd\":250000")
+						.contains("forbidden_role")
+						// Strict PII stripping assertions:
+						.doesNotContain("cust-secret@mail.vn")
+						.doesNotContain("Nguyen Secret Name")
+						.doesNotContain("0988111222")
+						.doesNotContain("Private Recipient")
+						.doesNotContain("0977666555")
+						.doesNotContain("Số 88 Ngõ Bí Mật");
+
+				// 2. SELLER: get_my_account_status, get_seller_settlements, get_seller_inventory_movements + blocks customer tools
+				geminiServer.stop(0);
+				AtomicInteger sellerRound = new AtomicInteger(0);
+				AtomicReference<String> sellerRound2 = new AtomicReference<>();
+				geminiServer = startServer(exchange -> {
+					String body = readBody(exchange);
+					if (sellerRound.incrementAndGet() == 1) {
+						return new HttpReply(200, """
+								{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[
+								  {"functionCall":{"id":"s1","name":"get_my_account_status","args":{}}},
+								  {"functionCall":{"id":"s2","name":"get_seller_settlements","args":{"orderId":"%s","status":"SETTLED"}}},
+								  {"functionCall":{"id":"s3","name":"get_seller_inventory_movements","args":{"productId":"%s","limit":5}}},
+								  {"functionCall":{"id":"x3","name":"get_my_address_summary","args":{}}},
+								  {"functionCall":{"id":"x4","name":"get_my_refunds","args":{"checkoutSessionId":"%s"}}}
+								]}}],"usageMetadata":{"promptTokenCount":110,"candidatesTokenCount":40}}
+								""".formatted(orderId, prodId, checkoutId));
+					}
+					sellerRound2.set(body);
+					return new HttpReply(200, """
+							{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[
+							  {"functionCall":{"id":"a2","name":"answer","args":{"text":"Shop Tech Store VN đang APPROVED/ACTIVE, đơn đã quyết toán thực nhận 950.000đ (mô phỏng).","productIds":[],"policyIds":[]}}}
+							]}}],"usageMetadata":{"promptTokenCount":190,"candidatesTokenCount":30}}
+							""");
+				});
+
+				AssistantProperties sellerProps = new AssistantProperties(
+						props.clients(), props.internal(),
+						new AssistantProperties.Llm("gemini", true, "gemini-3.5-flash-lite", "test-gemini-key",
+								"http://127.0.0.1:" + geminiServer.getAddress().getPort(), "minimal", -1, 700, 8000, 2, 16),
+						props.limits(), props.knowledge());
+				GeminiAssistantClient sellerClient = new GeminiAssistantClient(
+						RestClient.builder(), sellerProps, catalog, ownData, bm25, executor, JSON);
+				AssistantPrincipal seller = new AssistantPrincipal(UUID.randomUUID(), "SELLER", "ACTIVE", "seller-jwt");
+				LlmResult sellerRes = sellerClient.generateAnswer(new LlmRequest(
+						seller, "req-full-seller", "shop tôi được duyệt chưa và đơn đã quyết toán chưa?", List.of(), null,
+						List.of(), cats, hints, List.of(), List.of(), Set.of("PUBLIC", "SELLER"), System.nanoTime() + 8_000_000_000L, null));
+
+				assertThat(sellerRes.success()).isTrue();
+				assertThat(sellerRes.ownDataToolCalled()).isTrue();
+				assertThat(customerToolHitsBySeller.get()).isZero();
+				assertThat(sellerRound2.get())
+						.contains("\"approvalStatus\":\"APPROVED\"")
+						.contains("\"sellerAmountVnd\":950000")
+						.contains("\"movementType\":\"SALE\"")
+						.contains("forbidden_role")
+						.doesNotContain("seller-secret@mail.vn")
+						.doesNotContain("0911222333");
+			}
+		}
+		finally {
+			identityMock.stop(0);
+			paymentMock.stop(0);
+			orderMock.stop(0);
+			financeMock.stop(0);
+		}
+	}
+
 	private static AssistantProperties defaultProps(String productUrl, String geminiUrl) {
 		return new AssistantProperties(
 				new AssistantProperties.Clients("", productUrl, "", "", "", "", "", 1000, 1500, 2000, 1500),

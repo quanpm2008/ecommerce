@@ -46,7 +46,9 @@ public class OwnAccountDataClient {
 			"ESCROW_CREDIT", "ESCROW_RELEASE", "ESCROW_REFUND", "WITHDRAWAL");
 	private static final Set<String> VALID_SELLER_PRODUCT_STATUSES = Set.of("SELLING", "HIDDEN", "REMOVED");
 	private static final Set<String> VALID_SELLER_STOCK_FILTERS = Set.of("IN_STOCK", "OUT_OF_STOCK");
+	private static final Set<String> VALID_SETTLEMENT_STATUSES = Set.of("PENDING", "SETTLED", "PENDING_REFUND", "REFUNDED");
 
+	private final RestClient identityClient;
 	private final RestClient cartClient;
 	private final RestClient orderClient;
 	private final RestClient paymentClient;
@@ -66,6 +68,8 @@ public class OwnAccountDataClient {
 		factory.setConnectTimeout(properties.clients().connectTimeoutMs());
 		factory.setReadTimeout(properties.clients().activityReadTimeoutMs());
 
+		this.identityClient = buildClient(directBuilder, loadBalancedBuilder, factory,
+				properties.clients().identityUrl(), "http://identity-service");
 		this.cartClient = buildClient(directBuilder, loadBalancedBuilder, factory,
 				properties.clients().cartUrl(), "http://cart-service");
 		this.orderClient = buildClient(directBuilder, loadBalancedBuilder, factory,
@@ -229,6 +233,31 @@ public class OwnAccountDataClient {
 			putIfLong(r, "amountVnd", ref.path("amountVnd"));
 			putIfText(r, "updatedAt", ref.path("updatedAt"));
 			out.put("refund", r);
+		}
+		if (d.path("allowedActions").isArray()) {
+			List<String> actions = new ArrayList<>();
+			for (JsonNode a : d.path("allowedActions")) {
+				String s = a.asString("").strip();
+				if (!s.isEmpty()) {
+					actions.add(s);
+				}
+			}
+			out.put("allowedActions", actions);
+		}
+		if (d.path("reviewSummary").isArray() && !d.path("reviewSummary").isEmpty()) {
+			List<Map<String, Object>> rev = new ArrayList<>();
+			for (JsonNode rv : d.path("reviewSummary")) {
+				Map<String, Object> rm = new LinkedHashMap<>();
+				putIfText(rm, "productId", rv.path("productId"));
+				if (rv.hasNonNull("canReview")) {
+					rm.put("canReview", rv.path("canReview").asBoolean());
+				}
+				if (rv.hasNonNull("hasReview")) {
+					rm.put("hasReview", rv.path("hasReview").asBoolean());
+				}
+				rev.add(rm);
+			}
+			out.put("reviewSummary", rev);
 		}
 		return out;
 	}
@@ -429,6 +458,56 @@ public class OwnAccountDataClient {
 			log.debug("assistant.own.pending_checkout failed msg={}", ex.getMessage());
 			return Map.of("error", "order_service_unavailable");
 		}
+	}
+
+	public Map<String, Object> getCustomerCheckoutDetail(
+			UUID checkoutSessionId, String bearerToken, String requestId) {
+		if (checkoutSessionId == null) {
+			return Map.of("error", "invalid_checkout_session_id");
+		}
+		JsonNode root = fetchJson(orderClient, "/api/v1/orders/checkout-sessions/" + checkoutSessionId,
+				bearerToken, requestId, "customer_checkout_detail");
+		if (root == null) {
+			return Map.of("error", "checkout_not_found_or_unavailable");
+		}
+		JsonNode d = root.path("data");
+		if (!d.isObject()) {
+			return Map.of("error", "checkout_not_found_or_unavailable");
+		}
+		// Strictly strip shippingAddress and paymentUrl
+		Map<String, Object> out = new LinkedHashMap<>();
+		putIfText(out, "checkoutSessionId", d.path("checkoutSessionId"));
+		putIfText(out, "source", d.path("source"));
+		putIfText(out, "status", d.path("status"));
+		putIfText(out, "closeReason", d.path("closeReason"));
+		putIfText(out, "paymentStatus", d.path("paymentStatus"));
+		putIfLong(out, "totalAmountVnd", d.path("totalAmountVnd"));
+		putIfLong(out, "shippingFeeVnd", d.path("shippingFeeVnd"));
+		putIfText(out, "expiresAt", d.path("expiresAt"));
+		putIfText(out, "paidAt", d.path("paidAt"));
+		List<Map<String, Object>> orders = new ArrayList<>();
+		if (d.path("orders").isArray()) {
+			for (JsonNode o : d.path("orders")) {
+				Map<String, Object> m = new LinkedHashMap<>();
+				putIfText(m, "orderId", o.path("orderId"));
+				if (o.has("seller") && o.path("seller").isObject()) {
+					putIfText(m, "sellerName", o.path("seller").path("sellerName"));
+				}
+				putIfText(m, "status", o.path("status"));
+				putIfLong(m, "totalAmountVnd", o.path("totalAmountVnd"));
+				if (o.hasNonNull("itemCount")) {
+					m.put("itemCount", o.path("itemCount").asInt());
+				}
+				if (o.has("firstItem") && o.path("firstItem").isObject()) {
+					putIfText(m, "firstItemName", o.path("firstItem").path("productName"));
+				}
+				orders.add(m);
+			}
+		}
+		out.put("orderCount", orders.size());
+		out.put("orders", orders);
+		out.put("isSimulated", d.path("isSimulated").asBoolean(true));
+		return out;
 	}
 
 	// --- SELLER :own read-only endpoints ---
@@ -715,6 +794,243 @@ public class OwnAccountDataClient {
 		return out;
 	}
 
+	public Map<String, Object> searchPublicShops(String query, int limit, String bearerToken, String requestId) {
+		int size = Math.max(1, Math.min(limit <= 0 ? 5 : limit, 10));
+		UriComponentsBuilder ub = UriComponentsBuilder.fromPath("/api/v1/identity/sellers")
+				.queryParam("page", 1)
+				.queryParam("size", size);
+		if (query != null && !query.isBlank()) {
+			ub.queryParam("q", query.strip());
+		}
+		JsonNode root = fetchJson(identityClient, ub.build().toUriString(), bearerToken, requestId, "public_shops");
+		if (root == null) {
+			return Map.of("error", "identity_service_unavailable");
+		}
+		List<Map<String, Object>> shops = new ArrayList<>();
+		JsonNode data = root.path("data");
+		if (data.isArray()) {
+			for (JsonNode s : data) {
+				Map<String, Object> m = new LinkedHashMap<>();
+				putIfText(m, "sellerId", s.path("sellerId"));
+				putIfText(m, "sellerName", s.path("sellerName"));
+				putIfText(m, "description", s.path("description"));
+				shops.add(m);
+			}
+		}
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("totalItems", root.path("meta").path("totalItems").asLong(shops.size()));
+		out.put("shops", shops);
+		return out;
+	}
+
+	public Map<String, Object> getMyAccountStatus(boolean isSeller, String bearerToken, String requestId) {
+		JsonNode root = fetchJson(identityClient, "/api/v1/identity/users/me",
+				bearerToken, requestId, "account_status");
+		if (root == null) {
+			return Map.of("error", "identity_service_unavailable");
+		}
+		JsonNode d = root.path("data");
+		if (!d.isObject()) {
+			return Map.of("error", "identity_service_unavailable");
+		}
+		// Strictly strip PII: NEVER expose email, phoneNumber, or customer fullName to LLM
+		Map<String, Object> out = new LinkedHashMap<>();
+		putIfText(out, "accountType", d.path("accountType"));
+		putIfText(out, "authMethod", d.path("authMethod"));
+		putIfText(out, "accountStatus", d.path("accountStatus"));
+		putIfText(out, "userStatus", d.path("userStatus"));
+		putIfText(out, "accessMode", d.path("accessMode"));
+		boolean hasPhone = d.hasNonNull("phoneNumber") && !d.path("phoneNumber").asString("").isBlank();
+		out.put("hasPhoneNumber", hasPhone);
+		putIfText(out, "bannedAt", d.path("bannedAt"));
+		putIfText(out, "restoreUntil", d.path("restoreUntil"));
+		putIfText(out, "createdAt", d.path("createdAt"));
+
+		if (!isSeller && d.has("customerProfile") && d.path("customerProfile").isObject()) {
+			JsonNode cp = d.path("customerProfile");
+			Map<String, Object> cMap = new LinkedHashMap<>();
+			putIfText(cMap, "customerStatus", cp.path("status"));
+			if (cp.hasNonNull("paymentBlocked")) {
+				cMap.put("paymentBlocked", cp.path("paymentBlocked").asBoolean());
+			}
+			out.put("customerProfile", cMap);
+		}
+		if (isSeller && d.has("sellerProfile") && d.path("sellerProfile").isObject()) {
+			JsonNode sp = d.path("sellerProfile");
+			Map<String, Object> sMap = new LinkedHashMap<>();
+			putIfText(sMap, "shopName", d.path("fullName"));
+			putIfText(sMap, "approvalStatus", sp.path("approvalStatus"));
+			putIfText(sMap, "sellerStatus", sp.path("sellerStatus"));
+			putIfText(sMap, "description", sp.path("description"));
+			putIfText(sMap, "rejectionReason", sp.path("rejectionReason"));
+			out.put("sellerProfile", sMap);
+		}
+		return out;
+	}
+
+	public Map<String, Object> getCustomerAddressSummary(String bearerToken, String requestId) {
+		JsonNode root = fetchJson(identityClient, "/api/v1/identity/customers/me/addresses",
+				bearerToken, requestId, "customer_addresses");
+		if (root == null) {
+			return Map.of("error", "identity_service_unavailable");
+		}
+		// Strictly strip PII: NEVER include recipientName, recipientPhone, or addressDetail
+		List<Map<String, Object>> areas = new ArrayList<>();
+		JsonNode data = root.path("data");
+		if (data.isArray()) {
+			for (int i = 0; i < data.size(); i++) {
+				JsonNode a = data.get(i);
+				Map<String, Object> m = new LinkedHashMap<>();
+				m.put("isDefault", i == 0);
+				putIfText(m, "provinceName", a.path("provinceName"));
+				putIfText(m, "wardName", a.path("wardName"));
+				areas.add(m);
+			}
+		}
+		int maxAddresses = root.path("meta").path("maxAddresses").asInt(3);
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("savedCount", areas.size());
+		out.put("maxAddresses", maxAddresses);
+		out.put("remainingSlots", Math.max(0, maxAddresses - areas.size()));
+		out.put("hasAddress", !areas.isEmpty());
+		out.put("areas", areas);
+		return out;
+	}
+
+	public Map<String, Object> getCustomerRefundsByCheckout(
+			UUID checkoutSessionId, String bearerToken, String requestId) {
+		if (checkoutSessionId == null) {
+			return Map.of("error", "invalid_checkout_session_id");
+		}
+		String uri = "/api/v1/payments/refunds?checkoutSessionId=" + checkoutSessionId;
+		JsonNode root = fetchJson(paymentClient, uri, bearerToken, requestId, "customer_refunds");
+		if (root == null) {
+			return Map.of("error", "payment_service_unavailable");
+		}
+		List<Map<String, Object>> refunds = new ArrayList<>();
+		long totalRefundedVnd = 0L;
+		JsonNode data = root.path("data");
+		if (data.isArray()) {
+			for (JsonNode r : data) {
+				Map<String, Object> m = new LinkedHashMap<>();
+				putIfText(m, "refundId", r.path("refundId"));
+				putIfText(m, "orderId", r.path("orderId"));
+				long amount = r.path("amountVnd").asLong(0L);
+				putIfLong(m, "amountVnd", r.path("amountVnd"));
+				String st = r.path("status").asString("").strip();
+				putIfText(m, "status", r.path("status"));
+				if ("SUCCESS".equalsIgnoreCase(st)) {
+					totalRefundedVnd += amount;
+				}
+				if (r.hasNonNull("retryCycle")) {
+					m.put("retryCycle", r.path("retryCycle").asInt());
+				}
+				if (r.hasNonNull("canRetry")) {
+					m.put("canRetry", r.path("canRetry").asBoolean());
+				}
+				putIfText(m, "errorCode", r.path("errorCode"));
+				putIfText(m, "updatedAt", r.path("updatedAt"));
+				m.put("isSimulated", r.path("isSimulated").asBoolean(true));
+				refunds.add(m);
+			}
+		}
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("checkoutSessionId", checkoutSessionId.toString());
+		out.put("refundCount", refunds.size());
+		out.put("totalSucceededRefundVnd", totalRefundedVnd);
+		out.put("refunds", refunds);
+		return out;
+	}
+
+	public Map<String, Object> getSellerSettlements(
+			UUID orderId, String status, String fromDateRaw, String toDateRaw, int limit,
+			String bearerToken, String requestId) {
+		int size = Math.max(1, Math.min(limit <= 0 ? 5 : limit, 10));
+		LocalDate from = parseLocalDate(fromDateRaw);
+		LocalDate to = parseLocalDate(toDateRaw);
+		if (from != null && to != null && from.isAfter(to)) {
+			return Map.of("error", "invalid_date_range");
+		}
+		UriComponentsBuilder ub = UriComponentsBuilder.fromPath("/api/v1/finance/seller/settlements")
+				.queryParam("page", 1)
+				.queryParam("size", size);
+		if (orderId != null) {
+			ub.queryParam("orderId", orderId);
+		}
+		if (status != null && !status.isBlank()) {
+			String upper = status.strip().toUpperCase();
+			if (VALID_SETTLEMENT_STATUSES.contains(upper)) {
+				ub.queryParam("status", upper);
+			}
+		}
+		if (from != null) {
+			ub.queryParam("from", from.toString());
+		}
+		if (to != null) {
+			ub.queryParam("to", to.toString());
+		}
+		JsonNode root = fetchJson(financeClient, ub.build().toUriString(), bearerToken, requestId, "seller_settlements");
+		if (root == null) {
+			return Map.of("error", "finance_service_unavailable");
+		}
+		List<Map<String, Object>> settlements = new ArrayList<>();
+		JsonNode data = root.path("data");
+		if (data.isArray()) {
+			for (JsonNode s : data) {
+				Map<String, Object> m = new LinkedHashMap<>();
+				putIfText(m, "orderId", s.path("orderId"));
+				putIfLong(m, "grossAmountVnd", s.path("grossAmountVnd"));
+				if (s.hasNonNull("commissionBpsSnapshot")) {
+					m.put("commissionBps", s.path("commissionBpsSnapshot").asInt());
+				}
+				putIfLong(m, "commissionAmountVnd", s.path("commissionAmountVnd"));
+				putIfLong(m, "sellerAmountVnd", s.path("sellerAmountVnd"));
+				putIfText(m, "status", s.path("status"));
+				putIfText(m, "createdAt", s.path("createdAt"));
+				putIfText(m, "settledAt", s.path("settledAt"));
+				m.put("isSimulated", s.path("isSimulated").asBoolean(true));
+				settlements.add(m);
+			}
+		}
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("totalItems", root.path("meta").path("totalItems").asLong(settlements.size()));
+		out.put("settlements", settlements);
+		return out;
+	}
+
+	public Map<String, Object> getSellerInventoryMovements(
+			UUID productId, int limit, String bearerToken, String requestId) {
+		if (productId == null) {
+			return Map.of("error", "invalid_product_id");
+		}
+		int size = Math.max(1, Math.min(limit <= 0 ? 5 : limit, 10));
+		String uri = "/api/v1/orders/seller/inventory/" + productId + "/movements?page=1&size=" + size;
+		JsonNode root = fetchJson(orderClient, uri, bearerToken, requestId, "seller_inventory_movements");
+		if (root == null) {
+			return Map.of("error", "inventory_movements_unavailable");
+		}
+		List<Map<String, Object>> movements = new ArrayList<>();
+		JsonNode data = root.path("data");
+		if (data.isArray()) {
+			for (JsonNode mv : data) {
+				Map<String, Object> m = new LinkedHashMap<>();
+				putIfText(m, "movementType", mv.path("movementType"));
+				if (mv.hasNonNull("quantityDelta")) {
+					m.put("quantityDelta", mv.path("quantityDelta").asInt());
+				}
+				putIfText(m, "actorType", mv.path("actorType"));
+				putIfText(m, "note", mv.path("note"));
+				putIfText(m, "createdAt", mv.path("createdAt"));
+				movements.add(m);
+			}
+		}
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("productId", productId.toString());
+		out.put("totalItems", root.path("meta").path("totalItems").asLong(movements.size()));
+		out.put("movements", movements);
+		return out;
+	}
+
 	public Map<String, Object> getSellerWallet(String bearerToken, String requestId) {
 		JsonNode root = fetchJson(financeClient, "/api/v1/finance/seller/wallet", bearerToken, requestId, "seller_wallet");
 		if (root == null) {
@@ -790,10 +1106,16 @@ public class OwnAccountDataClient {
 		if (data.isArray()) {
 			for (JsonNode w : data) {
 				Map<String, Object> m = new LinkedHashMap<>();
+				putIfText(m, "withdrawalId", w.path("withdrawalId"));
 				putIfText(m, "withdrawalCode", w.path("withdrawalCode"));
 				putIfLong(m, "amountVnd", w.path("amountVnd"));
+				putIfLong(m, "availableBeforeVnd", w.path("availableBeforeVnd"));
+				putIfLong(m, "availableAfterVnd", w.path("availableAfterVnd"));
 				putIfText(m, "status", w.path("status"));
-				putIfText(m, "createdAt", w.path("createdAt"));
+				putIfText(m, "withdrawnAt", w.path("withdrawnAt"));
+				if (!m.containsKey("withdrawnAt")) {
+					putIfText(m, "createdAt", w.path("createdAt"));
+				}
 				m.put("isSimulated", w.path("isSimulated").asBoolean(true));
 				list.add(m);
 			}
@@ -801,6 +1123,89 @@ public class OwnAccountDataClient {
 		Map<String, Object> out = new LinkedHashMap<>();
 		out.put("totalItems", root.path("meta").path("totalItems").asLong(list.size()));
 		out.put("withdrawals", list);
+		return out;
+	}
+
+	public Map<String, Object> getSellerWithdrawalDetail(
+			UUID withdrawalId, String bearerToken, String requestId) {
+		if (withdrawalId == null) {
+			return Map.of("error", "invalid_withdrawal_id");
+		}
+		JsonNode root = fetchJson(financeClient, "/api/v1/finance/seller/withdrawals/" + withdrawalId,
+				bearerToken, requestId, "seller_withdrawal_detail");
+		if (root == null) {
+			return Map.of("error", "withdrawal_not_found_or_unavailable");
+		}
+		JsonNode d = root.path("data");
+		if (!d.isObject()) {
+			return Map.of("error", "withdrawal_not_found_or_unavailable");
+		}
+		Map<String, Object> out = new LinkedHashMap<>();
+		putIfText(out, "withdrawalId", d.path("withdrawalId"));
+		putIfText(out, "withdrawalCode", d.path("withdrawalCode"));
+		putIfLong(out, "amountVnd", d.path("amountVnd"));
+		putIfLong(out, "availableBeforeVnd", d.path("availableBeforeVnd"));
+		putIfLong(out, "availableAfterVnd", d.path("availableAfterVnd"));
+		putIfText(out, "withdrawnAt", d.path("withdrawnAt"));
+		out.put("isSimulated", d.path("isSimulated").asBoolean(true));
+		return out;
+	}
+
+	public Map<String, Object> getSellerProductDetail(
+			UUID productId, String bearerToken, String requestId) {
+		if (productId == null) {
+			return Map.of("error", "invalid_product_id");
+		}
+		JsonNode root = fetchJson(productClient, "/api/v1/seller/products/" + productId,
+				bearerToken, requestId, "seller_product_detail");
+		if (root == null) {
+			return Map.of("error", "product_not_found_or_unavailable");
+		}
+		JsonNode d = root.path("data");
+		if (!d.isObject()) {
+			return Map.of("error", "product_not_found_or_unavailable");
+		}
+		Map<String, Object> out = new LinkedHashMap<>();
+		putIfText(out, "productId", d.path("productId"));
+		putIfText(out, "productName", d.path("productName"));
+		if (d.has("category") && d.path("category").isObject()) {
+			putIfText(out, "categoryName", d.path("category").path("categoryName"));
+		}
+		putIfLong(out, "priceVnd", d.path("priceVnd"));
+		putIfText(out, "status", d.path("status"));
+		putIfText(out, "description", d.path("description"));
+		if (d.hasNonNull("onHandQuantity")) {
+			out.put("onHandQuantity", d.path("onHandQuantity").asInt());
+		}
+		if (d.hasNonNull("reservedQuantity")) {
+			out.put("reservedQuantity", d.path("reservedQuantity").asInt());
+		}
+		if (d.hasNonNull("availableQuantity")) {
+			out.put("availableQuantity", d.path("availableQuantity").asInt());
+		}
+		putIfText(out, "removalReason", d.path("removalReason"));
+		putIfText(out, "removedAt", d.path("removedAt"));
+		putIfText(out, "updatedAt", d.path("updatedAt"));
+		return out;
+	}
+
+	public Map<String, Object> getPublicShopDetail(UUID sellerId, String bearerToken, String requestId) {
+		if (sellerId == null) {
+			return Map.of("error", "invalid_seller_id");
+		}
+		JsonNode root = fetchJson(identityClient, "/api/v1/identity/sellers/" + sellerId,
+				bearerToken, requestId, "public_shop_detail");
+		if (root == null) {
+			return Map.of("error", "shop_not_found_or_unavailable");
+		}
+		JsonNode d = root.path("data");
+		if (!d.isObject()) {
+			return Map.of("error", "shop_not_found_or_unavailable");
+		}
+		Map<String, Object> out = new LinkedHashMap<>();
+		putIfText(out, "sellerId", d.path("sellerId"));
+		putIfText(out, "sellerName", d.path("sellerName"));
+		putIfText(out, "description", d.path("description"));
 		return out;
 	}
 
