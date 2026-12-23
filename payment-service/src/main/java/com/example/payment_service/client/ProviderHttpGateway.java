@@ -167,7 +167,7 @@ public final class ProviderHttpGateway implements PaymentGateway {
     public static final class ProviderHttpException extends RuntimeException {
         private final int statusCode;
 
-        private ProviderHttpException(int statusCode) {
+        public ProviderHttpException(int statusCode) {
             super("Provider HTTP request did not succeed: " + statusCode);
             this.statusCode = statusCode;
         }
@@ -190,8 +190,12 @@ public final class ProviderHttpGateway implements PaymentGateway {
     }
 
     public static final class UncertainResultException extends RuntimeException {
-        private UncertainResultException() {
+        public UncertainResultException() {
             super("Provider result could not be determined");
+        }
+
+        public UncertainResultException(String message) {
+            super(message);
         }
     }
 }

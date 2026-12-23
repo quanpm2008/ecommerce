@@ -18,6 +18,12 @@ public interface PaymentRepository extends JpaRepository<Payment, UUID> {
 
     Optional<Payment> findByIdempotencyKey(String idempotencyKey);
 
+    Optional<Payment> findByProviderAndProviderOrderRef(String provider, String providerOrderRef);
+
+    @Query("SELECT p.checkoutSessionId FROM Payment p WHERE p.provider = :provider AND p.providerOrderRef = :providerOrderRef")
+    Optional<UUID> findCheckoutIdByProviderAndProviderOrderRef(@Param("provider") String provider,
+            @Param("providerOrderRef") String providerOrderRef);
+
     boolean existsByProviderTransactionIdAndPaymentIdNot(String providerTransactionId, UUID paymentId);
 
     @Query("SELECT p.checkoutSessionId FROM Payment p WHERE p.paymentId = :paymentId")

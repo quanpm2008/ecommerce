@@ -3,6 +3,8 @@ package com.example.payment_service.service;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -12,6 +14,7 @@ import java.util.UUID;
 import com.example.payment_service.client.GatewayStatus;
 import com.example.payment_service.client.PaymentGateway;
 import com.example.payment_service.client.ProviderContracts.CreateRefundRequest;
+import com.example.payment_service.client.ProviderContracts.RefundProviderContext;
 import com.example.payment_service.client.ProviderContracts.RefundResponse;
 import com.example.payment_service.client.ProviderHttpGateway.ProviderHttpException;
 import com.example.payment_service.client.ProviderHttpGateway.RefundAttemptNotFound;
@@ -42,6 +45,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class FullCheckoutRefundService implements RefundWebhookHandler {
     private static final List<Duration> RETRY_DELAYS = List.of(Duration.ofMinutes(1), Duration.ofMinutes(5),
             Duration.ofMinutes(15));
+    private static final ZoneId VIETNAM_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    private static final DateTimeFormatter VNPAY_DATE = DateTimeFormatter.ofPattern("yyyyMMddHHmmss").withZone(VIETNAM_ZONE);
     private final RefundRepository refunds;
     private final RefundAttemptRepository attempts;
     private final RefundWorkRepository work;
@@ -85,22 +90,26 @@ public class FullCheckoutRefundService implements RefundWebhookHandler {
         if (queryInterval == null || gateway == null) {
             return;
         }
-        Dispatch dispatch = transactions.execute(tx -> claim(refundId));
+        Dispatch dispatch = transactions.execute(tx -> claim(refundId, gateway));
         if (dispatch == null || work.isHeldForReview(refundId)) {
             return;
         }
         var response = send(gateway, dispatch);
-        Dispatch retry = transactions.execute(tx -> finish(dispatch, response));
+        Dispatch retry = transactions.execute(tx -> finish(dispatch, response, gateway.supportsAttemptQuery()));
         if (retry != null && !work.isHeldForReview(refundId)) {
             var retried = send(gateway, retry);
-            transactions.executeWithoutResult(tx -> finish(retry, retried));
+            transactions.executeWithoutResult(tx -> finish(retry, retried, gateway.supportsAttemptQuery()));
         }
     }
 
-    private Dispatch claim(UUID refundId) {
+    private Dispatch claim(UUID refundId, PaymentGateway activeGateway) {
         Refund refund = refunds.findByIdForUpdate(refundId).orElse(null);
         if (refund == null || refund.getStatus() == RefundStatus.SUCCESS
                 || refund.isCustomerRetryRequired()) {
+            return null;
+        }
+        Payment payment = paymentFor(refund);
+        if (!activeGateway.providerName().equals(payment.getProvider())) {
             return null;
         }
         Instant now = clock.instant();
@@ -108,17 +117,32 @@ public class FullCheckoutRefundService implements RefundWebhookHandler {
         if (!work.claim(refundId, lease, now, now.plus(leaseLength))) {
             return null;
         }
-        Payment payment = paymentFor(refund);
         var latest = attempts.findFirstByRefundIdOrderByRetryCycleDescAttemptNumberDesc(refundId).orElse(null);
         if (latest == null) {
-            RefundAttempt initial = attempts.saveAndFlush(new RefundAttempt(refund, now));
+            RefundAttempt initial = new RefundAttempt(refund, now);
+            assignProviderRequest(payment, initial, now);
+            attempts.saveAndFlush(initial);
             return dispatch(refund, payment, initial, lease, Action.POST);
+        }
+        if (!activeGateway.supportsAttemptQuery()) {
+            if (latest.isPending()) {
+                // Previous provider call did not finish cleanly; stop automatic retries to avoid double refund.
+                work.holdForReview(refundId, latest.getAttemptId(), now);
+                return null;
+            }
+            if (latest.getRetryCycle() == refund.getRetryCycle()) {
+                refund.retry();
+            }
+            RefundAttempt next = new RefundAttempt(refund, now);
+            assignProviderRequest(payment, next, now);
+            attempts.saveAndFlush(next);
+            return dispatch(refund, payment, next, lease, Action.POST);
         }
         Action action = latest.isPending() ? Action.QUERY : Action.VERIFY_FAILURE;
         return dispatch(refund, payment, latest, lease, action);
     }
 
-    private Dispatch finish(Dispatch dispatch, RefundResponse response) {
+    private Dispatch finish(Dispatch dispatch, RefundResponse response, boolean supportsAttemptQuery) {
         UUID refundId = dispatch.command().refundId();
         Refund refund = refunds.findByIdForUpdate(refundId).orElseThrow();
         RefundAttempt attempt = attempts.findByAttemptIdAndRefundId(dispatch.command().attemptId(), refundId).orElseThrow();
@@ -137,6 +161,10 @@ public class FullCheckoutRefundService implements RefundWebhookHandler {
             return null;
         }
         if (!matches) {
+            if (!supportsAttemptQuery && dispatch.action() == Action.POST) {
+                work.holdForReview(refundId, attempt.getAttemptId(), now);
+                return null;
+            }
             work.release(refundId, now.plus(queryInterval));
             return null;
         }
@@ -249,8 +277,10 @@ public class FullCheckoutRefundService implements RefundWebhookHandler {
 
     private Payment paymentFor(Refund refund) {
         Payment payment = payments.findById(refund.getPaymentId()).orElseThrow(OutcomeConflict::new);
+        boolean supportedProvider = PaymentGateway.DEMO_PROVIDER.equals(payment.getProvider())
+                || PaymentGateway.VNPAY.equals(payment.getProvider());
         if (!payment.isSuccess()
-                || !"DEMO_PROVIDER".equals(payment.getProvider()) || !"VND".equals(payment.getCurrency())
+                || !supportedProvider || !"VND".equals(payment.getCurrency())
                 || payment.getProviderTransactionId() == null || refund.getAmountVnd() > payment.getAmountVnd()
                 || (refund.getScope() == RefundScope.FULL_CHECKOUT
                     && !Objects.equals(refund.getAmountVnd(), payment.getAmountVnd()))) {
@@ -259,10 +289,16 @@ public class FullCheckoutRefundService implements RefundWebhookHandler {
         return payment;
     }
 
+    private static void assignProviderRequest(Payment payment, RefundAttempt attempt, Instant now) {
+        if (PaymentGateway.VNPAY.equals(payment.getProvider())) {
+            attempt.assignProviderRequest(attempt.getAttemptId().toString().replace("-", ""), VNPAY_DATE.format(now));
+        }
+    }
+
     private static RefundResponse send(PaymentGateway gateway, Dispatch dispatch) {
         var request = dispatch.command();
         try {
-            return dispatch.action() == Action.POST ? gateway.createRefund(request)
+            return dispatch.action() == Action.POST ? gateway.createRefund(request, dispatch.context())
                     : gateway.queryRefund(request.refundId(), request.attemptId());
         } catch (RefundAttemptNotFound missing) {
             var absence = missing.absence();
@@ -275,11 +311,15 @@ public class FullCheckoutRefundService implements RefundWebhookHandler {
     }
 
     private static Dispatch dispatch(Refund refund, Payment payment, RefundAttempt attempt, UUID lease, Action action) {
+        String createdBy = refund.getRetryCycle() > 0 ? "customer-" + payment.getCustomerId() : "system";
+        var context = new RefundProviderContext(payment.getAmountVnd(), refund.getScope().name(),
+                payment.getProviderOrderRef(), payment.getProviderCreateDate(),
+                attempt.getProviderRequestId(), attempt.getProviderCreateDate(), createdBy);
         return new Dispatch(new CreateRefundRequest(refund.getRefundId(), attempt.getAttemptId(), payment.getPaymentId(),
-                payment.getProviderTransactionId(), refund.getAmountVnd(), payment.getCurrency()), lease, action);
+                payment.getProviderTransactionId(), refund.getAmountVnd(), payment.getCurrency()), context, lease, action);
     }
 
     private enum Action { POST, QUERY, VERIFY_FAILURE }
 
-    private record Dispatch(CreateRefundRequest command, UUID lease, Action action) { }
+    private record Dispatch(CreateRefundRequest command, RefundProviderContext context, UUID lease, Action action) { }
 }

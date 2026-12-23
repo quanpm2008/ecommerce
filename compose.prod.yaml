@@ -144,6 +144,7 @@ services:
     environment:
       <<: *jvm
       SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${PAYMENT_DB_POOL_SIZE:-${DB_POOL_SIZE:-6}}
+      VNPAY_RETURN_URL_BASE: ${VNPAY_RETURN_URL_BASE:-${PUBLIC_APP_ORIGIN}/checkout}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8086/actuator/health"]
       <<: *health

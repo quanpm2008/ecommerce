@@ -38,7 +38,10 @@ final class PublicEndpoints {
 			get("/api/v1/products/*"),
 			get("/api/v1/products/*/related"),
 			get("/api/v1/products/*/alternatives"),
-			get("/api/v1/products/*/reviews"));
+			get("/api/v1/products/*/reviews"),
+			// Payment: VNPay IPN & signed browser-return callbacks (HMAC-SHA512 verified in payment-service, ADR 0006)
+			get("/api/v1/payments/webhooks/vnpay/ipn"),
+			get("/api/v1/payments/webhooks/vnpay/return"));
 
 	private PublicEndpoints() {
 	}
