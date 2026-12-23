@@ -18,10 +18,12 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 
 @Service
@@ -51,16 +53,27 @@ public class CategoryServiceImpl implements CategoryService{
         return ApiResponse.of(categoryResponses);
     }
 
+    @Transactional(readOnly = true)
     public ApiResponse<List<CategoryAdminResponse>> getAllCategories() {
 
         List<Category> categories = categoryRepository.findAllByOrderByCategoryNameAsc();
+        if (categories.isEmpty()) {
+            return ApiResponse.of(Collections.emptyList());
+        }
+
+        Map<UUID, Long> productCounts = productRepository.countProductsGroupedByCategory().stream()
+                .collect(Collectors.toMap(
+                        ProductRepository.CategoryProductCount::getCategoryId,
+                        ProductRepository.CategoryProductCount::getProductCount,
+                        Long::sum
+                ));
 
         List<CategoryAdminResponse> categoryAdminResponses = categories.stream()
                 .map(category -> CategoryAdminResponse.builder()
                         .categoryId(category.getCategoryId())
                         .categoryName(category.getCategoryName())
                         .status(category.getStatus())
-                        .productCount(productRepository.countByCategoryId(category.getCategoryId()))
+                        .productCount(productCounts.getOrDefault(category.getCategoryId(), 0L))
                         .build())
                 .toList();
         return ApiResponse.of(categoryAdminResponses);
