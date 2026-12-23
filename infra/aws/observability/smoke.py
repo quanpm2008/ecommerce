@@ -25,6 +25,7 @@ SERVICES = {
     "payment-service": ("payment-service", 8086, "payment_service", "payment_app"),
     "finance-service": ("finance-service", 8082, "finance", "finance_app"),
     "notification-service": ("notification-service", 8084, "notification", "notification_app"),
+    "assistant-service": ("assistant-service", 8088, "assistant", "assistant_app"),
 }
 
 
@@ -136,6 +137,8 @@ def compose_file(pins: dict, project: str) -> dict:
         env["EUREKA_INSTANCE_PREFER_IP_ADDRESS"] = "true"
         env["EUREKA_CLIENT_REGISTRY_FETCH_INTERVAL_SECONDS"] = "2"
         env["EUREKA_CLIENT_INITIAL_INSTANCE_INFO_REPLICATION_INTERVAL_SECONDS"] = "2"
+        if name == "assistant-service":
+            env["ASSISTANT_LLM_ENABLED"] = "false"
         if name == "gateway-service":
             env["GATEWAY_JWT_JWK_SET_URI"] = "http://identity-service:8083/.well-known/jwks.json"
         if name == "payment-service":
@@ -439,7 +442,7 @@ def main() -> int:
                 "payment-simulator", "postgres", "kafka", "seaweed", "sink"}
             if expected != actual:
                 raise RuntimeError(f"Compose service inventory mismatch: {sorted(expected ^ actual)}")
-            print("All nine production service containers, nine sanitizers, and simulator are running.")
+            print(f"All {len(SERVICES)} production service containers, {len(SERVICES)} sanitizers, and simulator are running.")
             return 0
         except (OSError, subprocess.CalledProcessError, RuntimeError, KeyError, ValueError):
             run(command + ["ps", "--all"], env=env, check=False)

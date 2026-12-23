@@ -56,8 +56,7 @@ PREVIOUS_LABEL = "ecommerce.cd-previous"  # the task definition it replaced
 RUN_LABEL = "ecommerce.cd-run"            # when that run started (UTC, sortable): equal for all services of one run
 
 # Same order as scripts/aws/deploy.py: the registry first, the gateway last.
-ORDER = ("discovery-service", "identity-service", "product-service", "cart-service", "order-service",
-         "payment-service", "finance-service", "notification-service", "gateway-service")
+ORDER = tuple(service for service in KEYS if service != "gateway-service") + ("gateway-service",)
 # Files Terraform puts into the task definitions: a change here needs a Terraform apply, not only a new image.
 TERRAFORM_INPUTS = ("infra/aws/fargate-services.json.tftpl", "infra/aws/fargate-entrypoint.sh",
                     "infra/aws/start-service.sh", "infra/environments/cloud-course/ecs.tf")
@@ -99,8 +98,7 @@ def run(command, *, input_text=None, timeout=900) -> str:
 # What changed (git)
 
 def source_dirs(service: str) -> list[str]:
-    # The payment task also runs the simulator.
-    return ["payment-service", "payment-simulator"] if service == "payment-service" else [service]
+    return [service]
 
 
 def git_diff(old: str, new: str, paths) -> list[str]:
@@ -133,7 +131,7 @@ def migrations_between(old: str, new: str, service: str) -> list[str]:
 
 def app_containers(definition: dict) -> list[str]:
     """The containers built from this repository (the OpenTelemetry collectors keep their image)."""
-    names = {*KEYS, "payment-simulator"}
+    names = set(KEYS)
     return [c["name"] for c in definition["containerDefinitions"] if c["name"] in names]
 
 

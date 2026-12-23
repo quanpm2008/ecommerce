@@ -17,6 +17,7 @@ ROLE_SCHEMAS = {
     "identity_app": "identity", "product_app": "public", "cart_app": "cart", "order_app": "orders",
     "payment_app": "payment_service", "finance_app": "finance", "notification_app": "notification",
     "simulator_app": "payment_simulator",
+    "assistant_app": "assistant",
 }
 
 
@@ -150,6 +151,16 @@ class BootstrapDatabaseIntegrationTests(unittest.TestCase):
             result = subprocess.run([sys.executable, str(SCRIPT)], env=env, capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["status"], "ready")
+        migrations = ROOT / "assistant-service/src/main/resources/db/migration"
+        sql = "\n".join(path.read_text() for path in sorted(migrations.glob("V*.sql")))
+        migrated = self.run_psql("SET search_path TO assistant;\n" + sql +
+                                 "\nSELECT has_database_privilege(current_database(), 'CREATE'), count(*) FROM chat_turns;",
+                                 "assistant_app", self.application_passwords["assistant_app"], database)
+        self.assertEqual(migrated.returncode, 0, migrated.stderr)
+        self.assertEqual(migrated.stdout.strip().splitlines()[-1], "f|0")
+        denied = self.run_psql("SELECT * FROM assistant.chat_turns;", "cart_app",
+                               self.application_passwords["cart_app"], database)
+        self.assertIn("permission denied", denied.stderr)
         permissions = self.run_psql(
             "SELECT rolname FROM pg_roles WHERE rolname IN (" +
             ",".join("'" + role + "'" for role in ROLE_SCHEMAS) +

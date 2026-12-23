@@ -22,7 +22,7 @@ def definition(service, release=OLD, revision=1):
     app = container(service, command=["-c", "-javaagent:/opt/otel/agent.jar"])
     app["environment"] += [{"name": "APP_RELEASE", "value": release},
                            {"name": "OTEL_RESOURCE_ATTRIBUTES", "value": f"a=b,service.version={release},c=d"}]
-    containers = [app] + ([container("payment-simulator")] if service == "payment-service" else []) + [container("cwagent")]
+    containers = [app, container("cwagent")]
     return {"family": service, "taskRoleArn": "role", "containerDefinitions": containers, "revision": revision, "status": "ACTIVE",
             "taskDefinitionArn": f"arn/{service}:{revision}", "registeredBy": "terraform"}
 
@@ -112,12 +112,30 @@ class DeployTests(unittest.TestCase):
         self.deploy(aws, changed=("payment-service",))
         old, new = definition("payment-service"), aws.definitions["arn/payment-service:2"]
         images = [c["image"] for c in new["containerDefinitions"]]
-        self.assertEqual(images, [f"ecr/payment-service@{DIGEST}", f"ecr/payment-simulator@{DIGEST}", "cwagent@old"])
+        self.assertEqual(images, [f"ecr/payment-service@{DIGEST}", "cwagent@old"])
         environment = {e["name"]: e["value"] for e in new["containerDefinitions"][0]["environment"]}
         self.assertEqual(environment, {"KEEP": "x", "APP_RELEASE": NEW, "OTEL_RESOURCE_ATTRIBUTES": f"a=b,service.version={NEW},c=d"})
         self.assertEqual(new["containerDefinitions"][0]["secrets"], old["containerDefinitions"][0]["secrets"])
         self.assertFalse(set(new) & set(cd.READ_ONLY_FIELDS))
         self.assertEqual(new["containerDefinitions"][0]["dockerLabels"][cd.PREVIOUS_LABEL], "arn/payment-service:1")
+
+    def test_assistant_promotion_and_rollback_preserve_runtime_configuration(self):
+        aws = FakeAws()
+        selection = "gateway-service,assistant-service,identity-service"
+        code, preview = self.deploy(aws, "--services", selection, "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertEqual(preview["services"], ["identity-service", "assistant-service", "gateway-service"])
+        self.assertEqual(aws.updates, [])
+        code, result = self.deploy(aws, "--services", selection)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["services"], preview["services"])
+        app, collector = aws.definitions[aws.running["assistant-service"]]["containerDefinitions"]
+        self.assertEqual(app["image"], f"ecr/assistant-service@{DIGEST}")
+        self.assertEqual(app["secrets"], definition("assistant-service")["containerDefinitions"][0]["secrets"])
+        self.assertEqual(collector["image"], "cwagent@old")
+        code, _ = self.deploy(aws, "--rollback")
+        self.assertEqual(code, 0)
+        self.assertEqual(aws.running["assistant-service"], "arn/assistant-service:1")
 
     def test_a_service_that_does_not_start_rolls_back_the_ones_before_it(self):
         aws = FakeAws(broken=("payment-service",))

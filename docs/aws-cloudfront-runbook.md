@@ -4,8 +4,10 @@
 
 **22/12/2026: backend đã mở sau nghiệm thu API và simulator.**
 API base `https://d3ovydgp2s4zbn.cloudfront.net/api/v1` thay API Gateway.
-Lease đến **01:19 ngày 28/12/2026 giờ Việt Nam**. Không tự tắt; bắt đầu dừng
-thủ công trước 01:00 cùng ngày theo mục Dừng và sử dụng lại. Đặt
+Khi kích hoạt Assistant, hạn dừng mới **01:19 ngày 27/12/2026 giờ Việt Nam**.
+Không tự tắt; bắt đầu dừng thủ công trước 01:00 cùng ngày. Input VNPay
+là `.terraform/operator-vnpay/vnpay.tfvars.json` kèm profile CloudFront.
+Trước VNPay, cấu hình cũ dùng
 `WORK="$PWD/infra/environments/cloud-course/.terraform/operator-limits.dELu9H"`
 từ thư mục gốc repo. Input là `checkout.tfvars.json` kèm profile CloudFront.
 Giới hạn demo theo IP mỗi instance: Gateway 600 yêu cầu nhạy cảm/phút và
@@ -29,16 +31,14 @@ Nguồn: [kế hoạch AWS đang thực hiện](plans/active/aws-ec2-terraform.m
 - Account `682872380618`, profile `ecommerce`, region `ap-southeast-1`.
 - URL mặc định `https://<distribution>.cloudfront.net`; không mua domain,
   không tạo Route 53/ACM cho chế độ này. API base là `/api/v1`.
-- CloudFront → VPC Origin → ALB **internal** trong private subnets → Gateway8081
-  hoặc simulator8089. Chặng viewer→CloudFront là HTTPS; CloudFront→ALB là
+- CloudFront → VPC Origin → ALB **internal** trong private subnets → Gateway8081.
+  Chặng viewer→CloudFront là HTTPS; CloudFront→ALB là
   **HTTP80**, không phải mã hóa toàn tuyến.
 - API, auth, payment và lỗi không cache; chuyển tiếp cookie, token và query.
-  `/api/*` và `/pay/*` đi đến ALB. ALB chỉ chuyển tiếp `/api/v1/*`,
-  GET `/pay/{token}`, POST `/pay/{token}/confirm`.
+  `/api/*` đi đến ALB. ALB chuyển tiếp `/api/v1/*` đến Gateway.
 - Dùng **pay-as-you-go**, không phải gói Free $0: gói $0 không hỗ trợ private VPC
   origins theo [bảng giá AWS](https://aws.amazon.com/cloudfront/pricing/).
-- Frontend dùng chung domain; provider là simulator, không nhận tiền thật. Demo API/payment
-  page không phải nghiệm thu checkout/webhook/refund toàn hệ thống.
+- Frontend dùng chung domain; thanh toán qua VNPay Sandbox, không nhận tiền thật.
 - Chuyển chế độ xóa API Gateway/VPC Link cũ; URL execute-api cũ không còn là API base.
 
 ## Frontend
@@ -93,7 +93,7 @@ thư mục bin riêng của operator để scripts gọi cùng executable. Khôn
 
 Trước apply: snapshot state/outputs/input trong thư mục private dưới
 `infra/environments/cloud-course/.terraform/`, inventory account/tags/resource IDs,
-9 services desired/running/pending0 và không có active task; giữ RDS/EBS/secret
+tất cả service hiện hữu có desired/running/pending 0 và không có active task; giữ RDS/EBS/secret
 identities. Kiểm tra quota Fargate có rolling headroom, quota CloudFront/VPC origin,
 giá và chi phí gross không trừ credit/refund. Dự báo all-in đến ngày kết thúc dự án
 phải <=150USD; đây không phải spending cap do AWS thực thi.
@@ -169,28 +169,17 @@ Nếu HOURS<1, stop và báo chưa hoàn tất; không gia hạn hoặc bỏ gua
 ```bash
 python3 scripts/aws/deploy.py --outputs "$WORK/outputs.json" --profile ecommerce \
   --evidence-dir "$WORK/evidence" --hours "$HOURS" --timeout 600
-python3 scripts/aws/ssm-access.py --outputs "$WORK/outputs.json" --profile ecommerce \
-  --directory "$WORK/private-access" --hours "$HOURS"
 ```
 
-Deploy phải có proof migration/revoked Payment CREATE,9 stable services,
-10 healthy containers,2 healthy target groups và immutable deployment.json khớp
+Deploy phải có proof migration/revoked Payment CREATE, 10 service ổn định sau khi thêm Assistant,
+các container ứng dụng và target group healthy, immutable deployment.json khớp
 release/digests/task definitions/CloudFront edge. Không bypass marker/lock/proof.
 
-SSM CloudFront mode chỉ mở simulator tại `https://localhost:8444`; dùng
-`--cacert "$WORK/private-access/localhost.pem"`, không `-k`. Lấy credential từ ARN
-`runtime_secret_arns["payment-simulator"].SIMULATOR_CREDENTIAL` qua SSM WithDecryption;
-không log secret hoặc đưa vào argv. Giữ trong memory hoặc header file0600.
-
-Tạo synthetic payment1000VND bằng authenticated POST `/v1/payments` với fresh
-paymentId/checkoutSessionId UUID và expiresAt now+15min; giữ transactionID và token
-trước completion. GET `/v1/payments/{paymentId}` phải khớp ID/amount/currency/expiry;
-POST `/pay/{token}/confirm` JSON `{"status":"FAILED"}`; query lại terminalFAILED và
-local GET payment page200 có transactionID. Token không còn trong terminal query.
-
-Từ kết quả thật, tạo private `acceptance.json` gồm `provider_test_status="passed"`,
-`payment_id`, `provider_transaction_id`, `payment_token`,
-`api_path="/api/v1/products"` rồi mở gate qua operator:
+Trước khi đóng hệ thống, đối soát giao dịch VNPay Sandbox đã hoàn tất và
+lưu `acceptance.json` riêng tư với `provider="VNPAY"`, `environment="SANDBOX"`,
+`provider_test_status="passed"`, `payment_id`, `provider_transaction_id`
+thật khác `0`, `api_path="/api/v1/products"`. Chỉ tiếp tục nếu có bằng chứng
+và không có phiên giao dịch đang xử lý. Không dùng receipt simulator.
 
 ```bash
 python3 scripts/aws/lifecycle.py start --outputs "$WORK/outputs.json" \
@@ -198,12 +187,44 @@ python3 scripts/aws/lifecycle.py start --outputs "$WORK/outputs.json" \
   --approve-open-maintenance --acceptance-proof "$WORK/acceptance.json"
 ```
 
-Operator kiểm tra target groups, API và provider-backed public page, phục hồi
+Operator kiểm tra Gateway healthy, API và IPN từ chối checksum sai (`RspCode=97`), phục hồi
 maintenance khi lỗi. Không xóa gate thủ công để né proof. Sau mở: products/categories
 200, anonymous cart401, hostile Origin403 không ACAO, private/wrong-method paths404,
 HTTP301→HTTPS; forged forwarding headers không đổi viewer IP trong correlated
 Gateway log. Xem trang payment thật trong browser; không publish token/URL/credential.
 Chỉ same-origin được cấu hình, không tuyên bố external-SPA preflight đã đạt.
+
+## Bổ sung Assistant vào cụm đang chạy
+
+Không merge riêng danh sách CD trước khi chuẩn bị hạ tầng: cả deploy lẫn rollback
+kiểm tra toàn bộ cụm. Trong cửa sổ chuyển đổi, giữ bản operator cũ cùng outputs
+cũ để bật maintenance, dừng 9 service và tạm ngừng `/promote`. Duyệt lại
+forecast ≤150 USD và quota trước khi thay đổi AWS.
+
+1. Với profile đã xác minh, `umask 077` và thư mục `$WORK` riêng, chạy
+   `python3 scripts/aws/bootstrap-secrets.py --profile ecommerce --region ap-southeast-1 --prompt > "$WORK/arns.json"`.
+   Nhập Gemini API key thật ở prompt ẩn nếu chưa có trong SSM. Không ghi key
+   vào GitHub, Discord hoặc tfvars. Dùng `db_password_parameter_arns` cho
+   `bootstrap_runtime_secret_arns` và `runtime_secret_arns` cho runtime.
+   Kiểm tra `identity.internal.clients.assistant-service` và
+   `assistant.internal.service-token` trỏ cùng ARN. Không khởi tạo lại Kafka.
+2. Cần ECR `assistant-service` trước khi publish. Nếu input cũ chưa đủ digest,
+   lập plan giới hạn `-target='aws_ecr_repository.service["assistant-service"]'`
+   với input hạ tầng không bật ứng dụng và không kèm map digest/secret cũ;
+   chỉ duyệt nếu tạo đúng repository, không huỷ hay thay thế tài nguyên.
+   Export lại outputs, dùng `--secret-arns "$WORK/arns.json"` với `release.sh`.
+   Không apply toàn cụm với `enable_applications=false` để nâng cấp cụm cũ.
+3. Dùng commit đã build thành công trên `main`. Theo mục Release và edge, duyệt
+   **full plan** với image digests, bootstrap mới, cấu hình Identity và Assistant;
+   chạy `deploy.py` dưới maintenance để tạo schema và chạy Flyway. Không cấp
+   quyền `CREATE` trên database cho `assistant_app`. Nếu lỗi, giữ maintenance và phục hồi
+   revision đã kiểm chứng; không xoá schema hay sửa lịch sử Flyway.
+4. Cập nhật [Discord Worker](../deploy/discord-bot/README.md) bằng `npx wrangler deploy`
+   trong `deploy/discord-bot`. Từ release tiếp theo: `/promote services:assistant-service`,
+   xem SHA và migration rồi `/confirm plan:<số>`. Nếu SHA đã chạy, plan trống là đúng.
+   Smoke công khai chỉ xác minh `GET /api/v1/assistant/sessions` thiếu JWT trả 401.
+   Dùng tài khoản CUSTOMER kiểm tra chat, lịch sử và một câu cần Gemini không fallback
+   trước khi kết luận tính năng hoạt động.
 
 ## Khi backend được deploy bằng CD
 
@@ -228,7 +249,7 @@ không được giả định phiên tự hết hạn và trả hàng. Đối so
 `$WORK/../operator-checkout.r9ZIzc/smoke-state.json` cùng các phiên khác trước khi dùng `--confirm-no-inflight`.
 Không công bố file này vì có thông tin tài khoản thử.
 
-Đóng simulator SSM session sau terminal probe, xác nhận không có in-flight checkout,
+Xác nhận không có in-flight checkout,
 stop ngay sau acceptance hoặc khi lỗi; không đợi hết4giờ:
 
 ```bash
@@ -237,7 +258,7 @@ python3 scripts/aws/lifecycle.py stop --outputs "$WORK/outputs.json" \
 python3 scripts/aws/lifecycle.py status --outputs "$WORK/outputs.json" --profile ecommerce
 ```
 
-`status` chỉ in ECS counts. Completion cần describe/list thực:9 services
+`status` chỉ in ECS counts. Completion cần describe/list thực: tất cả service
 0/0/0, cluster không có RUNNING/PENDING tasks, Kafka EC2 stopped, RDS stopped,
 RDS/EBS identity giữ nguyên, CloudFront Deployed và HTTPS API503 maintenance.
 Chỉ hủy watchdog sau proof. Stop không xóa edge/dữ liệu.

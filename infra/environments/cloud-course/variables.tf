@@ -106,7 +106,7 @@ variable "enable_applications" {
 variable "enable_observability" {
   type        = bool
   default     = false
-  description = "Enable Application Signals and X-Ray for all nine Spring ECS services."
+  description = "Enable Application Signals and X-Ray for all ten Spring ECS services."
 }
 variable "observability_image_digests" {
   type        = map(string)
@@ -124,10 +124,10 @@ variable "observability_image_digests" {
 variable "image_digests" {
   type        = map(string)
   default     = {}
-  description = "Immutable sha256 digests, keyed by the nine task service keys plus payment-simulator."
+  description = "Immutable sha256 digests, keyed by the ten task service keys."
   validation {
     condition = (length(var.image_digests) == 0 && !var.enable_applications) || (
-      toset(keys(var.image_digests)) == toset(["discovery-service", "gateway-service", "identity-service", "product-service", "cart-service", "order-service", "payment-service", "payment-simulator", "finance-service", "notification-service"]) &&
+      toset(keys(var.image_digests)) == toset(["discovery-service", "gateway-service", "identity-service", "product-service", "cart-service", "order-service", "payment-service", "finance-service", "notification-service", "assistant-service"]) &&
       alltrue([for digest in values(var.image_digests) : can(regex("^sha256:[0-9a-f]{64}$", digest))]) &&
       (!var.enable_applications || length(var.image_digests) == 10)
     )
@@ -149,7 +149,7 @@ variable "runtime_secret_arns" {
   description = "SecureString parameter ARNs only, keyed by task container and canonical property."
   validation {
     condition = (length(var.runtime_secret_arns) == 0 && !var.enable_applications) || (
-      toset(keys(var.runtime_secret_arns)) == toset(["identity-service", "product-service", "cart-service", "order-service", "payment-service", "finance-service", "notification-service", "payment-simulator"]) &&
+      toset(keys(var.runtime_secret_arns)) == toset(["identity-service", "product-service", "cart-service", "order-service", "payment-service", "finance-service", "notification-service", "assistant-service"]) &&
       alltrue(flatten([for secrets in values(var.runtime_secret_arns) : [for arn in values(secrets) : startswith(arn, "arn:aws:ssm:ap-southeast-1:${var.aws_account_id}:parameter/ecommerce/cloud-course/services/")]])) &&
       (!var.enable_applications || length(var.runtime_secret_arns) == 8)
     )
@@ -168,14 +168,14 @@ variable "rds_ca_bundle_pem" {
 variable "bootstrap_runtime_secret_arns" {
   type        = map(string)
   default     = {}
-  description = "SSM SecureString parameter ARNs keyed by the eight database roles, never secret values."
+  description = "SSM SecureString parameter ARNs keyed by the nine database roles, never secret values."
   validation {
     condition = (length(var.bootstrap_runtime_secret_arns) == 0 || (
-      toset(keys(var.bootstrap_runtime_secret_arns)) == toset(["identity_app", "product_app", "cart_app", "order_app", "payment_app", "finance_app", "notification_app", "simulator_app"]) &&
-      length(toset(values(var.bootstrap_runtime_secret_arns))) == 8 &&
+      toset(keys(var.bootstrap_runtime_secret_arns)) == toset(["identity_app", "product_app", "cart_app", "order_app", "payment_app", "finance_app", "notification_app", "simulator_app", "assistant_app"]) &&
+      length(toset(values(var.bootstrap_runtime_secret_arns))) == 9 &&
       alltrue([for arn in values(var.bootstrap_runtime_secret_arns) : can(regex("^arn:aws:ssm:ap-southeast-1:[0-9]{12}:parameter/ecommerce/cloud-course/services/", arn))])
-    )) && (!var.enable_applications || length(var.bootstrap_runtime_secret_arns) == 8)
-    error_message = "When applications are enabled, provide eight distinct scoped SSM parameter ARNs keyed by database role."
+    )) && (!var.enable_applications || length(var.bootstrap_runtime_secret_arns) == 9)
+    error_message = "When applications are enabled, provide nine distinct scoped SSM parameter ARNs keyed by database role."
   }
 }
 variable "bootstrap_image_repository_url" {

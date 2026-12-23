@@ -82,8 +82,8 @@ resource "aws_ecs_task_definition" "bootstrap" {
   }])
   lifecycle {
     precondition {
-      condition = length(var.bootstrap_runtime_secret_arns) == 8 && toset(keys(var.bootstrap_runtime_secret_arns)) == toset(["identity_app", "product_app", "cart_app", "order_app", "payment_app", "finance_app", "notification_app", "simulator_app"]) && alltrue([for arn in values(var.bootstrap_runtime_secret_arns) : can(regex("^arn:aws:ssm:ap-southeast-1:[0-9]{12}:parameter/", arn))]) && length(var.rds_ca_bundle_pem) > 0 && var.bootstrap_image_digest != null
-      error_message = "Bootstrap task requires eight distinct DB-role SSM parameter ARNs, public RDS CA PEM and immutable image digest."
+      condition = length(var.bootstrap_runtime_secret_arns) == 9 && toset(keys(var.bootstrap_runtime_secret_arns)) == toset(["identity_app", "product_app", "cart_app", "order_app", "payment_app", "finance_app", "notification_app", "simulator_app", "assistant_app"]) && alltrue([for arn in values(var.bootstrap_runtime_secret_arns) : can(regex("^arn:aws:ssm:ap-southeast-1:[0-9]{12}:parameter/", arn))]) && length(var.rds_ca_bundle_pem) > 0 && var.bootstrap_image_digest != null
+      error_message = "Bootstrap task requires nine distinct DB-role SSM parameter ARNs, public RDS CA PEM and immutable image digest."
     }
   }
 }

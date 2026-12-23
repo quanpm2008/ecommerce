@@ -25,7 +25,7 @@ def parser():
     p.add_argument("--hours", type=int, help="mandatory for start, 1..168")
     p.add_argument("--timeout", type=int, default=600, help="bounded readiness/drain timeout in seconds")
     p.add_argument("--approve-open-maintenance", action="store_true", help="explicit approval for acceptance gate and public opening")
-    p.add_argument("--acceptance-proof", help="receipt with real provider payment ID, transaction ID, token and API path")
+    p.add_argument("--acceptance-proof", help="VNPay Sandbox receipt with payment ID, transaction ID and API path")
     p.add_argument("--confirm-no-inflight", action="store_true", help="mandatory for stop after the operator confirms no live test/payment is in flight")
     return p
 
@@ -35,8 +35,8 @@ def validate_outputs(o):
     validate_observability_outputs(o)
     require(o.get("enable_applications") is True, "enable_applications must be true before starting or deploying services")
     e=o["ecs"]
-    require(set(e.get("service_names",{})) == set(KEYS), "ECS service IDs must contain exactly nine services")
-    require(set(e.get("task_definition_arns",{})) == set(KEYS), "task definition IDs must contain exactly nine services")
+    require(set(e.get("service_names",{})) == set(KEYS), "ECS service IDs must contain exactly ten services")
+    require(set(e.get("task_definition_arns",{})) == set(KEYS), "task definition IDs must contain exactly ten services")
     require(set(e.get("security_group_ids",{})) == set(KEYS) and e.get("bootstrap_security_group_id"),"task security-group outputs incomplete")
     require(e.get("cluster_arn","").startswith(f"arn:aws:ecs:{o['region']}:{o['aws_account_id']}:cluster/"),"ECS cluster target mismatch")
     for key,arn in e["task_definition_arns"].items():
@@ -52,7 +52,7 @@ def validate_outputs(o):
         require(edge.get("api_origin")=="https://localhost:8443" and edge.get("pay_origin")=="https://localhost:8444","SSM API/pay origins must be exact loopback HTTPS origins")
         require(edge.get("alb_arn") is None and edge.get("listener_arn") is None and edge.get("maintenance_rule_arn") is None,"SSM access forbids public load-balancer outputs")
         require(edge.get("ssm_target_instance_id")==d["instance_id"],"SSM target must be Kafka host D")
-        require(edge.get("ssm_remote_hosts")=={"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"},"SSM remote hosts must be private gateway and payment services")
+        require(edge.get("ssm_remote_hosts")=={"gateway":"gateway-service.ecommerce.internal"},"SSM remote host must be the private gateway")
         groups=edge.get("public_ingress_security_group_ids")
         require(isinstance(groups,list) and len(groups)==3 and all(isinstance(x,str) and x for x in groups),"SSM isolation security-group outputs missing")
         require(bool(edge.get("vpc_id")),"SSM isolation VPC output missing")
@@ -74,16 +74,16 @@ def validate_outputs(o):
             require(endpoint==f"https://{edge.get('api_gateway_id')}.execute-api.ap-southeast-1.amazonaws.com","API Gateway endpoint must match the API ID")
             require(edge.get("certificate_arn") is None,"API Gateway default endpoint must not claim a custom certificate")
             require(bool(edge.get("vpc_id")) and isinstance(edge.get("trusted_cidrs"),list) and bool(edge.get("trusted_cidrs")),"API Gateway private-origin outputs missing VPC/trusted CIDRs")
-        for key in ("alb_arn","listener_arn","maintenance_rule_arn","gateway_target_group_arn","simulator_target_group_arn","alb_security_group_id"):
+        for key in ("alb_arn","listener_arn","maintenance_rule_arn","gateway_target_group_arn","alb_security_group_id"):
             require(bool(edge.get(key)),f"{mode} edge output missing: {key}")
         require(edge.get("maintenance_priority")==1,f"{mode} maintenance rule priority output must be 1")
         require(edge.get("alb_scheme")=="internal" and edge.get("listener_port")==80,f"{mode} origin must be an internal ALB HTTP:80 listener")
         require(edge.get("ssm_target_instance_id")==d["instance_id"],f"{mode} operator tunnel target must be Kafka host D")
-        require(edge.get("ssm_remote_hosts")=={"gateway":"gateway-service.ecommerce.internal","simulator":"payment-service.ecommerce.internal"},f"{mode} operator tunnel must target only private gateway and payment services")
+        require(edge.get("ssm_remote_hosts")=={"gateway":"gateway-service.ecommerce.internal"},f"{mode} operator host must be the private gateway")
     elif mode=="public":
         require(re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+",domain or "") is not None,"real purchased domain missing")
         require(not any(x in domain for x in ("localhost","example.com","example.net","example.org",".example",".test")),"placeholder domain is forbidden")
-        for key in ("maintenance_rule_arn","listener_arn","gateway_target_group_arn","simulator_target_group_arn","api_origin","pay_origin"):
+        for key in ("maintenance_rule_arn","listener_arn","gateway_target_group_arn","api_origin","pay_origin"):
             require(bool(edge.get(key)),f"ALB output missing: {key}")
         require(edge["api_origin"]=="https://api."+domain and edge["pay_origin"]=="https://pay."+domain,"ALB origins do not exactly match purchased domain")
     require(bool(o.get("rds",{}).get("identifier")),"RDS identifier output missing")
@@ -174,14 +174,14 @@ def prove_acceptance(aws,o,path,*,lease_end,owner):
     except (OSError,ValueError) as exc:
         raise OperationError("acceptance proof file unavailable or invalid") from exc
     require(proof.get("provider_test_status")=="passed" and proof.get("payment_id") and proof.get("provider_transaction_id"),"acceptance receipt needs a successful real provider create/query record")
-    token=proof.get("payment_token")
-    require(isinstance(token,str) and re.fullmatch(r"[A-Za-z0-9._~-]{8,512}",token) is not None,"acceptance receipt needs a provider-created payment token")
+    require(proof.get("provider") == "VNPAY" and proof.get("environment") == "SANDBOX"
+            and str(proof["provider_transaction_id"]).strip() not in ("", "0"),
+            "acceptance receipt must identify a VNPay Sandbox transaction")
     api_path=proof.get("api_path")
     require(isinstance(api_path,str) and api_path.startswith("/api/v1/") and not api_path.startswith("//"),"acceptance receipt must name a real GET API path under /api/v1/")
-    for name in ("gateway_target_group_arn","simulator_target_group_arn"):
-        tg=aws.json(["elbv2","describe-target-health","--target-group-arn",o["edge"][name]])
-        rows=tg.get("TargetHealthDescriptions",[])
-        require(bool(rows) and all(x.get("TargetHealth",{}).get("State")=="healthy" for x in rows),f"target group health check failed: {name}")
+    tg=aws.json(["elbv2","describe-target-health","--target-group-arn",o["edge"]["gateway_target_group_arn"]])
+    rows=tg.get("TargetHealthDescriptions",[])
+    require(bool(rows) and all(x.get("TargetHealth",{}).get("State")=="healthy" for x in rows),"gateway target group health check failed")
     rule=maintenance_rule(aws,o)
     verify_maintenance_rule(rule,o)
     now = datetime.now(timezone.utc)
@@ -210,10 +210,10 @@ def prove_acceptance(aws,o,path,*,lease_end,owner):
                 if not is_maintenance or time.monotonic()>=deadline:
                     raise
                 time.sleep(2)
-        page_url=o["edge"]["pay_origin"]+"/pay/"+token
-        with urllib.request.urlopen(page_url,timeout=10) as response:
-            body=response.read().decode("utf-8","replace")
-            require(response.status==200 and proof["provider_transaction_id"] in body,"provider-backed payment page did not match provider query receipt")
+        ipn_url = o["edge"]["api_origin"] + "/api/v1/payments/webhooks/vnpay/ipn?vnp_SecureHash=invalid"
+        with urllib.request.urlopen(ipn_url, timeout=10) as response:
+            require(response.status == 200 and json.load(response).get("RspCode") == "97",
+                    "VNPay IPN did not reject an invalid checksum")
     except Exception as exc:
         put_gate(aws,o)
         if isinstance(exc,OperationError): raise
@@ -369,7 +369,7 @@ def set_autoscaling_suspended(aws, o, key, suspended):
 
 
 def start_services(aws,o,timeout):
-    order=("discovery-service","identity-service","product-service","cart-service","order-service","payment-service","finance-service","notification-service","gateway-service")
+    order=("discovery-service","identity-service","product-service","cart-service","order-service","payment-service","finance-service","notification-service","assistant-service","gateway-service")
     for key in order:
         rows=get_service(aws,o,key); require(len(rows)==1,f"service unavailable: {key}")
         service=rows[0]; name=o["ecs"]["service_names"][key]
@@ -434,7 +434,7 @@ def main():
                     monitor_error = None
                 # Drain before scaling; public maintenance or private isolation is verified first.
                 time.sleep(60)
-                for key in ("gateway-service","notification-service","finance-service","payment-service","order-service","cart-service","product-service","identity-service","discovery-service"):
+                for key in ("gateway-service","assistant-service","notification-service","finance-service","payment-service","order-service","cart-service","product-service","identity-service","discovery-service"):
                     rows=get_service(aws,o,key); require(len(rows)==1,f"service unavailable: {key}")
                     name=o["ecs"]["service_names"][key]
                     set_autoscaling_suspended(aws, o, key, True)

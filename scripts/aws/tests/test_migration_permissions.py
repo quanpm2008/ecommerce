@@ -25,6 +25,7 @@ class MigrationAws:
         self.stopped = False
         self.marker = False
         self.events = []
+        self.service_name = "payment-service"
 
     def bootstrap(self, aws, o, evdir, timeout, action="bootstrap", role=None):
         self.events.append(action)
@@ -46,7 +47,7 @@ class MigrationAws:
         if args[:2] == ["ecs", "list-tasks"]:
             return {"taskArns": []}
         if args[:2] == ["ecs", "run-task"]:
-            if not self.permission:
+            if self.service_name == "payment-service" and not self.permission:
                 raise AssertionError("migration writer started without its bounded permission")
             if self.failure == "start":
                 raise operations.OperationError("ECS task creation failed")
@@ -57,8 +58,7 @@ class MigrationAws:
             stopped = self.stopped or self.failure == "health"
             return {"tasks": [{"lastStatus": "STOPPED" if stopped else "RUNNING",
                                "containers": [
-                                   {"name": "payment-service", "healthStatus": "HEALTHY"},
-                                   {"name": "payment-simulator", "healthStatus": "HEALTHY"},
+                                   {"name": self.service_name, "healthStatus": "HEALTHY"},
                                    {"name": "cwagent", "healthStatus": "UNKNOWN"},
                                    {"name": "otel-sanitizer", "healthStatus": "UNKNOWN"},
                                ]}]}
@@ -101,6 +101,16 @@ class MigrationPermissionTests(unittest.TestCase):
                 self.assertEqual(aws.events[-1], "revoke")
                 self.assertEqual(aws.permission, failure == "revoke")
                 self.assertTrue(aws.marker)
+
+    def test_assistant_migration_needs_no_database_create_grant(self):
+        aws = MigrationAws()
+        aws.service_name = "assistant-service"
+        with tempfile.TemporaryDirectory() as directory, patch.object(deploy, "run_bootstrap", aws.bootstrap):
+            deploy.run_migration_startup(aws, outputs(), directory, "assistant-service", 1)
+            receipt = json.loads(Path(directory, "migration-assistant-service.json").read_text())
+        self.assertEqual(aws.events, ["marker", "start", "stop"])
+        self.assertEqual(receipt["service"], "assistant-service")
+        self.assertTrue(receipt["create_revoked"])
 
     def test_running_writer_blocks_even_the_temporary_grant(self):
         aws = MigrationAws(running_service=True)

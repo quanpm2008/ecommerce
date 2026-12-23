@@ -55,6 +55,10 @@ login() {
 }
 
 me() { curl -fsS -o /dev/null --max-time 10 -H "Authorization: Bearer $token" "$api/api/v1/identity/users/me" 2>/dev/null; }
+admin_forbidden() {
+  [ "$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -H "Authorization: Bearer $token" \
+    "$api/api/v1/assistant/sessions" 2>/dev/null)" = 403 ]
+}
 
 storefront() { [[ $(curl -fsS --max-time 10 "$api/" 2>/dev/null) == *'<div id="root"'* ]]; }
 # Signed out: 401 from the gateway's security, not a 5xx.
@@ -66,6 +70,7 @@ if [ "$env_file" = public ]; then
   check "product: GET /api/v1/products" get_ok "/api/v1/products?size=1"
   check "identity: GET /api/v1/identity/regions/provinces" get_ok /api/v1/identity/regions/provinces
   check "gateway: GET /api/v1/cart signed out is 401" needs_login /api/v1/cart
+  check "gateway: assistant sessions signed out is 401" needs_login /api/v1/assistant/sessions
   echo "Smoke test passed."
   exit 0
 fi
@@ -78,6 +83,7 @@ if [ -n "$email" ] && [ -n "$password" ]; then
   # Sign-in is rate limited (10/min per IP): one try every 8 s stays under it.
   check "identity: admin sign-in" login
   check "identity: GET /users/me with the token" me
+  check "assistant: admin cannot read chat sessions" admin_forbidden
 else
   echo "No IDENTITY_BOOTSTRAP_ADMIN_EMAIL/PASSWORD in $env_file: sign-in checks skipped."
 fi

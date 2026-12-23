@@ -99,7 +99,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      # Three hours: nine services one after the other take about 55 minutes, and rolling them all back as long again.
+      # Three hours cover the sequential rollout budget and rollback (see --budget-minutes).
       # Not more than the role's maximum session duration on AWS, or the sign-in is refused and nothing can be deployed.
       - uses: aws-actions/configure-aws-credentials@v4
         with:

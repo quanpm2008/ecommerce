@@ -36,7 +36,7 @@ processors:
           - set(attributes["aws.local.operation"], "HTTP ${env:OTEL_SERVICE_NAME}") where attributes["aws.local.operation"] != nil and (name == "HTTP SERVER" or name == "HTTP CLIENT")
           - set(attributes["aws.local.operation"], "MESSAGING ${env:OTEL_SERVICE_NAME}") where attributes["aws.local.operation"] != nil and name == "MESSAGING"
           - set(attributes["aws.remote.operation"], "REMOTE") where attributes["aws.remote.operation"] != nil
-          - set(attributes["aws.remote.service"], "other") where attributes["aws.remote.service"] != nil and not IsMatch(attributes["aws.remote.service"], "^(discovery-service|gateway-service|identity-service|product-service|cart-service|order-service|payment-service|finance-service|notification-service|postgresql|kafka|s3)$$")
+          - set(attributes["aws.remote.service"], "other") where attributes["aws.remote.service"] != nil and not IsMatch(attributes["aws.remote.service"], "^(discovery-service|gateway-service|identity-service|product-service|cart-service|order-service|payment-service|finance-service|notification-service|assistant-service|postgresql|kafka|s3)$$")
           - set(attributes["aws.local.environment"], "${env:APP_ENVIRONMENT}")
           - set(trace_state, "")
       - context: spanevent
@@ -60,7 +60,7 @@ processors:
           - set(attributes["aws.local.operation"], "HTTP ${env:OTEL_SERVICE_NAME}") where attributes["aws.local.operation"] != nil and (attributes["aws.span.kind"] == "SERVER" or attributes["aws.span.kind"] == "CLIENT")
           - set(attributes["aws.local.operation"], "MESSAGING ${env:OTEL_SERVICE_NAME}") where attributes["aws.local.operation"] != nil and (attributes["aws.span.kind"] == "PRODUCER" or attributes["aws.span.kind"] == "CONSUMER")
           - set(attributes["aws.remote.operation"], "REMOTE") where attributes["aws.remote.operation"] != nil
-          - set(attributes["aws.remote.service"], "other") where attributes["aws.remote.service"] != nil and not IsMatch(attributes["aws.remote.service"], "^(discovery-service|gateway-service|identity-service|product-service|cart-service|order-service|payment-service|finance-service|notification-service|postgresql|kafka|s3)$$")
+          - set(attributes["aws.remote.service"], "other") where attributes["aws.remote.service"] != nil and not IsMatch(attributes["aws.remote.service"], "^(discovery-service|gateway-service|identity-service|product-service|cart-service|order-service|payment-service|finance-service|notification-service|assistant-service|postgresql|kafka|s3)$$")
           - set(attributes["aws.local.environment"], "${env:APP_ENVIRONMENT}")
       - context: exemplar
         statements:

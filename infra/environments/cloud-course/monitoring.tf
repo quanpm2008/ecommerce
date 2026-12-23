@@ -80,7 +80,7 @@ locals {
     latency   = { metric = "TargetResponseTime", statistic = "Average", threshold = 2, operator = "GreaterThanThreshold" }
     errors    = { metric = "HTTPCode_Target_5XX_Count", statistic = "Sum", threshold = 5, operator = "GreaterThanThreshold" }
   }
-  targets = contains(["public", "cloudfront", "api_gateway"], var.access_mode) ? { gateway = aws_lb_target_group.gateway[0].arn_suffix, simulator = aws_lb_target_group.simulator[0].arn_suffix } : {}
+  targets = contains(["public", "cloudfront", "api_gateway"], var.access_mode) ? { gateway = aws_lb_target_group.gateway[0].arn_suffix } : {}
   target_metric_alarms = { for pair in setproduct(keys(local.targets), keys(local.target_alarms)) : "${pair[0]}-${pair[1]}" => merge(local.target_alarms[pair[1]], { target = pair[0] }) }
   public_edge_enabled = contains(["public", "cloudfront", "api_gateway"], var.access_mode)
 }

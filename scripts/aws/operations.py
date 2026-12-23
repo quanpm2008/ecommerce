@@ -17,8 +17,8 @@ def access_mode(outputs: dict[str, Any]) -> str:
     require(mode in ("public", "ssm", "cloudfront", "api_gateway"), "access_mode must be public, ssm, cloudfront, or api_gateway")
     return mode
 REGION = "ap-southeast-1"
-KEYS = ("discovery-service", "gateway-service", "identity-service", "product-service", "cart-service", "order-service", "payment-service", "finance-service", "notification-service")
-SCHEMAS = ("identity", "public", "cart", "orders", "payment_service", "finance", "notification", "payment_simulator")
+KEYS = ("discovery-service", "gateway-service", "identity-service", "product-service", "cart-service", "order-service", "payment-service", "finance-service", "notification-service", "assistant-service")
+SCHEMAS = ("identity", "public", "cart", "orders", "payment_service", "finance", "notification", "payment_simulator", "assistant")
 MIGRATION_MARKER = "operations/migration-permission.json"
 
 
@@ -118,7 +118,7 @@ def require_legacy_hosts_stopped(aws: Aws, hosts: dict[str, Any]) -> None:
 
 def exact_digest_map(outputs: dict[str, Any]) -> dict[str, str]:
     digests = outputs.get("image_digests")
-    require(isinstance(digests, dict) and set(digests) == set(KEYS) | {"payment-simulator"}, "image_digests must contain exactly nine services and payment-simulator")
+    require(isinstance(digests, dict) and set(digests) == set(KEYS), "image_digests must contain exactly ten services")
     for name, digest in digests.items():
         require(isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is not None, f"invalid immutable digest for {name}")
     bootstrap = outputs.get("bootstrap_image_digest")

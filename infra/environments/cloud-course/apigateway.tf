@@ -45,9 +45,7 @@ resource "aws_apigatewayv2_integration" "edge" {
 
 locals {
   api_gateway_routes = {
-    "ANY /api/v1/{proxy+}"       = "gateway"
-    "GET /pay/{token}"           = "simulator"
-    "POST /pay/{token}/confirm"  = "simulator"
+    "ANY /api/v1/{proxy+}" = "gateway"
   }
 }
 

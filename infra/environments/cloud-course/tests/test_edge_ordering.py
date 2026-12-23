@@ -30,6 +30,7 @@ class MaintenanceOrderingTests(unittest.TestCase):
             (target / 'versions.tf').write_text('''terraform {
   required_providers {
     aws = { source = "hashicorp/aws", version = "~> 6.0" }
+    archive = { source = "hashicorp/archive" }
   }
 }
 ''')
@@ -38,7 +39,7 @@ class MaintenanceOrderingTests(unittest.TestCase):
             mirror.write_text('''provider_installation {
   filesystem_mirror {
     path = ''' + json.dumps(str(source / '.terraform/providers')) + '''
-    include = ["registry.terraform.io/hashicorp/aws"]
+    include = ["registry.terraform.io/hashicorp/aws", "registry.terraform.io/hashicorp/archive"]
   }
 }
 ''')
@@ -52,7 +53,7 @@ class MaintenanceOrderingTests(unittest.TestCase):
                 result = subprocess.run(['terraform', f'-chdir={target}', *arguments],
                                         env=env, capture_output=True, text=True, timeout=30)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            for rule in ('api', 'pay_get', 'pay_post'):
+            for rule in ('api',):
                 self.assertIn(f'"aws_lb_listener_rule.{rule}" -> "aws_lb_listener_rule.maintenance"',
                               result.stdout, f'{rule} could be created before the503 gate: {result.stdout}')
 

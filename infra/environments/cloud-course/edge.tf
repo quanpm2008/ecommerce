@@ -68,23 +68,6 @@ resource "aws_lb_target_group" "gateway" {
   }
   lifecycle { create_before_destroy = true }
 }
-resource "aws_lb_target_group" "simulator" {
-  count = contains(["public", "cloudfront", "api_gateway"], var.access_mode) ? 1 : 0
-  name                              = "${local.name}-pay-ecs"
-  target_type                       = "ip"
-  port                              = 8089
-  protocol                          = "HTTP"
-  vpc_id                            = aws_vpc.main.id
-  load_balancing_cross_zone_enabled = "true"
-  deregistration_delay              = 60
-  health_check {
-    path     = "/__sim/health"
-    port     = "traffic-port"
-    protocol = "HTTP"
-    matcher  = "200"
-  }
-  lifecycle { create_before_destroy = true }
-}
 resource "aws_lb_listener" "http" {
   count = contains(["public", "cloudfront", "api_gateway"], var.access_mode) ? 1 : 0
   load_balancer_arn = aws_lb.edge[0].arn
@@ -161,44 +144,6 @@ resource "aws_lb_listener_rule" "api" {
     target_group_arn = aws_lb_target_group.gateway[0].arn
   }
 }
-resource "aws_lb_listener_rule" "pay_get" {
-  count = var.access_mode == "public" ? 1 : 0
-  listener_arn = aws_lb_listener.https[0].arn
-  priority     = 110
-  depends_on   = [aws_lb_listener_rule.maintenance[0]]
-  condition {
-    host_header { values = ["pay.${var.domain_name}"] }
-  }
-  condition {
-    http_request_method { values = ["GET"] }
-  }
-  condition {
-    path_pattern { regex_values = ["^/pay/[^/]+$"] }
-  }
-  action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.simulator[0].arn
-  }
-}
-resource "aws_lb_listener_rule" "pay_post" {
-  count = var.access_mode == "public" ? 1 : 0
-  listener_arn = aws_lb_listener.https[0].arn
-  priority     = 120
-  depends_on   = [aws_lb_listener_rule.maintenance[0]]
-  condition {
-    host_header { values = ["pay.${var.domain_name}"] }
-  }
-  condition {
-    http_request_method { values = ["POST"] }
-  }
-  condition {
-    path_pattern { regex_values = ["^/pay/[^/]+/confirm$"] }
-  }
-  action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.simulator[0].arn
-  }
-}
 resource "aws_lb_listener_rule" "cloudfront_maintenance" {
   count        = contains(["cloudfront", "api_gateway"], var.access_mode) ? 1 : 0
   listener_arn = aws_lb_listener.http[0].arn
@@ -228,38 +173,6 @@ resource "aws_lb_listener_rule" "cloudfront_api" {
     target_group_arn = aws_lb_target_group.gateway[0].arn
   }
 }
-resource "aws_lb_listener_rule" "cloudfront_pay_get" {
-  count        = contains(["cloudfront", "api_gateway"], var.access_mode) ? 1 : 0
-  listener_arn = aws_lb_listener.http[0].arn
-  priority     = 110
-  depends_on   = [aws_lb_listener_rule.cloudfront_maintenance]
-  condition {
-    http_request_method { values = ["GET"] }
-  }
-  condition {
-    path_pattern { regex_values = ["^/pay/[^/]+$"] }
-  }
-  action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.simulator[0].arn
-  }
-}
-resource "aws_lb_listener_rule" "cloudfront_pay_post" {
-  count        = contains(["cloudfront", "api_gateway"], var.access_mode) ? 1 : 0
-  listener_arn = aws_lb_listener.http[0].arn
-  priority     = 120
-  depends_on   = [aws_lb_listener_rule.cloudfront_maintenance]
-  condition {
-    http_request_method { values = ["POST"] }
-  }
-  condition {
-    path_pattern { regex_values = ["^/pay/[^/]+/confirm$"] }
-  }
-  action {
-    type             = "forward"
-    target_group_arn = aws_lb_target_group.simulator[0].arn
-  }
-}
 moved {
   from = aws_route53_zone.main
   to   = aws_route53_zone.main[0]
@@ -281,10 +194,6 @@ moved {
   to   = aws_lb_target_group.gateway[0]
 }
 moved {
-  from = aws_lb_target_group.simulator
-  to   = aws_lb_target_group.simulator[0]
-}
-moved {
   from = aws_lb_listener.http
   to   = aws_lb_listener.http[0]
 }
@@ -303,12 +212,4 @@ moved {
 moved {
   from = aws_lb_listener_rule.api
   to   = aws_lb_listener_rule.api[0]
-}
-moved {
-  from = aws_lb_listener_rule.pay_get
-  to   = aws_lb_listener_rule.pay_get[0]
-}
-moved {
-  from = aws_lb_listener_rule.pay_post
-  to   = aws_lb_listener_rule.pay_post[0]
 }
