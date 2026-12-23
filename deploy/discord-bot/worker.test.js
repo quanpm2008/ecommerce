@@ -16,16 +16,24 @@ const deployRun = (number, title, extra = {}) => ({ id: number * 10, run_number:
 const plan = (number, extra) => deployRun(number, `Plan ${SHA} by=an(1) services=changed migrations=false`, extra);
 const real = (number, extra) => deployRun(number, `Deploy ${SHA} by=an(1) services=changed migrations=false`, extra);
 
-function fakeGithub({ runs = [], built = true } = {}) {
+const build = (extra = {}) => ({ head_sha: SHA, head_branch: "main", status: "completed", conclusion: "success",
+  html_url: "https://github.test/run", ...extra });
+
+function fakeGithub({ runs = [], built = [build()] } = {}) {
   const calls = [];
   globalThis.fetch = async (url, options = {}) => {
-    const { pathname, hostname } = new URL(url);
+    const { pathname, hostname, searchParams } = new URL(url);
     const method = options.method ?? "GET";
     if (method !== "GET") calls.push({ method, path: pathname.replace("/repos/o/r", ""), body: options.body && JSON.parse(options.body) });
     if (method !== "GET") return new Response(null, { status: 204 });
     if (hostname === "api.test") return new Response("{}");
     if (pathname.endsWith("/deploy.yml/runs")) return Response.json({ workflow_runs: runs });
-    if (pathname.endsWith("/build.yml/runs")) return Response.json({ workflow_runs: built ? [{ head_sha: SHA, conclusion: "success" }] : [] });
+    if (pathname.endsWith("/build.yml/runs")) {
+      // GitHub's status filter with a stuck index: it finds nothing, whatever has passed.
+      if (searchParams.has("status")) return Response.json({ workflow_runs: [] });
+      const sha = searchParams.get("head_sha");
+      return Response.json({ workflow_runs: built.filter((b) => !sha || b.head_sha === sha) });
+    }
     if (pathname.includes("/commits/")) return Response.json({ sha: SHA });
     throw new Error(`unexpected ${url}`);
   };
@@ -56,14 +64,32 @@ test("/promote only starts a dry run", async () => {
 });
 
 test("/promote refuses a commit without a good build, an unknown service, or a running deploy", async () => {
-  let calls = fakeGithub({ built: false });
-  await assert.rejects(run(command("promote", { commit: "aaaaaaa" }), env), /chưa có bản build đạt/);
+  let calls;
+  for (const [built, message] of [
+    [[], /chưa được build/],
+    [[build({ head_branch: "other" })], /chưa được build/],
+    [[build({ status: "in_progress", conclusion: null })], /đang build/],
+    [[build({ conclusion: "failure" })], /không đạt \(failure\)/],
+  ]) {
+    calls = fakeGithub({ built });
+    await assert.rejects(run(command("promote", { commit: "aaaaaaa" }), env), message);
+    assert.deepEqual(calls, []);
+  }
   await assert.rejects(run(command("promote", { commit: "main; x" }), env), /mã commit/);
   await assert.rejects(run(command("promote", { services: "carts" }), env), /carts/);
   assert.deepEqual(calls, []);
   calls = fakeGithub({ runs: [real(6, { status: "in_progress", conclusion: null })] });
   await assert.rejects(run(command("promote"), env), /#6 đang chạy/);
   assert.deepEqual(calls, []);
+});
+
+test("/promote reads each build's own result, and takes the newest good one by default", async () => {
+  let calls = fakeGithub();
+  await run(command("promote", { commit: "aaaaaaa" }), env);
+  assert.equal(calls[0].body.inputs.commit, SHA);
+  calls = fakeGithub({ built: [build({ head_sha: "c".repeat(40), conclusion: "failure" }), build(), build({ head_sha: "b".repeat(40) })] });
+  await run(command("promote"), env);
+  assert.equal(calls[0].body.inputs.commit, SHA);
 });
 
 test("/confirm deploys exactly what the plan showed", async () => {
