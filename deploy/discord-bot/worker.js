@@ -84,7 +84,7 @@ async function promote({ commit, services = "changed", migrations = false }, use
     throw new Refusal(`Không có service: ${unknown.join(", ")}. Dùng changed, all, hoặc: ${SERVICES.join(", ")}`);
   }
   refuseWhileDeploying(await deployRuns(env));
-  const sha = commit ? await builtCommit(commit, env) : (await builds(env, "branch=main&status=success"))[0]?.head_sha;
+  const sha = commit ? await builtCommit(commit, env) : (await builds(env, "branch=main")).find(passed)?.head_sha;
   if (!sha) throw new Refusal("Chưa có bản build nào đạt trên main.");
   await startDeploy(env, { dry_run: true, commit: sha, services: picked.join(","), allow_migrations: migrations, requested_by: user.tag });
   return `🔎 Đang lập kế hoạch deploy \`${sha.slice(0, 7)}\` (${picked.join(", ")}). Khoảng 1–2 phút nữa kế hoạch hiện trong kênh CI/CD, `
@@ -178,17 +178,24 @@ async function deployRuns(env) {
   });
 }
 
+/** Newest first. Never ask GitHub to filter by status: that index can stay stuck, and on 2026-12-23 it still left out a
+ *  run 20 minutes after it had passed. Read the conclusion of each run instead. */
 async function builds(env, query) {
-  return (await github(env, `/actions/workflows/build.yml/runs?per_page=1&${query}`))?.workflow_runs ?? [];
+  return (await github(env, `/actions/workflows/build.yml/runs?per_page=50&${query}`))?.workflow_runs ?? [];
 }
+
+const passed = (build) => build.status === "completed" && build.conclusion === "success";
 
 async function builtCommit(commit, env) {
   if (!/^[0-9a-f]{7,40}$/.test(commit)) throw new Refusal("`commit` phải là mã commit, ví dụ `fb7c6f7`.");
   const sha = (await github(env, `/commits/${commit}`))?.sha;
   if (!sha) throw new Refusal(`Không có commit \`${commit}\`.`);
-  const [passed] = await builds(env, `branch=main&status=success&head_sha=${sha}`);
-  if (!passed) throw new Refusal(`Commit \`${commit}\` chưa có bản build đạt trên main (đang build, hoặc build lỗi).`);
-  return sha;
+  const found = (await builds(env, `head_sha=${sha}`)).filter((b) => b.head_branch === "main");
+  if (found.some(passed)) return sha;
+  if (!found.length) throw new Refusal(`Commit \`${commit}\` chưa được build trên main.`);
+  const running = found.find((b) => b.status !== "completed");
+  if (running) throw new Refusal(`Commit \`${commit}\` đang build, chờ tin BUILD OK: ${running.html_url}`);
+  throw new Refusal(`Commit \`${commit}\` build không đạt (${found[0].conclusion}): ${found[0].html_url}`);
 }
 
 async function startDeploy(env, inputs) {

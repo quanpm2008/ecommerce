@@ -85,7 +85,9 @@ jobs:
         run: |
           sha=$(git rev-parse --verify --quiet --end-of-options "$COMMIT^{commit}") || { echo "::error::Unknown commit"; exit 1; }
           git merge-base --is-ancestor "$sha" origin/main || { echo "::error::$sha is not on main"; exit 1; }
-          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$sha&status=success" --jq .total_count)
+          # Not "&status=success": GitHub's status filter can leave out a run that has passed (deploy/discord-bot/worker.js).
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$sha&per_page=100" \
+            --jq '[.workflow_runs[] | select(.status == "completed" and .conclusion == "success")] | length')
           [ "$passed" -gt 0 ] || { echo "::error::Build images has no successful run for $sha"; exit 1; }
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
