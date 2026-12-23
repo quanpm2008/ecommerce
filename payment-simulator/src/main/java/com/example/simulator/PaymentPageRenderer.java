@@ -148,7 +148,7 @@ public final class PaymentPageRenderer {
             );
         }
 
-        return renderShell("Cổng thanh toán giả lập — sàn.", frontendReturnBaseUrl, card);
+        return renderShell("Thanh toán đơn hàng — sàn.", frontendReturnBaseUrl, card);
     }
 
     public static String renderNotFound() {
@@ -615,14 +615,6 @@ public final class PaymentPageRenderer {
                     <footer class="footer">
                         <div class="footer-inner">
                             <span>&copy; 2026 <span class="footer-brand">sàn.</span></span>
-                            <span class="footer-note">
-                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                                    <circle cx="12" cy="12" r="9"></circle>
-                                    <path d="M12 8h.01"></path>
-                                    <path d="M11 12h1v4h1"></path>
-                                </svg>
-                                Mọi giao dịch trên sàn là giả lập, không thu tiền thật.
-                            </span>
                         </div>
                     </footer>
                     <script>
