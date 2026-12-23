@@ -28,5 +28,10 @@
   "go san pham": ["vi pham", "khoi phuc", "30 ngay", "hidden"],
   "nguoi ban": ["seller", "shop", "cua hang", "gian hang", "approved"],
   "tu choi": ["rejected", "tu choi giao", "500 ky tu", "hoan tien"],
-  "han 7 ngay": ["qua han", "tu dong xac nhan", "24 gio", "confirmed"]
+  "han 7 ngay": ["qua han", "tu dong xac nhan", "24 gio", "confirmed"],
+  "hoa toc": ["giao nhanh", "giao hang", "7 ngay", "van chuyen"],
+  "khieu nai": ["bao cao", "doi tra", "tra hang", "vi pham", "hoan tien"],
+  "chinh hang": ["hang auth", "hang gia", "vi pham", "go san pham"],
+  "cskh": ["nhan vien ho tro", "hotline", "tong dai", "thong bao"],
+  "sua don": ["doi so luong", "doi dia chi", "huy don", "paid"]
 }

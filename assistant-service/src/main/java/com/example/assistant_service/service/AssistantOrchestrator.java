@@ -31,8 +31,10 @@ import com.example.assistant_service.security.AssistantPrincipal;
 import com.example.assistant_service.service.PostCheckValidator.ValidationOutcome;
 import com.example.assistant_service.service.Tier2RuleParser.ParsedQuery;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -318,7 +320,7 @@ public class AssistantOrchestrator {
 		// Avoid noisy policy prefetch on pure product recommendation or live :own data turns
 		List<PolicyChunk> prefetchedPolicies = ((isRecommendation || isOwnData) && !hasPolicyCue)
 				? List.of()
-				: bm25Index.search(message, allowedAudiences, 3, PolicyBm25Index.DEFAULT_PREFETCH_MIN_SCORE).stream()
+				: bm25Index.search(message, allowedAudiences, 5, PolicyBm25Index.DEFAULT_PREFETCH_MIN_SCORE).stream()
 						.map(ScoredChunk::chunk)
 						.toList();
 
@@ -409,6 +411,13 @@ public class AssistantOrchestrator {
 		}
 
 		String reason = validated.failureReason() == null ? "LLM_ERROR" : validated.failureReason();
+		if (isRecommendation && !prefetchedProducts.isEmpty()) {
+			metrics.recordFallback(reason);
+			String recFallback = "Dưới đây là một số sản phẩm đang còn hàng bạn có thể tham khảo. Bạn muốn lọc thêm theo ngành hàng hoặc mức giá nào không?";
+			return finishTurn(session, message, recFallback, "TIER_3_LLM",
+					true, reason, prefetchedProducts, List.of(),
+					buildRecommendationPrompts(principal.isSeller()), startNanos);
+		}
 		metrics.recordFallback(reason);
 		return finishTurn(session, message,
 				buildNoAnswerReply(principal.isSeller()),
@@ -432,6 +441,17 @@ public class AssistantOrchestrator {
 				}
 			}
 			if (isRecommendation) {
+				if (parsed.categoryId() != null) {
+					List<ProductCard> byCategory = filterValidStock(
+							catalogClient.searchProducts(
+									null, parsed.categoryId(), null,
+									parsed.minPriceVnd(), parsed.maxPriceVnd(), 10, "ratingAverage,desc",
+									principal.bearerToken(), requestId),
+							parsed);
+					if (!byCategory.isEmpty()) {
+						return byCategory;
+					}
+				}
 				Set<UUID> excludeIds = new LinkedHashSet<>();
 				Set<UUID> anchorIds = new LinkedHashSet<>();
 				if (currentProductId != null) {
@@ -546,6 +566,31 @@ public class AssistantOrchestrator {
 				parsed.minPriceVnd(), parsed.maxPriceVnd(), minSold, effectiveMinRating, fetchSize, sort,
 				bearerToken, requestId), parsed);
 		if (!primary.isEmpty()) {
+			if (primary.size() < 5) {
+				List<String> exactSyns = Tier2RuleParser.exactSynonyms(parsed.query());
+				if (!exactSyns.isEmpty()) {
+					Map<UUID, ProductCard> merged = new LinkedHashMap<>();
+					for (ProductCard c : primary) {
+						merged.put(c.productId(), c);
+					}
+					for (String syn : exactSyns) {
+						if (merged.size() >= 5) {
+							break;
+						}
+						List<ProductCard> extra = filterValidStock(catalogClient.searchProducts(
+								syn, null, null,
+								parsed.minPriceVnd(), parsed.maxPriceVnd(), minSold, effectiveMinRating, fetchSize, sort,
+								bearerToken, requestId), parsed);
+						for (ProductCard c : extra) {
+							merged.putIfAbsent(c.productId(), c);
+							if (merged.size() >= 5) {
+								break;
+							}
+						}
+					}
+					return List.copyOf(merged.values());
+				}
+			}
 			return primary;
 		}
 		if (parsed.categoryId() != null && parsed.query() != null && !parsed.query().isBlank()) {
@@ -557,12 +602,14 @@ public class AssistantOrchestrator {
 				return withoutCategory;
 			}
 		}
-		String relaxed = Tier2RuleParser.relaxQuery(parsed.query());
-		if (relaxed != null) {
-			return filterValidStock(catalogClient.searchProducts(
-					relaxed, null, null,
+		for (String fallbackQuery : Tier2RuleParser.fallbackQueries(parsed.query())) {
+			List<ProductCard> fallback = filterValidStock(catalogClient.searchProducts(
+					fallbackQuery, null, null,
 					parsed.minPriceVnd(), parsed.maxPriceVnd(), minSold, effectiveMinRating, fetchSize, sort,
 					bearerToken, requestId), parsed);
+			if (!fallback.isEmpty()) {
+				return fallback;
+			}
 		}
 		return List.of();
 	}

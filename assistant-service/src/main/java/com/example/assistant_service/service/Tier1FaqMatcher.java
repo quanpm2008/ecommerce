@@ -37,9 +37,13 @@ public class Tier1FaqMatcher {
 				|| norm.contains("cua toi") || norm.contains("cua minh")
 				|| norm.contains("cua shop") || norm.contains("shop toi") || norm.contains("shop minh")
 				|| norm.contains("don hang gan nhat") || norm.contains("don gan nhat")
-				|| norm.contains("gio hang toi") || norm.contains("vi toi")
+				|| norm.contains("gio hang toi") || norm.contains("gio hang hien tai")
+				|| norm.contains("toan bo gio hang") || norm.contains("vi toi")
 				|| norm.contains("lich su rut tien") || norm.contains("lich su giao dich")
+				|| norm.contains("lich su mua hang") || norm.contains("don cho giao")
+				|| norm.contains("don chua xu ly") || norm.contains("don dang dong goi")
 				|| norm.contains("da tieu") || norm.contains("chi tieu") || norm.contains("tieu bao nhieu")
+				|| norm.contains("tong so tien") || norm.contains("tong tien") || norm.contains("da mua hang")
 				|| norm.contains("doanh thu") || norm.contains("doanh so")
 				|| norm.contains("ton kho") || norm.contains("bien dong kho") || norm.contains("lich su kho")
 				|| norm.contains("sap qua han") || norm.contains("da luu bao nhieu dia chi")
@@ -49,6 +53,9 @@ public class Tier1FaqMatcher {
 				|| norm.contains("bien lai rut tien") || norm.contains("ly do bi go")
 				|| norm.contains("don nay co huy") || norm.contains("don nay co danh gia")
 				|| norm.contains("phien thanh toan bi dong")
+				|| norm.contains("thang nay") || norm.contains("thang qua") || norm.contains("tuan nay")
+				|| norm.contains("trong gio") || norm.contains("tien ve vi") || norm.contains("don bi huy")
+				|| norm.contains("chua thanh toan") || norm.contains("tien hoan ve chua")
 				|| norm.contains("thong bao chua doc") || norm.contains("co thong bao")
 				|| norm.contains("thong bao moi") || norm.contains("phien thanh toan hien tai")
 				|| norm.contains("cho thanh toan hien tai")) {
@@ -56,6 +63,7 @@ public class Tier1FaqMatcher {
 		}
 
 		Tier1Rule matched = null;
+		String matchedPattern = "";
 		for (Tier1Rule rule : loader.tier1Rules()) {
 			if (!allowedAudiences.contains(rule.audience())) {
 				continue;
@@ -64,10 +72,22 @@ public class Tier1FaqMatcher {
 				String normPattern = VietnameseText.normalize(rawPattern);
 				if (!normPattern.isEmpty() && norm.contains(normPattern)) {
 					if (matched != null && !matched.id().equals(rule.id())) {
+						// If one pattern strictly specializes the other (e.g. "huy don hang" vs "huy don hang co mat phi"), keep the more specific rule.
+						if (normPattern.contains(matchedPattern)) {
+							matched = rule;
+							matchedPattern = normPattern;
+							break;
+						}
+						if (matchedPattern.contains(normPattern)) {
+							break;
+						}
 						// Compound multi-topic policy question (e.g. "COD hay voucher?"): defer to Tier 3 so all topics are answered.
 						return Optional.empty();
 					}
-					matched = rule;
+					if (normPattern.length() > matchedPattern.length()) {
+						matched = rule;
+						matchedPattern = normPattern;
+					}
 					break;
 				}
 			}

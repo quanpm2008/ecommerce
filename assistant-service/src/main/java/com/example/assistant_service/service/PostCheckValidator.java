@@ -29,8 +29,14 @@ public class PostCheckValidator {
 	private static final Pattern HARDWARE_SPEC = Pattern.compile(
 			"\\b(?:\\d+(?:[.,]\\d+)?\\s*(?:gb|tb|mb|mah|wh|w|hz|inch|kg|g|cm|mm|vnd|trieu|tr|nghin|ngan|k|d)|(?:\\d+(?:[.,]\\d{3})+|\\d{4,}|\\d+(?:[.,]\\d+)?\\s*(?:trieu|tr|nghin|ngan))\\s*dong|(?:pin|su dung|thoi luong(?: pin)?)\\s+\\d+(?:[.,]\\d+)?\\s*gio)\\b");
 
-	private static final Pattern POLICY_MENTION = Pattern.compile(
-			"\\b(huy don|hoan tien|doi tra|tra hang|bao hanh|hoa hong|rut tien|dia chi|mat khau|tai khoan|thong bao|chinh sach|gioi han|banned|disabled|delivered|confirmed|packing)\\b");
+	private static final Pattern STRICT_POLICY_TOPIC = Pattern.compile(
+			"\\b(huy don|hoan tien|doi tra|tra hang|bao hanh|hoa hong|rut tien|mat khau|quyet toan|banned|disabled)\\b");
+
+	private static final Pattern RETURN_OR_WARRANTY_TOPIC = Pattern.compile(
+			"\\b(doi tra|tra hang|bao hanh)\\b");
+
+	private static final Pattern POLICY_NUMBER_CONTEXT = Pattern.compile(
+			"\\b(toi da|toi thieu|gioi han|trong vong|thoi han|chinh sach|quy dinh|huy don|hoan tien|doi tra|tra hang|bao hanh|hoa hong|rut tien|gio hang|quy dinh danh gia|dieu kien danh gia|viet danh gia|sua danh gia|mat khau|quyet toan|xac nhan|tu dong)\\b");
 
 	private static final Pattern TIMEFRAME_OR_PCT = Pattern.compile(
 			"\\b(\\d+)\\s*(ngay|phut|gio|lan|dia chi|thong bao|dong|don vi|ky tu|tep|video|%|bps)\\b");
@@ -91,9 +97,10 @@ public class PostCheckValidator {
 			return ValidationOutcome.fail("POSTCHECK_REJECTED", false, null);
 		}
 
-		// 3. Policy consistency & contradiction verification
+		// 3. Policy consistency & contradiction verification (exclude real product names like "Hộp chia thuốc 7 ngày")
 		PolicyAudit audit = auditPolicyText(
-				sanitizedText, llm.seenPoliciesById(), llm.policyToolCalled(), llm.ownDataToolCalled());
+				sanitizedText, llm.seenPoliciesById(), llm.seenProductsById().values(),
+				llm.policyToolCalled(), llm.ownDataToolCalled());
 		if (!audit.passed()) {
 			return ValidationOutcome.fail("POSTCHECK_REJECTED", true, audit.feedback());
 		}
@@ -121,19 +128,34 @@ public class PostCheckValidator {
 	private static PolicyAudit auditPolicyText(
 			String text,
 			java.util.Map<String, PolicyChunk> seenPolicies,
+			java.util.Collection<ProductCard> seenProducts,
 			boolean policyToolCalled,
 			boolean ownDataToolCalled) {
 		String norm = VietnameseText.normalize(text);
+		if (seenProducts != null) {
+			for (ProductCard card : seenProducts) {
+				if (card != null && card.productName() != null && !card.productName().isBlank()) {
+					String normName = VietnameseText.normalize(card.productName());
+					if (normName.length() >= 4) {
+						norm = norm.replace(normName, " ");
+					}
+				}
+			}
+		}
 		String withoutSpecs = HARDWARE_SPEC.matcher(norm).replaceAll(" ");
-		boolean mentionsPolicy = POLICY_MENTION.matcher(withoutSpecs).find();
+		boolean mentionsPolicy = STRICT_POLICY_TOPIC.matcher(withoutSpecs).find();
 		Matcher timeMatcher = TIMEFRAME_OR_PCT.matcher(withoutSpecs);
 
 		List<String> extractedNumbers = new ArrayList<>();
 		while (timeMatcher.find()) {
-			int start = Math.max(0, timeMatcher.start() - 40);
-			String contextWindow = withoutSpecs.substring(start, timeMatcher.end());
-			// Ignore user-echoed timeframes inside explicit negation ("chua ho tro ... 30 ngay")
-			if (!NEGATION_PREFIX.matcher(contextWindow).find()) {
+			int start = Math.max(0, timeMatcher.start() - 50);
+			int end = Math.min(withoutSpecs.length(), timeMatcher.end() + 30);
+			String contextWindow = withoutSpecs.substring(start, end);
+			String prefixWindow = withoutSpecs.substring(Math.max(0, timeMatcher.start() - 40), timeMatcher.end());
+			// Ignore non-policy numbers (e.g. "Hộp chia thuốc 7 ngày", "100% cotton", "bình giữ nhiệt 24 giờ")
+			// and user-echoed timeframes inside explicit negation ("chua ho tro ... 30 ngay")
+			if (POLICY_NUMBER_CONTEXT.matcher(contextWindow).find()
+					&& !NEGATION_PREFIX.matcher(prefixWindow).find()) {
 				extractedNumbers.add(timeMatcher.group(1) + " " + timeMatcher.group(2));
 			}
 		}
@@ -142,10 +164,15 @@ public class PostCheckValidator {
 			return new PolicyAudit(true, false, null);
 		}
 
-		// When the turn answered from live :own account tools (order/cart/payment/wallet status) without
-		// making ungrounded policy duration/percentage claims, do not force a redundant get_policy call.
-		if (ownDataToolCalled && extractedNumbers.isEmpty() && (!policyToolCalled || seenPolicies.isEmpty())) {
-			return new PolicyAudit(true, false, null);
+		// When the turn answered from live :own account tools (remaining checkout minutes, unread notifications,
+		// saved addresses, cart line counts, order commission/status), allow live numbers while still blocking
+		// fabricated return/warranty policy timeframes (e.g. "đổi trả miễn phí trong 30 ngày").
+		if (ownDataToolCalled && (!policyToolCalled || seenPolicies.isEmpty())) {
+			boolean fabricatedReturnClaim = RETURN_OR_WARRANTY_TOPIC.matcher(withoutSpecs).find()
+					&& !extractedNumbers.isEmpty();
+			if (!fabricatedReturnClaim) {
+				return new PolicyAudit(true, false, null);
+			}
 		}
 
 		if ((mentionsPolicy || !extractedNumbers.isEmpty()) && (!policyToolCalled || seenPolicies.isEmpty())) {

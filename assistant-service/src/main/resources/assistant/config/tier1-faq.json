@@ -10,7 +10,10 @@
       "han thanh toan",
       "phien thanh toan het han",
       "thanh toan trong bao lau",
-      "thoi han thanh toan"
+      "thoi han thanh toan",
+      "bao lau het han thanh toan",
+      "giu don bao lau",
+      "giu hang bao lau"
     ],
     "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-2",
     "title": "Thời hạn chờ thanh toán 15 phút",
@@ -24,7 +27,10 @@
       "khi nao duoc huy don",
       "huy don sau khi thanh toan",
       "co huy don duoc khong",
-      "huy don truoc khi dong goi"
+      "huy don truoc khi dong goi",
+      "cach huy don",
+      "lam sao huy don",
+      "huy don duoc khong"
     ],
     "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-4",
     "title": "Quy định hủy đơn hàng",
@@ -38,7 +44,9 @@
       "tra hang",
       "hoan hang sau khi nhan",
       "nhan hang roi co tra duoc khong",
-      "bao hanh doi tra"
+      "bao hanh doi tra",
+      "doi hang duoc khong",
+      "tra hang duoc khong"
     ],
     "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-5",
     "title": "Chính sách đổi trả sau khi giao hàng",
@@ -52,7 +60,10 @@
       "co che hoan tien",
       "hoan tien that bai",
       "thu lai hoan tien",
-      "bao lau nhan duoc tien hoan"
+      "bao lau nhan duoc tien hoan",
+      "bao lau thi hoan tien",
+      "hoan tien mat bao lau",
+      "quy trinh hoan tien"
     ],
     "policyId": "05-hoan-tien-xu-ly-su-co#muc-2",
     "title": "Cơ chế hoàn tiền & tự động thử lại",
@@ -65,7 +76,10 @@
       "nguoi ban giao trong bao lau",
       "tu dong xac nhan nhan hang",
       "han 7 ngay",
-      "qua 7 ngay khong giao"
+      "qua 7 ngay khong giao",
+      "thoi gian giao hang",
+      "bao lau thi giao",
+      "may ngay giao hang"
     ],
     "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-3",
     "title": "Hai mốc thời hạn 7 ngày của đơn hàng",
@@ -95,7 +109,10 @@
       "mien phi van chuyen",
       "freeship khong",
       "co freeship",
-      "cuoc van chuyen"
+      "cuoc van chuyen",
+      "ship bao nhieu",
+      "phi giao hang",
+      "giao hang mat phi khong"
     ],
     "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-1",
     "title": "Phí vận chuyển 0 VND",
@@ -107,10 +124,16 @@
     "patterns": [
       "thanh toan khi nhan hang",
       "tra tien khi nhan hang",
+      "nhan hang tra tien",
       "ship cod",
       "co cod khong",
       "ho tro cod",
-      "thanh toan cod"
+      "thanh toan cod",
+      "thu ho cod",
+      "tra tien mat",
+      "phuong thuc thanh toan",
+      "hinh thuc thanh toan",
+      "thanh toan bang cach nao"
     ],
     "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-1",
     "title": "Phương thức thanh toán & COD",
@@ -123,7 +146,10 @@
       "hoa don vat",
       "xuat hoa don",
       "hoa don do",
-      "hoa don dien tu"
+      "hoa don dien tu",
+      "xem hoa don",
+      "tai hoa don",
+      "lay hoa don"
     ],
     "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-1",
     "title": "Xuất hóa đơn VAT",
@@ -169,7 +195,10 @@
       "dia chi luu toi da",
       "so dia chi toi da",
       "so dia chi giao hang",
-      "khong thay quan huyen"
+      "khong thay quan huyen",
+      "them dia chi giao hang",
+      "tao dia chi nhan hang",
+      "cai dat dia chi"
     ],
     "policyId": "01-tai-khoan-bao-mat-dia-chi#muc-3",
     "title": "Sổ địa chỉ giao hàng",
@@ -263,8 +292,11 @@
     "patterns": [
       "hoa hong bao nhieu",
       "phi san thu bao nhieu",
+      "san thu phi bao nhieu",
+      "phi ban hang",
       "ty le hoa hong",
-      "chiet khau nguoi ban"
+      "chiet khau nguoi ban",
+      "hoa hong san"
     ],
     "policyId": "06-quy-dinh-nguoi-ban#muc-3",
     "title": "Hoa hồng nền tảng cho Người bán (5%)",
@@ -277,7 +309,10 @@
       "rut tien toi thieu",
       "khi nao duoc rut tien",
       "rut so du kha dung",
-      "so du cho quyet toan"
+      "so du cho quyet toan",
+      "han muc rut tien",
+      "toi thieu rut tien",
+      "bao nhieu thi rut duoc"
     ],
     "policyId": "06-quy-dinh-nguoi-ban#muc-4",
     "title": "Quyết toán ví & Rút tiền Người bán",
@@ -295,6 +330,78 @@
     "policyId": "06-quy-dinh-nguoi-ban#muc-2",
     "title": "Giới hạn đăng sản phẩm & Media (Người bán)",
     "answer": "Mỗi sản phẩm thuộc **1 ngành hàng** trong 10 ngành hàng nền, có 1 giá nguyên dương (VND), mô tả tối đa **5.000 ký tự**, bắt buộc ít nhất **1 ảnh/video** và tối đa **9 tệp** (trong đó tối đa **2 video**). Sản phẩm mới tạo ở trạng thái ẩn (`HIDDEN`) cho tới khi khởi tạo tồn kho hợp lệ."
+  },
+  {
+    "id": "t1-cancellation-fee",
+    "audience": "PUBLIC",
+    "patterns": [
+      "phi huy don",
+      "phi huy don hang",
+      "huy don co mat phi",
+      "huy don hang co mat phi",
+      "huy don mat phi khong",
+      "huy don mat tien khong"
+    ],
+    "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-4",
+    "title": "Phí hủy đơn hàng",
+    "answer": "Hủy đơn hàng hợp lệ khi đơn vẫn ở trạng thái **`PAID`** (trước khi Người bán chuyển sang đóng gói `PACKING`) **không mất phí hủy** và hệ thống tự động tạo yêu cầu hoàn 100% số tiền của đơn đó *(chế độ mô phỏng nội bộ)*."
+  },
+  {
+    "id": "t1-change-order",
+    "audience": "PUBLIC",
+    "patterns": [
+      "sua don hang da dat",
+      "chinh sua don hang",
+      "doi so luong don hang",
+      "thay doi san pham trong don",
+      "them san pham vao don da dat"
+    ],
+    "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-4",
+    "title": "Chỉnh sửa đơn hàng sau khi đặt",
+    "answer": "Hệ thống **không hỗ trợ chỉnh sửa trực tiếp** sản phẩm, số lượng hay địa chỉ trên đơn hàng đã tạo. Nếu đơn vẫn ở trạng thái **`PAID`** (trước khi Người bán chuyển sang `PACKING`), bạn có thể hủy đơn và đặt lại đơn mới."
+  },
+  {
+    "id": "t1-payment-issue",
+    "audience": "PUBLIC",
+    "patterns": [
+      "thanh toan bi loi",
+      "loi thanh toan",
+      "bi tru tien nhung chua co don",
+      "thanh toan thanh cong muon",
+      "tru tien nhung don bi dong"
+    ],
+    "policyId": "05-hoan-tien-xu-ly-su-co#muc-1",
+    "title": "Xử lý sự cố thanh toán & hoàn tiền phiên muộn",
+    "answer": "Nếu giao dịch thanh toán báo thành công muộn sau khi phiên chờ thanh toán 15 phút đã đóng (`CLOSED`), hệ thống tự động tạo yêu cầu **hoàn tiền toàn bộ phiên (`FULL_CHECKOUT`)** và tự động thử lại tối đa 3 lần (1 phút, 5 phút, 15 phút) nếu gặp lỗi *(chế độ mô phỏng nội bộ)*."
+  },
+  {
+    "id": "t1-contact-support",
+    "audience": "PUBLIC",
+    "patterns": [
+      "lien he cskh",
+      "cham soc khach hang",
+      "gap nhan vien ho tro",
+      "chat voi nhan vien",
+      "so hotline",
+      "tong dai ho tro"
+    ],
+    "policyId": "01-tai-khoan-bao-mat-dia-chi#muc-4",
+    "title": "Kênh hỗ trợ & Theo dõi thông báo",
+    "answer": "Ở phiên bản hiện tại (MVP), nền tảng **chưa tích hợp kênh chat trực tiếp với nhân viên CSKH hoặc tổng đài hotline**. Bạn có thể theo dõi mọi cập nhật thanh toán, đơn hàng, hoàn tiền tại mục **Đơn hàng / Thông báo** trong ứng dụng hoặc hỏi trực tiếp trợ lý này."
+  },
+  {
+    "id": "t1-delete-edit-account",
+    "audience": "PUBLIC",
+    "patterns": [
+      "xoa tai khoan",
+      "huy tai khoan",
+      "sua thong tin tai khoan",
+      "doi so dien thoai tai khoan",
+      "cap nhat ho so tai khoan"
+    ],
+    "policyId": "01-tai-khoan-bao-mat-dia-chi#muc-1",
+    "title": "Cập nhật thông tin & Xóa tài khoản",
+    "answer": "Bạn có thể cập nhật **họ tên, số điện thoại và ảnh đại diện** tại mục Hồ sơ tài khoản (riêng **email đăng nhập không thể tự đổi** sau khi đăng ký; tài khoản Người bán đã nộp hồ sơ không đổi được tên shop). Phiên bản hiện tại chưa hỗ trợ tính năng tự xóa tài khoản trực tiếp."
   },
   {
     "id": "t1-seller-logo",
