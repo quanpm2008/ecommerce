@@ -14,6 +14,11 @@ Sau khi đổi task definition Order, `lifecycle stop` vẫn dùng được như
 deploy release mới trước lần start tiếp theo**. Không sửa proof bất biến của
 `74bc8122` để bỏ qua kiểm tra task definition.
 Không apply Terraform trong lúc phục vụ vì sẽ tạo lại rule maintenance.
+Khi chuẩn bị input release, dùng `runtime_secret_arns` từ `scripts/aws/bootstrap-secrets.py`.
+`order.internal.tokens.identity` và `finance.internal.tokens.identity` phải trỏ
+tới ARN `identity.obligations.service-token`, không phải token chiều ngược lại.
+Với input cũ, cập nhật cả hai ánh xạ và quyền đọc SSM của execution role tương ứng
+trước khi rollout. Không ghi đè giá trị token dùng cho Order/Finance gọi Identity.
 Distribution media S3 `d2ut79vw54adcw.cloudfront.net` độc lập với API.
 
 Nguồn: [kế hoạch AWS đang thực hiện](plans/active/aws-ec2-terraform.md),
@@ -237,6 +242,36 @@ CloudFront. RDS có thể tự bật lại sau bảy ngày stopped. Giữ URL kh
 hệ thống miễn phí; không tự xóa dữ liệu để tránh phí.
 
 ## Kết quả
+
+### 23/12/2026: chuẩn hóa RAM collector
+
+Cả 9 task healthy, mỗi `cwagent` và `otel-sanitizer` chạy với giới hạn
+512 MiB. Finance dùng task 3072 MiB, Discovery 2048 MiB. Tại thời điểm
+nghiệm thu cả 9 service có `Latency` mới. Outputs:
+`.terraform/operator-uniform.OT23tO/outputs.json`. State đã ghi nhận
+Discovery `:16` với image `f2dddc79` đang chạy, khác release `74bc8122`
+của các ứng dụng còn lại. Không dùng proof cũ để start lại. Khi triển khai
+release tiếp theo, giữ sizing này và kiểm tra thay đổi image cùng rule
+maintenance. Lease và thời điểm dừng thủ công không đổi.
+
+### 23/12/2026: Product, Notification và Order
+
+Đã triển khai Product `:14`, Notification `:13`, Order `:15` và đồng bộ
+Terraform cho cả sáu service đã sửa collector. Outputs riêng:
+`.terraform/operator-collectors.YtHOPP/outputs.json`. Không dùng để start
+release cũ: Discovery đang chạy `:14` khác image của `:12` trong state.
+Giữ quy trình maintenance và phát hành mới trước lần start tiếp theo.
+Product đã có quyền ghi `dataset/default`, chưa thấy lại lỗi 403 nhưng
+chưa xác minh được series OTLP qua PromQL. Notification đã gửi log mới.
+Finance vẫn phục vụ nhưng `cwagent` dừng do OOM.
+
+### 23/12/2026: khôi phục telemetry Gateway, Payment và Identity
+
+Cả 9 sanitizer đã chạy bản sửa quyền đọc cấu hình. Gateway `:14`, Payment
+`:13` và Identity `:14` dùng `cwagent` 512 MiB, có metric Latency và trace
+X-Ray mới. Cả 9 agent chạy nhưng Product còn lỗi 403 khi gửi metric OTLP. Xem
+[kế hoạch AWS](plans/active/aws-ec2-terraform.md) để đối chiếu revision ECS
+với Terraform trước lần phát hành tiếp theo; không apply plan cũ khi đang phục vụ.
 
 ### 22/12/2026: backend hoạt động trong cửa sổ sáu ngày
 

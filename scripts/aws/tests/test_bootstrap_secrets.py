@@ -87,6 +87,11 @@ print("MkU3OEVBNTcwNTJENDM2Qk")
         self.assertEqual(order["order.finance.service-token"], finance["finance.internal.tokens.order"])
         self.assertEqual(finance["finance.order.credential"], order["order.internal.tokens.finance"])
         self.assertNotEqual(order["order.finance.service-token"], finance["finance.order.credential"])
+        identity = runtime["identity-service"]
+        for service, config in (("order", order), ("finance", finance)):
+            self.assertEqual(config[f"{service}.internal.tokens.identity"], identity["identity.obligations.service-token"])
+            self.assertEqual(config[f"{service}.identity.service-token"], identity[f"identity.internal.clients.{service}-service"])
+            self.assertNotEqual(config[f"{service}.internal.tokens.identity"], config[f"{service}.identity.service-token"])
         persisted = json.loads(self.state.read_text())
         self.assertEqual(len(persisted), len(set(persisted)))
         for name, secret in persisted.items():

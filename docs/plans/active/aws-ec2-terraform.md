@@ -619,6 +619,87 @@ for December 22–27. Public opening is not part of this trial.
   ALB/public IPv4/storage/retained images and logs remain billable while compute
   is stopped; RDS automatically starts after seven stopped days.
 
+### Uniform collector memory — 2026-12-23
+
+- Set both collectors to 512 MiB. Preserve app and simulator limits, CPU,
+  live image digests and lease. Finance needs 3072 MiB and Discovery 2048 MiB.
+  Product already matches. Roll Payment last after checking for transactions;
+  retain all prior task revisions for rollback under the operator lock.
+- Gross USD 55.27 plus 111 hours of the prior USD 71/144 h compute estimate,
+  USD 1.23 for two extra GiB at USD 0.00553/GiB-hour, USD 19 allowance and
+  USD 1 rolling overlap, with 10% incremental contingency and USD 3 frontend:
+  under USD 143 at low traffic. Keep conservative USD 149 forecast.
+  Private receipts: `.terraform/operator-uniform.OT23tO/`.
+- Completed: Finance `:12`, Cart `:14`, Discovery `:16`, Notification `:14`,
+  Order `:16`, Identity `:15`, Gateway `:15`, Payment `:14`. Product `:14`
+  unchanged. No application image, environment, secret references or command
+  changes. All nine tasks healthy, 18 collectors running at 512 MiB each,
+  nine fresh Latency series and sampled Finance/Payment traces.
+- Reconciled eight task/service bindings and outputs using isolated imports,
+  refresh and an output-only plan. Read back remote state and released lock.
+  The private import workspace used Discovery's live `f2dddc79` metadata and
+  image, not the common `74bc8122` release. This is not a new release proof.
+  Review the next release plan for Discovery and maintenance before applying.
+
+### Product, Notification and Order collectors — 2026-12-23
+
+- Scope: grant Product OTLP writes only on the regional default dataset,
+  raise its OOM-killed sanitizer and the three CloudWatch agents to 512 MiB,
+  retain task sizes, verify Notification log delivery and reconcile six ECS
+  revisions without touching routing or the separate Discovery image drift.
+- Use `.terraform/operator-collectors.YtHOPP/` for private receipts. Keep the
+  operator lock, snapshot state and policy, preserve old task revisions for
+  rollback. Do not force state writes or apply a maintenance rule.
+- Completed ECS updates: Product `:14`, Notification `:13`, Order `:15`.
+  Verified new Application Signals Latency and X-Ray traces for all three,
+  fresh Notification EMF log delivery and no repeated 403 or cancellation
+  errors in the new agent streams. Product's dedicated OTLP dataset write
+  was allowed by custom policy simulation; direct PromQL returned no series,
+  so OTLP dataset ingestion is not independently proven. Principal simulation
+  returned an Organizations denial even for working X-Ray writes.
+- Reconciled the six service/task bindings and Product inline policy using
+  isolated Terraform imports, refresh and output-only changes. Checked the
+  remote snapshot before publishing without force, read back the six live
+  revision matches and verified no configuration diff with `-refresh=false`.
+  This is not a full drift check: Discovery and maintenance are unchanged.
+  Released the lock. Finance agent separately exited 137; app remained healthy.
+
+### Identity CloudWatch Agent and fleet review — 2026-12-23
+
+- Identity `:13` agent exited 137 (OOM). Roll only Identity under the same
+  lock protocol, keeping the 3072 MiB task and raising `cwagent` to 512 MiB.
+  Retain `:13` for rollback. Reuse `.terraform/operator-cwagent.NwpTbj/`.
+- Review per-container memory samples, export errors and live telemetry.
+  No other service changes authorized in this step.
+- Completed via ECS `identity-service:14`, lock released. Identity API 200,
+  21 X-Ray trace summaries and fresh Latency datapoints. All nine tasks
+  healthy with both collectors running. Reconcile this revision alongside
+  Gateway and Payment in the next maintenance release.
+- Ten-hour Container Insights review (running task samples only): agent
+  peaks Notification 235, Product 229 and Order 204 MiB of 256. Minute
+  samples can miss OOM spikes. Product OTLP metric exports returned 403
+  for `cloudwatch:PutMetricData` on `dataset/default` despite fresh Latency
+  data. Notification had canceled PutLogEvents calls. No IAM changes.
+
+### Gateway and Payment CloudWatch Agent memory — 2026-12-23
+
+- Both `cwagent` containers exited 137 (ECS OutOfMemoryError); all nine
+  sanitizers ran the corrected image. Raise only these agents to 512 MiB,
+  keeping task sizes, application images, lease and public routing unchanged.
+- Roll Gateway first, then Payment (single replica, brief downtime) after
+  checking payment activity. Verify both agents, targets, API and telemetry.
+  On regression restore the previous task contents under the operator lock.
+  Private inputs and receipts: `.terraform/operator-cwagent.NwpTbj/`.
+- Completed under the operator lock via ECS register/update, not Terraform
+  apply: the targeted plan would recreate the maintenance rule. Only
+  `cwagent.memory` changed. Gateway `:14` and Payment `:13` completed, targets
+  healthy, both services emitted Application Signals Latency and X-Ray traces,
+  products/categories HTTP 200. Lock released. Terraform validation and 20
+  security tests passed. See `live.json` for current revisions; reconcile
+  Terraform at the next maintenance release. Never apply the saved plan.
+- At final check all nine services were healthy, but Identity's 256 MiB
+  `cwagent` had separately exited 137 (OOM). Identity was not redeployed.
+
 ### OTEL sanitizer & CWAgent fix — 2026-12-22
 
 - Diagnosed `ConnectException: Failed to connect to /127.0.0.1:4318` across all

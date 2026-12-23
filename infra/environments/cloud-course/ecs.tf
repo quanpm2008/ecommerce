@@ -44,16 +44,19 @@ locals {
 }
 
 locals {
-  collector_kinds = { sanitizer = { name = "otel-sanitizer", memory = 256, cpu = 32 }, cwagent = { name = "cwagent", memory = 256, cpu = 64 } }
+  collector_kinds = {
+    sanitizer = { name = "otel-sanitizer", cpu = 32 }
+    cwagent   = { name = "cwagent", cpu = 64 }
+  }
   instrumented_task_memory = {
-    discovery-service = 1024
+    discovery-service = 2048
     gateway-service = 2048
     identity-service = 3072
     product-service = 3072
     cart-service = 2048
     order-service = 3072
     payment-service = 3072
-    finance-service = 2048
+    finance-service = 3072
     notification-service = 2048
   }
   observability_app_environment = {
@@ -189,6 +192,12 @@ resource "aws_iam_role_policy" "task_permissions" {
         { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = compact([try("${aws_cloudwatch_log_group.application_signals[0].arn}:*", null), try("${aws_cloudwatch_log_group.service_events[each.key].arn}:*", null)]) },
         { Effect = "Allow", Action = ["cloudwatch:PutMetricData"], Resource = "*", Condition = { StringEquals = { "cloudwatch:namespace" = ["ApplicationSignals", "CWAgent"] } } }
       ] : statement if var.enable_observability],
+      var.enable_observability && each.key == "product-service" ? [{
+        Sid      = "PublishProductOtlpMetrics"
+        Effect   = "Allow"
+        Action   = ["cloudwatch:PutMetricData"]
+        Resource = "arn:aws:cloudwatch:${local.region}:${var.aws_account_id}:dataset/default"
+      }] : [],
       flatten([
         for service, permissions in {
           identity-service = [
@@ -272,7 +281,7 @@ resource "aws_ecs_task_definition" "application" {
     name      = collector.name
     image     = "${aws_ecr_repository.observability[kind].repository_url}@${lookup(var.observability_image_digests, kind, "")}"
     essential = false
-    memory    = collector.memory
+    memory    = 512
     cpu       = collector.cpu
     environment = concat(
       [{ name = "AWS_REGION", value = local.region }, { name = "AWS_DEFAULT_REGION", value = local.region }],

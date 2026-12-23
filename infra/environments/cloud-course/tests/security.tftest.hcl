@@ -4,6 +4,7 @@ mock_provider "aws" {
   mock_data "aws_ami" { defaults = { id = "ami-0123456789abcdef0" } }
   mock_data "aws_rds_engine_version" { defaults = { version = "16.6" } }
   mock_resource "aws_sns_topic" { defaults = { arn = "arn:aws:sns:ap-southeast-1:123456789012:operations" } }
+  mock_resource "aws_cloudwatch_log_group" { defaults = { arn = "arn:aws:logs:ap-southeast-1:123456789012:log-group:mock" } }
   mock_resource "aws_sqs_queue" { defaults = { arn = "arn:aws:sqs:ap-southeast-1:123456789012:ecommerce-cloud-course-checkout-expiry", url = "https://sqs.ap-southeast-1.amazonaws.com/123456789012/ecommerce-cloud-course-checkout-expiry" } }
   mock_resource "aws_s3_bucket" { defaults = { arn = "arn:aws:s3:::mock-bucket", bucket_regional_domain_name = "mock-bucket.s3.ap-southeast-1.amazonaws.com" } }
   mock_resource "aws_iam_openid_connect_provider" { defaults = { arn = "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com" } }
@@ -287,12 +288,21 @@ run "observability_enabled_all_services" {
   assert {
     condition = alltrue([for key, task in aws_ecs_task_definition.application : (
       tonumber(task.memory) == local.instrumented_task_memory[key] &&
+      sum([for c in jsondecode(task.container_definitions) : c.memory]) <= tonumber(task.memory) &&
       alltrue([for c in jsondecode(task.container_definitions) : c.memory == lookup(
-        { "payment-simulator" = 512, "payment-service" = 1536, "finance-service" = 1536, "otel-sanitizer" = 256, "cwagent" = 256 },
+        { "payment-simulator" = 512, "payment-service" = 1536, "finance-service" = 1536, "otel-sanitizer" = 512, "cwagent" = 512 },
         c.name, local.application_services[key].memory
       )])
     )])
     error_message = "Observability task sizing must follow the approved per-service task table while retaining app and simulator memory reservations."
+  }
+  assert {
+    condition = alltrue([for key, policy in aws_iam_role_policy.task_permissions :
+      one([for s in jsondecode(policy.policy).Statement : s.Resource
+        if s.Effect == "Allow" && contains(flatten([s.Action]), "cloudwatch:PutMetricData") && !can(s.Condition)
+      ]) == (key == "product-service" ? "arn:aws:cloudwatch:ap-southeast-1:123456789012:dataset/default" : null)
+    ])
+    error_message = "Only Product may write OTLP metrics without a namespace condition, restricted to the account's regional default dataset."
   }
   assert {
     condition = aws_ecr_repository.observability["sanitizer"].image_tag_mutability == "IMMUTABLE" && aws_ecr_repository.observability["cwagent"].image_tag_mutability == "IMMUTABLE" && alltrue([for task in aws_ecs_task_definition.application : alltrue([for container in jsondecode(task.container_definitions) : !contains(["otel-sanitizer", "cwagent"], container.name) || can(regex("@sha256:[0-9a-f]{64}$", container.image))])])

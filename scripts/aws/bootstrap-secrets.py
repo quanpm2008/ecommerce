@@ -62,10 +62,10 @@ DB_ROLES = ("identity_app", "product_app", "cart_app", "order_app", "payment_app
 # Each tuple represents one credential shared by all listed caller/callee properties.
 SHARED = (
     ("identity-service:identity.internal.clients.cart-service", "cart-service:cart.internal.service-token"),
-    ("identity-service:identity.internal.clients.order-service", "order-service:order.identity.service-token", "order-service:order.internal.tokens.identity"),
+    ("identity-service:identity.internal.clients.order-service", "order-service:order.identity.service-token"),
     ("identity-service:identity.internal.clients.product-service", "product-service:internal.security.service-token"),
     ("identity-service:identity.internal.clients.payment-service", "payment-service:payment.identity.service-token"),
-    ("identity-service:identity.internal.clients.finance-service", "finance-service:finance.identity.service-token", "finance-service:finance.internal.tokens.identity"),
+    ("identity-service:identity.internal.clients.finance-service", "finance-service:finance.identity.service-token"),
     ("identity-service:identity.internal.clients.notification-service", "notification-service:notification.internal.service-token"),
     ("order-service:order.product.service-token", "product-service:product.internal.tokens.order"),
     ("product-service:product.order.service-token", "order-service:order.internal.tokens.product"),
@@ -76,7 +76,8 @@ SHARED = (
     ("finance-service:finance.order.credential", "order-service:order.internal.tokens.finance"),
     ("payment-service:payment.internal.finance-token", "finance-service:finance.payment.credential"),
     ("product-service:product.notification.service-token", "notification-service:notification.internal.clients.product-service"),
-    ("identity-service:identity.obligations.service-token", "notification-service:notification.internal.clients.identity-service"),
+    ("identity-service:identity.obligations.service-token", "order-service:order.internal.tokens.identity",
+     "finance-service:finance.internal.tokens.identity", "notification-service:notification.internal.clients.identity-service"),
 )
 
 
