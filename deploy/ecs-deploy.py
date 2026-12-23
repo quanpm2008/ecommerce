@@ -400,7 +400,8 @@ def deploy(aws, args, result: dict) -> None:
     touched: list[tuple[str, str]] = []
     try:
         for item in plan:
-            # The AWS session lasts two hours; keep enough of it to roll everything back.
+            # Rolling back takes about as long as deploying did. The job stops after 175 minutes (deploy.yml), so with
+            # 75 here, one last service that takes all of --timeout still leaves enough to undo everything.
             require(time.monotonic() - started < args.budget_minutes * 60, f"quá {args.budget_minutes} phút, dừng và rollback")
             item["previous"] = registered(aws, item["previous"], item["definition"])
             cd_labels(item["next"], item["service"]).update({PREVIOUS_LABEL: item["previous"], RUN_LABEL: stamp})
@@ -433,7 +434,7 @@ def parse_args(argv=None):
     parser.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
     parser.add_argument("--api-origin", default=API_ORIGIN)
     parser.add_argument("--timeout", type=int, default=900, help="seconds for one service to become stable")
-    parser.add_argument("--budget-minutes", type=int, default=50, help="start no further service after this long")
+    parser.add_argument("--budget-minutes", type=int, default=75, help="start no further service after this long")
     parser.add_argument("--result", default="results/deploy.json", help="summary for notify_discord.py")
     args = parser.parse_args(argv)
     if not args.rollback and not (re.fullmatch(r"[0-9a-f]{40}", args.release) and args.registry):

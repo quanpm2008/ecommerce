@@ -144,6 +144,22 @@ class DeployTests(unittest.TestCase):
         self.assertEqual((code, result["rollback"]), (1, "done"))
         self.assertEqual(aws.running, {s: f"arn/{s}:1" for s in cd.ORDER})
 
+    def test_out_of_time_starts_no_further_service_and_rolls_back(self):
+        minutes = [0]
+
+        class SlowAws(FakeAws):
+            def call(self, args, **options):
+                if args[1] == "update-service":
+                    minutes[0] += 40
+                return super().call(args, **options)
+        aws = SlowAws()
+        with mock.patch.object(cd.time, "monotonic", lambda: minutes[0] * 60):
+            code, result = self.deploy(aws)
+        self.assertEqual((code, result["rollback"]), (1, "done"))
+        self.assertIn("quá 75 phút", result["error"])
+        self.assertNotIn("gateway-service", [s for s, _ in aws.updates])
+        self.assertEqual(aws.running, {s: f"arn/{s}:1" for s in cd.ORDER})
+
     def test_cancelled_run_releases_the_lock_and_names_what_is_left(self):
         def smoke(origin):
             raise KeyboardInterrupt
