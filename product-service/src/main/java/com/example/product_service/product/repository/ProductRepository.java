@@ -24,7 +24,20 @@ public interface ProductRepository extends JpaRepository<Product, UUID>,
 
     boolean existsBySellerId(UUID sellerId);
 
+    interface CategoryProductCount {
+        UUID getCategoryId();
+
+        long getProductCount();
+    }
+
     long countByCategoryId(UUID categoryId);
+
+    @Query("""
+            select p.categoryId as categoryId, count(p) as productCount
+            from Product p
+            group by p.categoryId
+            """)
+    List<CategoryProductCount> countProductsGroupedByCategory();
 
     List<Product> findByCategoryIdAndStatusAndProductIdNot(
             UUID categoryId,
