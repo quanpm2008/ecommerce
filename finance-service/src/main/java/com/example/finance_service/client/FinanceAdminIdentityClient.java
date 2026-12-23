@@ -12,6 +12,6 @@ public interface FinanceAdminIdentityClient {
     Envelope seller(@PathVariable("sellerId") UUID sellerId, @RequestHeader("Authorization") String bearer);
     record Envelope(Data data) {}
     record Data(User user, Profile sellerProfile) {}
-    record User(UUID userId) {}
-    record Profile(String sellerName) {}
+    record User(UUID userId, String fullName) {}
+    record Profile(UUID sellerId) {}
 }

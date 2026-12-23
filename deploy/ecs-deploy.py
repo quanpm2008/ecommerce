@@ -44,6 +44,11 @@ CLUSTER = "ecommerce-cloud-course"
 ARTIFACTS_BUCKET = f"ecommerce-artifacts-{ACCOUNT}-{REGION}"
 ECR = f"{ACCOUNT}.dkr.ecr.{REGION}.amazonaws.com"
 ECR_PREFIX = "ecommerce/cloud-course"
+# Finance's out-of-band wallet fix has the same migrations as its base commit.
+# Keep its release distinct for change detection and rollback.
+WALLET_RELEASE = "wallet-name-cd3ad902-071331"
+WALLET_IMAGE = f"{ECR}/{ECR_PREFIX}/finance-service@sha256:542f67fd6b43568e99c3d4d74004d5a64621dd80bc0abe90aaaaf27045970f3a"
+WALLET_BASE = "cd3ad9023bf88876c4e32a954fb665efdf01fdcf"
 API_ORIGIN = "https://d3ovydgp2s4zbn.cloudfront.net"
 AGENT_LABEL = "ecommerce.adot-version"  # set by build.yml
 # On the service's container in every revision this script registers: what --rollback needs.
@@ -109,13 +114,15 @@ def commit_known(sha: str) -> bool:
 
 
 def image_changed(old: str, new: str, service: str) -> bool:
-    if not commit_known(old):
+    if old == WALLET_RELEASE or not commit_known(old):
         return True
     paths = [f"{d}/{part}" for d in source_dirs(service) for part in ("src/main", "pom.xml", "Dockerfile")]
     return bool(git_diff(old, new, paths))
 
 
 def migrations_between(old: str, new: str, service: str) -> list[str]:
+    if old == WALLET_RELEASE:
+        old = WALLET_BASE
     if not commit_known(old):
         return [f"{service}: commit đang chạy {old[:7]} không có trong git, không biết có migration mới hay không"]
     return git_diff(old, new, [f"{d}/src/main/resources/db/migration" for d in source_dirs(service)])
@@ -133,6 +140,8 @@ def app_containers(definition: dict) -> list[str]:
 def running_release(definition: dict, service: str) -> str:
     container = next(c for c in definition["containerDefinitions"] if c["name"] == service)
     release = next((e["value"] for e in container.get("environment", []) if e["name"] == "APP_RELEASE"), "")
+    if service == "finance-service" and release == WALLET_RELEASE and container["image"] == WALLET_IMAGE:
+        return release
     require(re.fullmatch(r"[0-9a-f]{40}", release) is not None, f"{service}: APP_RELEASE is not a commit SHA")
     return release
 
@@ -354,7 +363,8 @@ def print_plan(plan: list[dict], release: str) -> list[str]:
     for item in plan:
         log(f"  {item['service']}: {item['old'][:7]} -> {release[:7]}" + "".join(f"\n    migration mới: {m}" for m in item["migrations"]))
     files = set()
-    for old in sorted({item["old"] for item in plan if commit_known(item["old"])}):
+    bases = {WALLET_BASE if item["old"] == WALLET_RELEASE else item["old"] for item in plan}
+    for old in sorted(base for base in bases if commit_known(base)):
         changed = git_diff(old, release, TERRAFORM_INPUTS)
         if changed:
             files.update(changed)

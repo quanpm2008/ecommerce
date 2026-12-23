@@ -57,8 +57,9 @@ abstract class FinancePhase4Fixture {
             PEERS.createContext("/api/v1/identity/admin/sellers/", exchange -> {
                 String path = exchange.getRequestURI().getPath();
                 UUID seller = UUID.fromString(path.substring(path.lastIndexOf('/') + 1));
-                reply(exchange, 200, Map.of("data", Map.of("user", Map.of("userId", seller),
-                        "sellerProfile", Map.of("sellerName", "Finance test seller"))));
+                reply(exchange, 200, Map.of("data", Map.of(
+                        "user", Map.of("userId", seller, "fullName", "Finance test seller"),
+                        "sellerProfile", Map.of("sellerId", seller))));
             });
             PEERS.createContext("/internal/v1/orders/reconciliation-totals", exchange ->
                     reply(exchange, 200, Map.of("data", Map.of("paidCheckoutCount", 0, "paidCheckoutTotalVnd", 0, "readAt", READ_TIME))));
