@@ -50,10 +50,17 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 			"get_my_orders",
 			"get_my_order_detail",
 			"get_my_payment",
+			"get_my_spending_summary",
+			"get_my_pending_checkout",
+			"get_my_notifications",
 			"get_seller_orders",
+			"get_seller_order_detail",
 			"get_seller_wallet",
 			"get_seller_wallet_transactions",
-			"get_seller_withdrawals");
+			"get_seller_withdrawals",
+			"get_seller_revenue_summary",
+			"get_seller_catalog",
+			"get_seller_inventory_alerts");
 
 	private final RestClient restClient;
 	private final AssistantProperties properties;
@@ -390,6 +397,13 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 				}
 				yield new ToolOutput("get_alternative_products", call.id(), Map.of("products", alternatives));
 			}
+			case "get_product_reviews" -> {
+				UUID targetId = parseSingleUuid(call.args().path("productId"));
+				Integer rating = call.args().hasNonNull("rating") ? call.args().path("rating").asInt() : null;
+				int limit = call.args().path("limit").asInt(5);
+				yield new ToolOutput("get_product_reviews", call.id(),
+						catalogClient.getProductReviews(targetId, rating, limit, principal.bearerToken(), request.requestId()));
+			}
 			case "get_policy" -> {
 				String query = call.args().path("query").asString("");
 				List<ScoredChunk> hits = bm25Index.search(query, request.allowedAudiences(), 4, PolicyBm25Index.DEFAULT_TOOL_MIN_SCORE);
@@ -439,15 +453,46 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 				yield new ToolOutput("get_my_payment", call.id(),
 						ownAccountDataClient.getCustomerPaymentByCheckout(checkoutSessionId, principal.bearerToken(), request.requestId()));
 			}
+			case "get_my_spending_summary" -> {
+				if (principal.isSeller()) {
+					yield new ToolOutput("get_my_spending_summary", call.id(), Map.of("error", "forbidden_role"));
+				}
+				String from = call.args().path("from").asString("");
+				String to = call.args().path("to").asString("");
+				yield new ToolOutput("get_my_spending_summary", call.id(),
+						ownAccountDataClient.getCustomerSpendingSummary(from, to, principal.bearerToken(), request.requestId()));
+			}
+			case "get_my_pending_checkout" -> {
+				if (principal.isSeller()) {
+					yield new ToolOutput("get_my_pending_checkout", call.id(), Map.of("error", "forbidden_role"));
+				}
+				yield new ToolOutput("get_my_pending_checkout", call.id(),
+						ownAccountDataClient.getCustomerPendingCheckout(principal.bearerToken(), request.requestId()));
+			}
+			case "get_my_notifications" -> {
+				boolean unreadOnly = call.args().path("unreadOnly").asBoolean(false);
+				int limit = call.args().path("limit").asInt(5);
+				yield new ToolOutput("get_my_notifications", call.id(),
+						ownAccountDataClient.getMyNotifications(unreadOnly, limit, principal.bearerToken(), request.requestId()));
+			}
 			case "get_seller_orders" -> {
 				if (!principal.isSeller()) {
 					yield new ToolOutput("get_seller_orders", call.id(), Map.of("error", "forbidden_role"));
 				}
 				String status = call.args().path("status").asString("");
 				String query = call.args().path("query").asString("");
+				String sort = call.args().path("sort").asString("");
 				int limit = call.args().path("limit").asInt(5);
 				yield new ToolOutput("get_seller_orders", call.id(),
-						ownAccountDataClient.getSellerOrders(status, query, limit, principal.bearerToken(), request.requestId()));
+						ownAccountDataClient.getSellerOrders(status, query, sort, limit, principal.bearerToken(), request.requestId()));
+			}
+			case "get_seller_order_detail" -> {
+				if (!principal.isSeller()) {
+					yield new ToolOutput("get_seller_order_detail", call.id(), Map.of("error", "forbidden_role"));
+				}
+				UUID orderId = parseSingleUuid(call.args().path("orderId"));
+				yield new ToolOutput("get_seller_order_detail", call.id(),
+						ownAccountDataClient.getSellerOrderDetail(orderId, principal.bearerToken(), request.requestId()));
 			}
 			case "get_seller_wallet" -> {
 				if (!principal.isSeller()) {
@@ -472,6 +517,59 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 				int limit = call.args().path("limit").asInt(5);
 				yield new ToolOutput("get_seller_withdrawals", call.id(),
 						ownAccountDataClient.getSellerWithdrawals(limit, principal.bearerToken(), request.requestId()));
+			}
+			case "get_seller_revenue_summary" -> {
+				if (!principal.isSeller()) {
+					yield new ToolOutput("get_seller_revenue_summary", call.id(), Map.of("error", "forbidden_role"));
+				}
+				String from = call.args().path("from").asString("");
+				String to = call.args().path("to").asString("");
+				yield new ToolOutput("get_seller_revenue_summary", call.id(),
+						ownAccountDataClient.getSellerRevenueSummary(from, to, principal.bearerToken(), request.requestId()));
+			}
+			case "get_seller_catalog" -> {
+				if (!principal.isSeller()) {
+					yield new ToolOutput("get_seller_catalog", call.id(), Map.of("error", "forbidden_role"));
+				}
+				String status = call.args().path("status").asString("").strip();
+				String stock = call.args().path("stock").asString("").strip();
+				String query = call.args().path("query").asString("").strip();
+				String sort = call.args().path("sort").asString("").strip();
+				int limit = Math.max(1, Math.min(call.args().path("limit").asInt(5), 10));
+				boolean rankingByPublicMetrics = (status.isBlank() || "SELLING".equalsIgnoreCase(status))
+						&& stock.isBlank()
+						&& ("soldCount,desc".equals(sort) || "ratingAverage,desc".equals(sort) || "ratingAverage,asc".equals(sort));
+				if (rankingByPublicMetrics) {
+					Long minSold = "soldCount,desc".equals(sort) ? 1L : null;
+					Double minRating = "ratingAverage,asc".equals(sort) ? 0.1 : null;
+					try {
+						List<ProductCard> results = catalogClient.searchProducts(
+								query, null, principal.userId(), null, null, minSold, minRating, limit, sort,
+								principal.bearerToken(), request.requestId());
+						synchronized (seenProducts) {
+							for (ProductCard card : results) {
+								if (card.productId() != null) {
+									seenProducts.put(card.productId(), card);
+								}
+							}
+						}
+						yield new ToolOutput("get_seller_catalog", call.id(), Map.of("products", results, "sort", sort));
+					}
+					catch (RuntimeException ex) {
+						yield new ToolOutput("get_seller_catalog", call.id(), Map.of("error", "catalog_unavailable"));
+					}
+				}
+				yield new ToolOutput("get_seller_catalog", call.id(),
+						ownAccountDataClient.getSellerProducts(status, stock, query, limit, principal.bearerToken(), request.requestId()));
+			}
+			case "get_seller_inventory_alerts" -> {
+				if (!principal.isSeller()) {
+					yield new ToolOutput("get_seller_inventory_alerts", call.id(), Map.of("error", "forbidden_role"));
+				}
+				boolean lowStockOnly = call.args().path("lowStockOnly").asBoolean(true);
+				int limit = call.args().path("limit").asInt(10);
+				yield new ToolOutput("get_seller_inventory_alerts", call.id(),
+						ownAccountDataClient.getSellerInventoryAlerts(lowStockOnly, limit, principal.bearerToken(), request.requestId()));
 			}
 			default -> new ToolOutput(call.name(), call.id(), Map.of("error", "unknown_tool"));
 		};
@@ -507,8 +605,8 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 				? "Người dùng hiện tại là Người bán (SELLER)."
 				: "Người dùng hiện tại là Khách hàng (CUSTOMER).";
 		String ownToolsHint = request.principal().isSeller()
-				? "`get_seller_orders`, `get_seller_wallet`, `get_seller_wallet_transactions`, `get_seller_withdrawals`"
-				: "`get_my_cart`, `get_my_orders`, `get_my_order_detail`, `get_my_payment`";
+				? "`get_seller_orders`, `get_seller_order_detail`, `get_seller_wallet`, `get_seller_wallet_transactions`, `get_seller_withdrawals`, `get_seller_revenue_summary`, `get_seller_catalog`, `get_seller_inventory_alerts`, `get_my_notifications`"
+				: "`get_my_cart`, `get_my_orders`, `get_my_order_detail`, `get_my_payment`, `get_my_spending_summary`, `get_my_pending_checkout`, `get_my_notifications`";
 		StringBuilder sb = new StringBuilder();
 		sb.append("Bạn là trợ lý mua sắm và giải đáp chính sách của sàn thương mại điện tử đa người bán. ")
 				.append(roleDesc).append('\n')
@@ -677,6 +775,16 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 								"productId", Map.of("type", "STRING", "description", "UUID sản phẩm hết hàng cần tìm mẫu thay thế")),
 						"required", List.of("productId"))));
 		declarations.add(Map.of(
+				"name", "get_product_reviews",
+				"description", "Xem tóm tắt điểm sao và nhận xét công khai của người mua cho một sản phẩm (có thể lọc theo số sao 1-5).",
+				"parameters", Map.of(
+						"type", "OBJECT",
+						"properties", Map.of(
+								"productId", Map.of("type", "STRING", "description", "UUID sản phẩm cần xem đánh giá"),
+								"rating", Map.of("type", "INTEGER", "description", "Lọc theo số sao cụ thể (1 đến 5)"),
+								"limit", Map.of("type", "INTEGER", "description", "Số đánh giá tối đa cần lấy (1-10)")),
+						"required", List.of("productId"))));
+		declarations.add(Map.of(
 				"name", "get_policy",
 				"description", "Tra cứu quy định và chính sách của sàn trước khi trả lời về chính sách.",
 				"parameters", Map.of(
@@ -684,6 +792,14 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 						"properties", Map.of(
 								"query", Map.of("type", "STRING", "description", "Từ khóa chính sách cần tra")),
 						"required", List.of("query"))));
+		declarations.add(Map.of(
+				"name", "get_my_notifications",
+				"description", "Xem số lượng thông báo chưa đọc và danh sách thông báo gần nhất của chính tài khoản đang đăng nhập (chỉ đọc).",
+				"parameters", Map.of(
+						"type", "OBJECT",
+						"properties", Map.of(
+								"unreadOnly", Map.of("type", "BOOLEAN", "description", "True nếu chỉ lấy thông báo chưa đọc"),
+								"limit", Map.of("type", "INTEGER", "description", "Số thông báo tối đa cần lấy (1-10)")))));
 
 		if (principal != null && !principal.isSeller()) {
 			declarations.add(Map.of(
@@ -715,17 +831,38 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 							"properties", Map.of(
 									"checkoutSessionId", Map.of("type", "STRING", "description", "UUID phiên thanh toán lấy từ đơn hàng")),
 							"required", List.of("checkoutSessionId"))));
+			declarations.add(Map.of(
+					"name", "get_my_spending_summary",
+					"description", "Tính tổng số tiền đã chi tiêu (đã hoàn tất và đang xử lý) và số lượng đơn của chính Khách hàng, có thể lọc theo khoảng ngày YYYY-MM-DD.",
+					"parameters", Map.of(
+							"type", "OBJECT",
+							"properties", Map.of(
+									"from", Map.of("type", "STRING", "description", "Ngày bắt đầu lọc (YYYY-MM-DD, múi giờ GMT+7)"),
+									"to", Map.of("type", "STRING", "description", "Ngày kết thúc lọc (YYYY-MM-DD, múi giờ GMT+7)")))));
+			declarations.add(Map.of(
+					"name", "get_my_pending_checkout",
+					"description", "Kiểm tra xem chính Khách hàng có phiên thanh toán nào đang chờ thanh toán (AWAITING_PAYMENT) và thời hạn còn lại hay không.",
+					"parameters", Map.of("type", "OBJECT", "properties", Map.of())));
 		}
 		else if (principal != null && principal.isSeller()) {
 			declarations.add(Map.of(
 					"name", "get_seller_orders",
-					"description", "Xem tối đa 5 đơn hàng gần đây của chính Người bán đang đăng nhập (chỉ đọc, không chứa PII người mua).",
+					"description", "Xem tối đa 5 đơn hàng gần đây của chính Người bán đang đăng nhập (chỉ đọc, không chứa PII người mua). Dùng sort=sellerActionDueAt,asc để xem đơn sắp quá hạn xử lý.",
 					"parameters", Map.of(
 							"type", "OBJECT",
 							"properties", Map.of(
 									"status", Map.of("type", "STRING", "enum", List.of("PAID", "PACKING", "DELIVERED", "CONFIRMED", "CANCELLED")),
 									"query", Map.of("type", "STRING", "description", "UUID đơn hàng hoặc từ khóa"),
+									"sort", Map.of("type", "STRING", "enum", List.of("sellerActionDueAt,asc", "createdAt,desc", "totalAmountVnd,desc")),
 									"limit", Map.of("type", "INTEGER", "description", "Số đơn tối đa cần lấy (1-5)")))));
+			declarations.add(Map.of(
+					"name", "get_seller_order_detail",
+					"description", "Xem chi tiết sản phẩm, hoa hồng, tiền thực nhận và hạn xử lý của một đơn hàng thuộc chính Người bán (không chứa PII người mua).",
+					"parameters", Map.of(
+							"type", "OBJECT",
+							"properties", Map.of(
+									"orderId", Map.of("type", "STRING", "description", "UUID đơn hàng của shop")),
+							"required", List.of("orderId"))));
 			declarations.add(Map.of(
 					"name", "get_seller_wallet",
 					"description", "Xem số dư ví hiện tại (số dư chờ, khả dụng, tổng đã rút, điều kiện rút tiền) của chính Người bán đang đăng nhập.",
@@ -745,6 +882,33 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 							"type", "OBJECT",
 							"properties", Map.of(
 									"limit", Map.of("type", "INTEGER", "description", "Số giao dịch rút tối đa cần lấy (1-5)")))));
+			declarations.add(Map.of(
+					"name", "get_seller_revenue_summary",
+					"description", "Thống kê doanh thu gộp, hoa hồng sàn, thực nhận đã quyết toán, tiền chờ quyết toán và tiền đã hoàn của chính Người bán theo khoảng ngày YYYY-MM-DD.",
+					"parameters", Map.of(
+							"type", "OBJECT",
+							"properties", Map.of(
+									"from", Map.of("type", "STRING", "description", "Ngày bắt đầu (YYYY-MM-DD, GMT+7)"),
+									"to", Map.of("type", "STRING", "description", "Ngày kết thúc (YYYY-MM-DD, GMT+7)")))));
+			declarations.add(Map.of(
+					"name", "get_seller_catalog",
+					"description", "Xem danh sách sản phẩm thuộc chính shop của Người bán: xếp hạng bán chạy nhất (sort=soldCount,desc), đánh giá cao/thấp nhất, hoặc lọc sản phẩm đang ẩn/bị gỡ/hết hàng.",
+					"parameters", Map.of(
+							"type", "OBJECT",
+							"properties", Map.of(
+									"sort", Map.of("type", "STRING", "enum", List.of("soldCount,desc", "ratingAverage,desc", "ratingAverage,asc")),
+									"status", Map.of("type", "STRING", "enum", List.of("SELLING", "HIDDEN", "REMOVED")),
+									"stock", Map.of("type", "STRING", "enum", List.of("IN_STOCK", "OUT_OF_STOCK")),
+									"query", Map.of("type", "STRING", "description", "Từ khóa tên sản phẩm của shop"),
+									"limit", Map.of("type", "INTEGER", "description", "Số sản phẩm tối đa (1-10)")))));
+			declarations.add(Map.of(
+					"name", "get_seller_inventory_alerts",
+					"description", "Kiểm tra tồn kho của chính Người bán, liệt kê sản phẩm hết hàng hoặc sắp hết hàng (tồn khả dụng <= 5) và số lượng đang giữ cho đơn chờ.",
+					"parameters", Map.of(
+							"type", "OBJECT",
+							"properties", Map.of(
+									"lowStockOnly", Map.of("type", "BOOLEAN", "description", "True để chỉ lọc sản phẩm sắp hết hoặc hết hàng (<= 5)"),
+									"limit", Map.of("type", "INTEGER", "description", "Số sản phẩm tối đa (1-15)")))));
 		}
 
 		declarations.add(Map.of(

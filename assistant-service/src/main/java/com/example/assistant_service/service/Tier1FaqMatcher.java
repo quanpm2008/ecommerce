@@ -35,9 +35,16 @@ public class Tier1FaqMatcher {
 		}
 		if (norm.contains("tinh giup") || norm.contains("banned") || norm.contains("muon")
 				|| norm.contains("cua toi") || norm.contains("cua minh")
+				|| norm.contains("cua shop") || norm.contains("shop toi") || norm.contains("shop minh")
 				|| norm.contains("don hang gan nhat") || norm.contains("don gan nhat")
 				|| norm.contains("gio hang toi") || norm.contains("vi toi")
-				|| norm.contains("lich su rut tien") || norm.contains("lich su giao dich")) {
+				|| norm.contains("lich su rut tien") || norm.contains("lich su giao dich")
+				|| norm.contains("da tieu") || norm.contains("chi tieu") || norm.contains("tieu bao nhieu")
+				|| norm.contains("doanh thu") || norm.contains("doanh so")
+				|| norm.contains("ton kho") || norm.contains("sap qua han")
+				|| norm.contains("thong bao chua doc") || norm.contains("co thong bao")
+				|| norm.contains("thong bao moi") || norm.contains("phien thanh toan hien tai")
+				|| norm.contains("cho thanh toan hien tai")) {
 			return Optional.empty();
 		}
 

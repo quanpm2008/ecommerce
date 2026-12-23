@@ -346,6 +346,27 @@ class TierRoutingAndBm25Tests {
 		assertThat(Tier2RuleParser.referencesPreviousContext("so sánh các sản phẩm vừa hiện")).isTrue();
 		assertThat(Tier2RuleParser.referencesPreviousContext("cái thứ hai còn hàng không?")).isTrue();
 		assertThat(Tier2RuleParser.referencesPreviousContext("hôm nay trời có mưa không?")).isFalse();
+
+		// New behavioral :own & review queries defer Tier 1 and route to Tier 3
+		List<String> tier3BehavioralQueries = List.of(
+				"tôi đã tiêu bao nhiêu tiền tháng này?",
+				"doanh thu của shop tôi tháng này bao nhiêu?",
+				"sản phẩm nào của shop tôi bán chạy nhất?",
+				"shop tôi có sản phẩm nào sắp hết hàng không?",
+				"tôi có thông báo chưa đọc nào không?",
+				"đánh giá sản phẩm này thế nào?",
+				"đơn nào của shop sắp quá hạn xử lý?");
+		for (String q : tier3BehavioralQueries) {
+			assertThat(tier1.match(q, Set.of("PUBLIC", "SELLER")))
+					.as("Tier1 must defer personal/shop/review query to Tier3: %s", q)
+					.isEmpty();
+			assertThat(Tier2RuleParser.isOwnDataRequest(q))
+					.as("Tier2 must recognize own/review cue: %s", q)
+					.isTrue();
+			assertThat(tier2.parse(q, SAMPLE_CATEGORIES).requiresTier3())
+					.as("Tier2 must route to Tier3: %s", q)
+					.isTrue();
+		}
 	}
 
 	@Test

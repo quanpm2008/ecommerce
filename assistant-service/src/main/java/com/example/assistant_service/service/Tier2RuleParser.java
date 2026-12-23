@@ -60,7 +60,7 @@ public class Tier2RuleParser {
 			"\\b(cai thu|mau thu|san pham thu|may thu|thu nhat|thu hai|thu ba|thu tu|thu nam|mau nay|mau do|mau tren|mau vua|san pham nay|san pham tren|san pham vua|cai nay|cai do|may nay|may vua|vua hien|vua xem|vua roi|o tren|so sanh|lien quan|tuong tu|thay the|cua shop nay|con hang|het hang|chi tiet|thong so)\\b");
 
 	private static final Pattern OWN_DATA_CUES = Pattern.compile(
-			"\\b((?:don hang|don|gio hang|vi|so du|giao dich|rut tien|thanh toan|hoan tien).{0,24}(?:cua toi|cua minh|gan nhat|hien tai|toi dat|cua shop|shop toi)|(?:xem|kiem tra|check)\\s+(?:don hang|don|gio hang|vi|so du|giao dich|lich su rut tien|lich su giao dich))\\b");
+			"\\b((?:don hang|don|gio hang|vi|so du|giao dich|rut tien|thanh toan|hoan tien|thong bao).{0,24}(?:cua toi|cua minh|gan nhat|hien tai|toi dat|cua shop|shop toi|shop minh)|(?:san pham|mat hang|hang).{0,24}(?:cua shop|shop toi|shop minh)|(?:xem|kiem tra|check)\\s+(?:don hang|don|gio hang|vi|so du|giao dich|lich su rut tien|lich su giao dich|ton kho|thong bao|doanh thu|doanh so)|(?:da\\s+tieu|chi\\s+tieu|tieu\\s+(?:het\\s+)?bao\\s+nhieu|mua\\s+het\\s+bao\\s+nhieu)|(?:doanh\\s+so|doanh\\s+thu|sap\\s+het\\s+hang|ton\\s+kho|sap\\s+qua\\s+han|don\\s+can\\s+xu\\s+ly|phien\\s+thanh\\s+toan\\s+hien\\s+tai|cho\\s+thanh\\s+toan\\s+hien\\s+tai)|(?:thong\\s+bao\\s+(?:chua\\s+doc|moi|cua\\s+toi)|co\\s+thong\\s+bao)|(?:danh\\s+gia\\s+san\\s+pham\\s+nay|review\\s+san\\s+pham|nguoi\\s+mua\\s+(?:che|khen|danh\\s+gia)|binh\\s+luan\\s+san\\s+pham))\\b");
 
 	private static final Map<String, List<String>> CATEGORY_HINTS = Map.ofEntries(
 			Map.entry("thoi trang", List.of("ao khoac", "ao phong", "ao so mi", "quan ao", "quan ", "vay", "giay", "tui xach", "ao")),
