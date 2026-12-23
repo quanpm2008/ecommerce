@@ -42,40 +42,121 @@ public class Tier2RuleParser {
 	private static final Pattern PRICE_HIGH_SORT = Pattern.compile("(?<!danh\\s)\\bgia\\s+cao\\b");
 
 	private static final Pattern REASONING_CUES = Pattern.compile(
-			"\\b(?:so sanh|nen chon|phu hop|tu van|goi y|tai sao|vi sao|pin trau|sinh vien|van phong|hieu nang|choi game|cai thu|mau vua|mau nay|do gi|mon gi|mon nao|gi cho)\\b|\\b(?:tam|khoang|xap xi)\\s+\\d|\\b\\d+\\s*tuoi\\b|\\bhoac\\b|\\bhay\\s+(?!(?:khong|chua|nhat|dung|bi|xem|hoi|tim|nhieu)\\b)[a-z0-9]+\\s+[a-z0-9]+");
+			"\\b(?:so sanh|nen chon|phu hop|tu van|goi y|tai sao|vi sao|pin trau|sinh vien|van phong|hieu nang|choi game|cai thu|mau vua|mau nay|do gi|mon gi|mon nao|gi cho|combo|tron bo|set qua|qua tang|mua tang|co tot khong|co ben khong|co dang mua|uu nhuoc diem|nguoi mua noi gi|da dau|da kho|da nhay cam|da mun|tri mun|diu nhe|khong con)\\b|\\b(?:tam|khoang|xap xi)\\s+\\d|\\b\\d+\\s*tuoi\\b|\\bhoac\\b|\\bhay\\s+(?!(?:khong|chua|nhat|dung|bi|xem|hoi|tim|nhieu)\\b)[a-z0-9]+\\s+[a-z0-9]+");
 
 	private static final Pattern POLICY_CUES = Pattern.compile(
-			"\\b(huy don|hoan tien|doi tra|tra hang|thanh toan|hoa hong|rut tien|rut duoc|quyet toan|quy trinh|vi pham|khoi phuc|admin|dia chi|mat khau|tai khoan|tach don|bi khoa|banned|con hang|sap het hang|7 ngay|15 phut|chinh sach|bao hanh|nguoi ban|mua ngay)\\b");
+			"\\b(huy don|hoan tien|doi tra|tra hang|thanh toan|hoa hong|rut tien|rut duoc|quyet toan|quy trinh|vi pham|khoi phuc|admin|dia chi|mat khau|tai khoan|tach don|bi khoa|banned|sap het hang|7 ngay|15 phut|chinh sach|bao hanh|nguoi ban|mua ngay)\\b");
 
 	private static final Pattern SHOPPING_KEYWORDS = Pattern.compile(
-			"\\b(tim|laptop|may tinh|dien thoai|tai nghe|chuot|ban phim|man hinh|sac|op lung|ao|quan|vay|giay|tui xach|noi chien|noi com|chao|sua rua mat|kem chong nang|kem duong|duong da|my pham|skincare|sach|but|xe day|cho be|binh sua|sua bot|leu|ta tay|banh quy|gia re|ban chay(?: nhat)?|moi nhat|danh gia (?:cao|tot|thap|kem)(?: nhat)?|rating (?:cao|thap)|nhieu sao|it sao|sao (?:cao|thap)|[1-5](?:[.,]\\d)?\\s*sao|top(?:\\s+(?:\\d+|san pham|sp))?)\\b");
+			"\\b(tim|laptop|may tinh|pc|desktop|dien thoai|smartphone|phone|tai nghe|headphone|headset|earphone|earbud|chuot|mouse|ban phim|keyboard|man hinh|monitor|loa|speaker|sac|charger|powerbank|power bank|op lung|ao|tshirt|t-shirt|shirt|jacket|hoodie|quan|jeans|vay|dress|giay|shoes|sneaker|tui xach|bag|tote|backpack|balo|noi chien|air fryer|noi com|chao chong dinh|chao ran|chao xao|binh nuoc|bottle|thermos|den ban|lamp|sua rua mat|cleanser|kem chong nang|sunscreen|kem duong|moisturizer|duong da|my pham|skincare|dau goi|shampoo|sua tam|tay trang|sach|book|notebook|but|pen|pencil|xe day|stroller|cho be|do choi|toy|binh sua|sua bot|leu|tent|ta tay|dumbbell|banh quy|ca phe|coffee|tra|tea|mat ong|honey|can suc khoe|nhiet ke|hop chia thuoc|gia re|ban chay(?: nhat)?|moi nhat|danh gia (?:cao|tot|thap|kem)(?: nhat)?|rating (?:cao|thap)|nhieu sao|it sao|sao (?:cao|thap)|[1-5](?:[.,]\\d)?\\s*sao|top(?:\\s+(?:\\d+|san pham|sp))?)\\b");
 
 	// Match exact unaccented "mua" on NFC lowercase text so "mưa" / "mùa" / "múa" never trigger shopping intent.
 	private static final Pattern EXACT_BUY_VERB = Pattern.compile("(?<![\\p{L}\\p{N}])mua(?![\\p{L}\\p{N}])");
 
 	private static final Pattern RECOMMENDATION_CUES = Pattern.compile(
-			"\\b(phu hop(?:\\s+voi\\s+(?:toi|minh|em|nhu cau))?|goi y|tu van|nen mua(?:\\s+(?:gi|cai nao|mon nao|san pham nao))?|nen chon|san pham lien quan|lien quan|tuong tu|thay the|co mon nao|co san pham nao|quan tam|da mua|mua kem|theo gio hang|theo don hang)\\b");
+			"\\b(phu hop(?:\\s+voi\\s+(?:toi|minh|em|nhu cau))?|goi y|de xuat|tu van|chon giup|mua tang|qua tang|combo|tron bo|set qua|nen mua(?:\\s+(?:gi|cai nao|mon nao|san pham nao))?|nen chon|san pham lien quan|lien quan|tuong tu|thay the|co mon nao|co san pham nao|quan tam|da mua|mua kem|theo gio hang|theo don hang)\\b");
 
 	private static final Pattern PREVIOUS_CONTEXT_CUES = Pattern.compile(
 			"\\b(cai thu|mau thu|san pham thu|may thu|thu nhat|thu hai|thu ba|thu tu|thu nam|mau nay|mau do|mau tren|mau vua|san pham nay|san pham tren|san pham vua|cai nay|cai do|may nay|may vua|vua hien|vua xem|vua roi|o tren|so sanh|lien quan|tuong tu|thay the|cua shop nay|con hang|het hang|chi tiet|thong so)\\b");
 
 	private static final Pattern SHOP_LOOKUP_CUES = Pattern.compile(
-			"\\b(?:cua\\s+(?:shop|cua\\s+hang)|(?:tim|xem|thong\\s+tin)\\s+(?:shop|cua\\s+hang)|(?:shop|cua\\s+hang)\\s+(?!(?:oi|co|tim|cho|gui|xem|giup|tu\\s+van|khong|nao|duoc|bi|toi|minh|nay|do|tren|vua)\\b)[a-z0-9]{2,})\\b");
+			"\\b(?:cua\\s+(?:shop|cua\\s+hang)|(?:tim|xem|thong\\s+tin)\\s+(?:shop|cua\\s+hang)|(?:shop|cua\\s+hang)\\s+(?!(?:oi|co|tim|cho|gui|xem|giup|tu\\s+van|khong|nao|duoc|bi|toi|minh|nay|do|tren|vua)\\b)[a-z0-9]{2,}|[a-z0-9]{2,}\\s+(?:store|mart|market|boutique|decor|kids|official|studio|house|corner|pharmacy|mall))\\b");
 
 	private static final Pattern OWN_DATA_CUES = Pattern.compile(
-			"\\b((?:don hang|don|gio hang|vi|so du|giao dich|rut tien|thanh toan|hoan tien|thong bao|tai khoan|ho so|dia chi|quyet toan).{0,24}(?:cua toi|cua minh|gan nhat|hien tai|toi dat|cua shop|shop toi|shop minh|toi da luu)|(?:san pham|mat hang|hang).{0,24}(?:cua shop|shop toi|shop minh)|(?:xem|kiem tra|check)\\s+(?:don hang|don|gio hang|vi|so du|giao dich|lich su rut tien|lich su giao dich|ton kho|thong bao|doanh thu|doanh so|tai khoan|dia chi|quyet toan|hoan tien|bien lai)|(?:da\\s+tieu|chi\\s+tieu|tieu\\s+(?:het\\s+)?bao\\s+nhieu|mua\\s+het\\s+bao\\s+nhieu)|(?:doanh\\s+so|doanh\\s+thu|sap\\s+het\\s+hang|ton\\s+kho|bien\\s+dong\\s+kho|lich\\s+su\\s+kho|sap\\s+qua\\s+han|don\\s+can\\s+xu\\s+ly|phien\\s+thanh\\s+toan\\s+(?:hien\\s+tai|bi\\s+dong|cua\\s+toi)|cho\\s+thanh\\s+toan\\s+hien\\s+tai|bien\\s+lai\\s+rut\\s+tien|ly\\s+do\\s+bi\\s+go)|(?:don\\s+nay\\s+(?:co\\s+)?(?:huy|danh\\s+gia|xac\\s+nhan))|(?:thong\\s+bao\\s+(?:chua\\s+doc|moi|cua\\s+toi)|co\\s+thong\\s+bao)|(?:danh\\s+gia\\s+san\\s+pham\\s+nay|review\\s+san\\s+pham|nguoi\\s+mua\\s+(?:che|khen|danh\\s+gia)|binh\\s+luan\\s+san\\s+pham)|(?:da\\s+luu\\s+(?:bao\\s+nhieu|may)\\s+dia\\s+chi|du\\s+dieu\\s+kien\\s+dat\\s+hang|shop\\s+(?:toi|minh)\\s+duoc\\s+duyet\\s+chua|quyet\\s+toan\\s+don)|(?:nganh\\s+hang\\s+nao|danh\\s+muc\\s+nao|tim\\s+shop|tim\\s+cua\\s+hang|thong\\s+tin\\s+shop))\\b");
+			"\\b((?:don hang|don|gio hang|vi|so du|giao dich|rut tien|thanh toan|hoan tien|thong bao|tai khoan|ho so|dia chi|quyet toan).{0,24}(?:cua toi|cua minh|gan nhat|hien tai|toi dat|cua shop|shop toi|shop minh|toi da luu)|(?:san pham|mat hang|hang).{0,24}(?:cua shop|shop toi|shop minh)|(?:xem|kiem tra|check|theo doi)\\s+(?:don hang|don|tien do don|gio hang|vi|so du|giao dich|lich su mua hang|lich su rut tien|lich su giao dich|ton kho|thong bao|doanh thu|doanh so|tai khoan|dia chi|quyet toan|hoan tien|tien do hoan tien|bien lai)|lich\\s+su\\s+mua\\s+hang|(?:da\\s+tieu|chi\\s+tieu|tieu\\s+(?:het\\s+)?bao\\s+nhieu|mua\\s+het\\s+bao\\s+nhieu|tong\\s+(?:so\\s+)?tien|so\\s+tien\\s+(?:toi\\s+|minh\\s+)?da|da\\s+(?:mua|chi|tieu|tra|thanh\\s+toan)\\s+(?:hang|het|bao\\s+nhieu|tong|tien|nhung\\s+gi|trong)|(?:mua|chi|tieu|ban\\s+duoc)\\s+(?:hang\\s+)?(?:trong\\s+)?(?:thang|tuan|nam)\\s+(?:nay|qua|truoc|vua\\s+qua)|(?:hom\\s+nay|thang\\s+nay|tuan\\s+nay)\\s+ban\\s+duoc|ban\\s+duoc\\s+bao\\s+nhieu)|(?:trong\\s+gio\\s+(?:co|con)\\s+gi|gio\\s+hang\\s+(?:co|con|dang\\s+co)|don\\s+(?:hang\\s+)?(?:nao\\s+)?(?:dang\\s+giao|chua\\s+giao|cho\\s+giao|dang\\s+dong\\s+goi|chua\\s+xu\\s+ly|bi\\s+huy|chua\\s+thanh\\s+toan|moi|cho\\s+xac\\s+nhan|can\\s+dong\\s+goi)|tien\\s+(?:hoan\\s+ve\\s+chua|ve\\s+vi\\s+chua|dang\\s+bi\\s+giu)|rut\\s+duoc\\s+bao\\s+nhieu|san\\s+pham\\s+(?:nao\\s+)?(?:bi\\s+an|bi\\s+go|het\\s+hang|con\\s+it\\s+hang)|mat\\s+hang\\s+nao\\s+het\\s+hang)|(?:tong\\s+doanh\\s+(?:so|thu)|doanh\\s+so|doanh\\s+thu|sap\\s+het\\s+hang|con\\s+it\\s+hang|ton\\s+kho|bien\\s+dong\\s+kho|lich\\s+su\\s+kho|sap\\s+qua\\s+han|don\\s+can\\s+xu\\s+ly|phien\\s+thanh\\s+toan\\s+(?:hien\\s+tai|bi\\s+dong|cua\\s+toi)|cho\\s+thanh\\s+toan\\s+hien\\s+tai|bien\\s+lai\\s+rut\\s+tien|ly\\s+do\\s+bi\\s+go)|(?:don\\s+nay\\s+(?:co\\s+)?(?:huy|danh\\s+gia|xac\\s+nhan))|(?:thong\\s+bao\\s+(?:chua\\s+doc|moi|cua\\s+toi)|co\\s+thong\\s+bao)|(?:danh\\s+gia\\s+san\\s+pham\\s+nay|review\\s+san\\s+pham|nguoi\\s+mua\\s+(?:che|khen|danh\\s+gia)|binh\\s+luan\\s+san\\s+pham)|(?:da\\s+luu\\s+(?:bao\\s+nhieu|may)\\s+dia\\s+chi|du\\s+dieu\\s+kien\\s+dat\\s+hang|shop\\s+(?:toi|minh)\\s+duoc\\s+duyet\\s+chua|quyet\\s+toan\\s+don|tai\\s+khoan\\s+(?:toi\\s+)?bi\\s+(?:sao|khoa))|(?:nganh\\s+hang\\s+nao|danh\\s+muc\\s+nao|tim\\s+shop|tim\\s+cua\\s+hang|thong\\s+tin\\s+shop))\\b");
 
 	private static final Map<String, List<String>> CATEGORY_HINTS = Map.ofEntries(
-			Map.entry("thoi trang", List.of("ao khoac", "ao phong", "ao so mi", "quan ao", "quan ", "vay", "giay", "tui xach", "ao")),
-			Map.entry("dien thoai & phu kien", List.of("dien thoai", "iphone", "samsung", "xiaomi", "op lung", "sac du phong", "cu sac")),
-			Map.entry("may tinh & thiet bi dien tu", List.of("laptop", "may tinh", "chuot", "ban phim", "tai nghe", "man hinh")),
-			Map.entry("nha cua & doi song", List.of("noi chien", "noi com", "chao chong dinh", "gia dung", "noi that", "nha bep")),
-			Map.entry("sac dep & cham soc ca nhan", List.of("kem chong nang", "sua rua mat", "kem duong", "duong da", "my pham", "skincare", "serum", "tay trang", "mat na", "dau goi", "sua tam")),
-			Map.entry("suc khoe", List.of("huyet ap", "suc khoe", "y te")),
-			Map.entry("me & be", List.of("xe day", "em be", "cho be", "tre em", "so sinh", "me va be", "do choi", "binh sua", "sua bot", "khan sua", "ghe an dam", "ta dan")),
-			Map.entry("thuc pham & do uong", List.of("banh quy", "do an", "banh keo", "do uong")),
-			Map.entry("sach & van phong pham", List.of("sach", "but", "vo ", "van phong pham")),
-			Map.entry("the thao & ngoai troi", List.of("leu", "cam trai", "ta tay", "tap gym", "the thao", "chay bo"))
+			Map.entry("thoi trang", List.of("ao khoac", "ao phong", "ao so mi", "quan ao", "quan ", "vay", "giay", "tui xach", "ao", "tshirt", "shirt", "jacket", "hoodie", "dress", "jeans", "shoes", "sneaker", "tote", "backpack")),
+			Map.entry("dien thoai & phu kien", List.of("dien thoai", "smartphone", "phone", "iphone", "samsung", "xiaomi", "op lung", "sac du phong", "powerbank", "power bank", "cu sac", "charger")),
+			Map.entry("may tinh & thiet bi dien tu", List.of("laptop", "may tinh", "pc", "desktop", "chuot", "mouse", "ban phim", "keyboard", "tai nghe", "headphone", "earphone", "man hinh", "monitor", "loa", "speaker")),
+			Map.entry("nha cua & doi song", List.of("noi chien", "air fryer", "noi com", "chao chong dinh", "gia dung", "noi that", "nha bep", "binh nuoc", "bottle", "thermos", "den ban", "lamp")),
+			Map.entry("sac dep & cham soc ca nhan", List.of("kem chong nang", "sunscreen", "sua rua mat", "cleanser", "kem duong", "moisturizer", "duong da", "my pham", "skincare", "serum", "tay trang", "mat na", "dau goi", "shampoo", "sua tam")),
+			Map.entry("suc khoe", List.of("huyet ap", "suc khoe", "y te", "nhiet ke", "hop chia thuoc", "can suc khoe")),
+			Map.entry("me & be", List.of("xe day", "stroller", "em be", "cho be", "tre em", "so sinh", "me va be", "do choi", "toy", "binh sua", "sua bot", "khan sua", "ghe an dam", "ta dan")),
+			Map.entry("thuc pham & do uong", List.of("banh quy", "do an", "banh keo", "do uong", "ca phe", "coffee", "tra", "tea", "mat ong", "honey")),
+			Map.entry("sach & van phong pham", List.of("sach", "book", "notebook", "so tay", "but", "pen", "pencil", "vo ", "van phong pham")),
+			Map.entry("the thao & ngoai troi", List.of("leu", "tent", "cam trai", "ta tay", "dumbbell", "tap gym", "the thao", "chay bo"))
+	);
+
+	private static final Map<String, List<String>> PRODUCT_SYNONYMS = Map.ofEntries(
+			// Electronics & Computers
+			Map.entry("laptop", List.of("may tinh xach tay", "may tinh")),
+			Map.entry("may tinh xach tay", List.of("laptop", "may tinh")),
+			Map.entry("may tinh", List.of("laptop", "man hinh")),
+			Map.entry("pc", List.of("may tinh", "man hinh")),
+			Map.entry("desktop", List.of("may tinh")),
+			Map.entry("monitor", List.of("man hinh")),
+			Map.entry("man hinh", List.of("monitor")),
+			Map.entry("keyboard", List.of("ban phim")),
+			Map.entry("ban phim", List.of("keyboard")),
+			Map.entry("mouse", List.of("chuot")),
+			Map.entry("chuot", List.of("mouse")),
+			Map.entry("headphone", List.of("tai nghe")),
+			Map.entry("headset", List.of("tai nghe")),
+			Map.entry("earphone", List.of("tai nghe")),
+			Map.entry("earbud", List.of("tai nghe")),
+			Map.entry("earbuds", List.of("tai nghe")),
+			Map.entry("speaker", List.of("loa")),
+			Map.entry("smartphone", List.of("dien thoai")),
+			Map.entry("phone", List.of("dien thoai")),
+			Map.entry("charger", List.of("cu sac", "sac")),
+			Map.entry("powerbank", List.of("pin du phong", "sac du phong")),
+			Map.entry("power bank", List.of("pin du phong", "sac du phong")),
+			Map.entry("sac du phong", List.of("pin du phong")),
+			Map.entry("cable", List.of("cap sac", "day sac")),
+			Map.entry("phone case", List.of("op lung")),
+			// Fashion
+			Map.entry("tshirt", List.of("ao thun", "ao phong")),
+			Map.entry("t shirt", List.of("ao thun", "ao phong")),
+			Map.entry("shirt", List.of("ao so mi", "ao")),
+			Map.entry("jacket", List.of("ao khoac")),
+			Map.entry("hoodie", List.of("ao khoac", "ao")),
+			Map.entry("dress", List.of("vay")),
+			Map.entry("pants", List.of("quan")),
+			Map.entry("jeans", List.of("quan jeans", "quan")),
+			Map.entry("shoes", List.of("giay")),
+			Map.entry("sneaker", List.of("giay sneaker", "giay")),
+			Map.entry("sneakers", List.of("giay sneaker", "giay")),
+			Map.entry("bag", List.of("tui", "tui xach")),
+			Map.entry("handbag", List.of("tui xach", "tui")),
+			Map.entry("tote", List.of("tui tote", "tui")),
+			Map.entry("backpack", List.of("balo", "tui")),
+			// Beauty & Personal Care
+			Map.entry("sunscreen", List.of("kem chong nang")),
+			Map.entry("sunblock", List.of("kem chong nang")),
+			Map.entry("cleanser", List.of("sua rua mat")),
+			Map.entry("face wash", List.of("sua rua mat")),
+			Map.entry("moisturizer", List.of("kem duong", "duong da")),
+			Map.entry("shampoo", List.of("dau goi")),
+			Map.entry("body wash", List.of("sua tam")),
+			Map.entry("makeup remover", List.of("tay trang")),
+			Map.entry("skincare", List.of("duong da", "kem duong")),
+			// Home, Kitchen & Health
+			Map.entry("air fryer", List.of("noi chien")),
+			Map.entry("rice cooker", List.of("noi com")),
+			Map.entry("frying pan", List.of("chao")),
+			Map.entry("pan", List.of("chao")),
+			Map.entry("bottle", List.of("binh nuoc", "binh giu nhiet")),
+			Map.entry("thermos", List.of("binh giu nhiet", "binh nuoc")),
+			Map.entry("lamp", List.of("den ban", "den")),
+			Map.entry("desk lamp", List.of("den ban")),
+			Map.entry("scale", List.of("can suc khoe", "can")),
+			Map.entry("thermometer", List.of("nhiet ke")),
+			Map.entry("pillbox", List.of("hop chia thuoc")),
+			Map.entry("pill box", List.of("hop chia thuoc")),
+			// Books, Kids, Sports, Food
+			Map.entry("book", List.of("sach")),
+			Map.entry("notebook", List.of("so tay", "vo")),
+			Map.entry("pen", List.of("but")),
+			Map.entry("pencil", List.of("but chi", "but")),
+			Map.entry("toy", List.of("do choi")),
+			Map.entry("toys", List.of("do choi")),
+			Map.entry("stroller", List.of("xe day")),
+			Map.entry("tent", List.of("leu")),
+			Map.entry("dumbbell", List.of("ta tay")),
+			Map.entry("coffee", List.of("ca phe")),
+			Map.entry("tea", List.of("tra")),
+			Map.entry("honey", List.of("mat ong"))
 	);
 
 	public ParsedQuery parse(String message, List<CategorySummary> categories) {
@@ -282,7 +363,11 @@ public class Tier2RuleParser {
 				.replaceAll("\\b(?:(?:co|duoc)\\s+)?danh\\s+gia\\s+(?:cao|tot|thap|kem)(?:\\s+nhat)?\\b", " ")
 				.replaceAll("\\b(?:(?:co|duoc)\\s+)?(?:rating\\s+(?:cao|thap)(?:\\s+nhat)?|(?:nhieu|it)\\s+sao(?:\\s+nhat)?|sao\\s+(?:cao|thap)(?:\\s+nhat)?)\\b", " ")
 				.replaceAll("\\b(?:duoc|co)\\s+danh\\s+gia\\b|\\bdanh\\s+gia\\b", " ")
-				.replaceAll("\\b(?:ban\\s+chay\\s+nhat|ban\\s+chay|moi\\s+nhat|gia\\s+re|re\\s+nhat|gia\\s+thap(?:\\s+nhat)?|gia\\s+cao(?:\\s+nhat)?|dat\\s+nhat|gia\\s+tot|gia\\s+mem|chat\\s+luong|tot\\s+nhat|ua\\s+chuong(?:\\s+nhat)?|pho\\s+bien(?:\\s+nhat)?|gia)\\b", " ")
+				.replaceAll("\\b(?:dang\\s+)?(?:con\\s+hang|mo\\s+ban)\\b", " ")
+				.replaceAll("\\b(?:muc|tam)\\s+gia\\b", " ")
+				.replaceAll("\\b(?:va\\s+)?(?:sap\\s+xep|xep|loc|uu\\s+tien)(?:\\s+theo)?\\b", " ")
+				.replaceAll("\\b(?:(?:\\d{1,2}\\s+)?chiec|\\d{1,2}\\s+cai)\\s+(?=[a-z])", " ")
+				.replaceAll("\\b(?:ban\\s+chay\\s+nhat|ban\\s+chay|moi\\s+nhat|gia\\s+re\\s+nhat|gia\\s+re|re\\s+nhat|gia\\s+thap(?:\\s+nhat)?|gia\\s+cao(?:\\s+nhat)?|dat\\s+nhat|gia\\s+tot|gia\\s+mem|chat\\s+luong|tot\\s+nhat|ua\\s+chuong(?:\\s+nhat)?|pho\\s+bien(?:\\s+nhat)?|gia)\\b", " ")
 				.replaceAll("\\b(?:shop\\s+oi|oi\\s+shop|chao\\s+shop|cam\\s+on\\s+shop|ad\\s+oi)\\b", " ")
 				.replaceAll("^(?:shop|ad)\\s+(?=(?:co\\s+ban|tim|cho|gui|xem|giup|tu\\s+van)\\b)|\\b(?:nhe|nha|voi|a)\\s+(?:shop|ad)\\s*$", " ")
 				.replaceAll("\\b(?:phu\\s+hop(?:\\s+voi(?:\\s+(?:toi|minh|em|nhu\\s+cau))?)?|quan\\s+tam|da\\s+mua|mua\\s+kem|lien\\s+quan|tuong\\s+tu)\\b", " ")
@@ -323,9 +408,17 @@ public class Tier2RuleParser {
 		return !norm.isEmpty() && POLICY_CUES.matcher(norm).find();
 	}
 
+	public static boolean isShopLookupRequest(String message) {
+		String norm = VietnameseText.normalize(message);
+		return !norm.isEmpty() && SHOP_LOOKUP_CUES.matcher(norm).find();
+	}
+
 	public static boolean isRecommendationRequest(String message) {
 		String norm = VietnameseText.normalize(message);
-		return !norm.isEmpty() && RECOMMENDATION_CUES.matcher(norm).find();
+		if (norm.isEmpty() || SHOP_LOOKUP_CUES.matcher(norm).find()) {
+			return false;
+		}
+		return RECOMMENDATION_CUES.matcher(norm).find();
 	}
 
 	public static boolean referencesPreviousContext(String message) {
@@ -336,6 +429,55 @@ public class Tier2RuleParser {
 	public static boolean isOwnDataRequest(String message) {
 		String norm = VietnameseText.normalize(message);
 		return !norm.isEmpty() && OWN_DATA_CUES.matcher(norm).find();
+	}
+
+	/**
+	 * Returns direct bilingual EN-VI synonyms for an exact product term (e.g. "may tinh" -> ["laptop", "man hinh"])
+	 * so partial matches (< 5 items) can be supplemented without loosening brand/spec constraints.
+	 */
+	public static List<String> exactSynonyms(String query) {
+		String norm = VietnameseText.normalize(query);
+		if (norm.isEmpty()) {
+			return List.of();
+		}
+		List<String> syns = PRODUCT_SYNONYMS.get(norm);
+		return syns == null ? List.of() : syns.stream().limit(2).toList();
+	}
+
+	/**
+	 * Returns up to 3 deduplicated fallback queries using bilingual EN-VI product synonyms
+	 * and safe modifier relaxation, without dropping explicit brand/spec constraints.
+	 */
+	public static List<String> fallbackQueries(String query) {
+		String norm = VietnameseText.normalize(query);
+		if (norm.isEmpty()) {
+			return List.of();
+		}
+		java.util.LinkedHashSet<String> candidates = new java.util.LinkedHashSet<>();
+		List<String> exactSyns = PRODUCT_SYNONYMS.get(norm);
+		if (exactSyns != null) {
+			candidates.addAll(exactSyns);
+		}
+		else if (!BRAND_OR_SPEC_TOKEN.matcher(norm).find()) {
+			for (Map.Entry<String, List<String>> entry : PRODUCT_SYNONYMS.entrySet()) {
+				String key = entry.getKey();
+				if (Pattern.compile("\\b" + Pattern.quote(key) + "\\b").matcher(norm).find()) {
+					for (String syn : entry.getValue()) {
+						String replaced = norm.replaceAll("\\b" + Pattern.quote(key) + "\\b", syn)
+								.replaceAll("\\s+", " ").trim();
+						if (!replaced.equals(norm)) {
+							candidates.add(replaced);
+						}
+					}
+					break;
+				}
+			}
+		}
+		String relaxed = relaxQuery(norm);
+		if (relaxed != null && !relaxed.equals(norm)) {
+			candidates.add(relaxed);
+		}
+		return candidates.stream().limit(3).toList();
 	}
 
 	/**

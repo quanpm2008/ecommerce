@@ -145,4 +145,35 @@ class PostCheckValidatorTests {
 		assertThat(blocked.passed()).isFalse();
 		assertThat(blocked.needsRetry()).isTrue();
 	}
+
+	@Test
+	void ignoresTimeframesInsideProductNamesSpecsAndLiveOwnAccountData() {
+		UUID pillboxId = UUID.randomUUID();
+		Map<UUID, ProductCard> seenProducts = Map.of(
+				pillboxId, new ProductCard(pillboxId, "Hộp chia thuốc 7 ngày – Sắc màu 03", 92_000L, null, null, 0L, 0L, "IN_STOCK", UUID.randomUUID(), "Bếp Và Vườn"));
+
+		// Even if Gemini shortens the product name or cites material/usage specs ("100% cotton", "24 giờ")
+		// or mentions "tài khoản của bạn chưa có lịch sử", it must NOT be rejected as an ungrounded policy claim.
+		LlmResult recommendation = new LlmResult(
+				true, false, false, false, null,
+				"Tài khoản của bạn hiện chưa có lịch sử mua hàng. Bạn có thể tham khảo **Hộp chia thuốc 7 ngày** giá 92.000đ, áo 100% cotton hoặc bình giữ nhiệt 24 giờ.",
+				List.of(pillboxId), List.of(), seenProducts, Map.of(), 80, 30, false, false, false);
+		ValidationOutcome outcome = validator.validate(recommendation, null);
+		assertThat(outcome.passed()).isTrue();
+		assertThat(outcome.products()).extracting(ProductCard::productId).containsExactly(pillboxId);
+
+		// Live :own data numbers ("còn 12 phút", "3 thông báo", "1 địa chỉ", "hoa hồng 5%") must pass
+		LlmResult liveOwnReply = new LlmResult(
+				true, false, false, false, null,
+				"Phiên thanh toán của bạn còn 12 phút, bạn có 3 thông báo chưa đọc, đã lưu 1 địa chỉ và đơn hàng có hoa hồng 5% (50.000đ).",
+				List.of(), List.of(), Map.of(), Map.of(), 80, 30, false, false, true);
+		assertThat(validator.validate(liveOwnReply, null).passed()).isTrue();
+
+		// Product review summary mentioning "đánh giá ... 2 ngày / 3 lần" must pass without get_policy
+		LlmResult reviewSummary = new LlmResult(
+				true, false, false, false, null,
+				"Người mua đánh giá sản phẩm giao nhanh 2 ngày và dùng 3 lần thấy rất êm.",
+				List.of(pillboxId), List.of(), seenProducts, Map.of(), 80, 30, false, false, false);
+		assertThat(validator.validate(reviewSummary, null).passed()).isTrue();
+	}
 }

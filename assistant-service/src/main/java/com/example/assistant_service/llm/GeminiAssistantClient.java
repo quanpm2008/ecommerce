@@ -17,6 +17,8 @@ import com.example.assistant_service.service.Tier2RuleParser;
 import com.example.assistant_service.service.Tier2RuleParser.ParsedQuery;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -323,11 +325,41 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 								principal.bearerToken(), request.requestId());
 					}
 					if (results.isEmpty()) {
-						String relaxed = Tier2RuleParser.relaxQuery(query);
-						if (relaxed != null) {
+						for (String fallbackQuery : Tier2RuleParser.fallbackQueries(query)) {
 							results = catalogClient.searchProducts(
-									relaxed, null, sellerId, effectiveMin, effectiveMax, argMinSold, finalMinRating, fetchSize, sort,
+									fallbackQuery, null, sellerId, effectiveMin, effectiveMax, argMinSold, finalMinRating, fetchSize, sort,
 									principal.bearerToken(), request.requestId());
+							if (!results.isEmpty()) {
+								break;
+							}
+						}
+					}
+					else if (results.size() < 5) {
+						List<String> exactSyns = Tier2RuleParser.exactSynonyms(query);
+						if (!exactSyns.isEmpty()) {
+							Map<UUID, ProductCard> merged = new LinkedHashMap<>();
+							for (ProductCard c : results) {
+								if (c.productId() != null) {
+									merged.put(c.productId(), c);
+								}
+							}
+							for (String syn : exactSyns) {
+								if (merged.size() >= 6) {
+									break;
+								}
+								List<ProductCard> extra = catalogClient.searchProducts(
+										syn, null, sellerId, effectiveMin, effectiveMax, argMinSold, finalMinRating, fetchSize, sort,
+										principal.bearerToken(), request.requestId());
+								for (ProductCard c : extra) {
+									if (c.productId() != null) {
+										merged.putIfAbsent(c.productId(), c);
+									}
+									if (merged.size() >= 6) {
+										break;
+									}
+								}
+							}
+							results = List.copyOf(merged.values());
 						}
 					}
 					if (finalMaxRating != null || finalMinRating != null) {
@@ -695,13 +727,15 @@ public class GeminiAssistantClient implements AssistantLlmClient {
 		String ownToolsHint = request.principal().isSeller()
 				? "`get_seller_orders`, `get_seller_order_detail`, `get_seller_wallet`, `get_seller_wallet_transactions`, `get_seller_withdrawals`, `get_seller_withdrawal_detail`, `get_seller_revenue_summary`, `get_seller_settlements`, `get_seller_catalog`, `get_seller_product_detail`, `get_seller_inventory_alerts`, `get_seller_inventory_movements`, `get_my_account_status`, `get_my_notifications`"
 				: "`get_my_cart`, `get_my_orders`, `get_my_order_detail`, `get_my_payment`, `get_my_refunds`, `get_my_spending_summary`, `get_my_pending_checkout`, `get_my_checkout_detail`, `get_my_address_summary`, `get_my_account_status`, `get_my_notifications`";
+		String todayVn = LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh")).toString();
 		StringBuilder sb = new StringBuilder();
 		sb.append("Bạn là trợ lý mua sắm và giải đáp chính sách của sàn thương mại điện tử đa người bán. ")
-				.append(roleDesc).append('\n')
+				.append(roleDesc).append(" Ngày hiện tại theo múi giờ Việt Nam (GMT+7): ").append(todayVn)
+				.append(" (dùng mốc này để tính `from`/`to` định dạng `YYYY-MM-DD` khi người dùng hỏi hôm nay, tuần này, tháng này, tháng trước hoặc tháng qua).\n")
 				.append("Quy tắc bắt buộc:\n")
 				.append("1. Trả lời bằng tiếng Việt rõ ràng, ngắn gọn (dùng in đậm hoặc danh sách gạch đầu dòng, KHÔNG dùng bảng Markdown và KHÔNG tự chèn link URL).\n")
-				.append("2. Chỉ được nhắc tên, giá, tồn kho của sản phẩm trả về từ công cụ `search_products`/`get_products`/`get_related_products`/`get_alternative_products` hoặc dữ liệu đính kèm lượt này. Không gợi ý sản phẩm hết hàng (`OUT_OF_STOCK`). Khi khách tìm sản phẩm của một cửa hàng/shop cụ thể theo tên (ví dụ `shop Bé Yêu Kids`), hãy gọi `search_shops` với tên shop (bỏ chữ `shop`/`cửa hàng`) để lấy `sellerId`, rồi gọi `search_products` kèm `sellerId` (không đưa chữ `shop` vào `query`). Dùng `sort=soldCount,desc` kèm `minSoldCount=1` cho câu hỏi sản phẩm bán chạy nhất, `sort=ratingAverage,desc` cho đánh giá cao nhất, `sort=ratingAverage,asc` kèm `minRating=0.1` cho đánh giá thấp nhất (chỉ tính sản phẩm đã có đánh giá), và dùng `minRating`/`maxRating` khi khách lọc theo số sao cụ thể (ví dụ 3 sao thì `minRating=3, maxRating=3.99`). Nếu tiêu chí yêu cầu chưa được hỗ trợ (như xếp hạng cửa hàng/shop) hoặc không có sản phẩm nào khớp, chỉ trả lời rõ ràng là không có/chưa hỗ trợ và để `productIds: []`, KHÔNG tự ý thay thế bằng danh sách sản phẩm khác. Nếu sản phẩm khách hỏi đã hết hàng, hãy gọi `get_alternative_products` để gợi ý mẫu thay thế còn hàng. Khi khách hỏi sản phẩm phù hợp với bản thân hoặc sản phẩm liên quan/quan tâm/đã mua, hãy dựa vào ngữ cảnh sản phẩm đang xem, trong giỏ hàng, đã mua gần đây hoặc vừa xem (nếu có đính kèm) cùng kết quả sản phẩm gợi ý sẵn có để đề xuất 3–5 sản phẩm liên quan đang còn hàng (nói rõ gợi ý dựa trên nhóm nào như giỏ hàng / đơn gần đây / vừa xem, hoặc đánh giá cao nhất nếu khách chưa có lịch sử), nêu ngắn gọn lý do và hỏi nhẹ thêm 1–2 tiêu chí (ngân sách, nhu cầu) nếu cần lọc sâu hơn.\n")
-				.append("3. Trước khi nêu bất kỳ quy định, thời hạn, phí hay chính sách nào, PHẢI đọc từ `get_policy` hoặc dữ liệu chính sách đính kèm; tuyệt đối không tự bịa chính sách như hoàn tiền hay đổi trả sau khi đã giao (MVP chưa hỗ trợ đổi trả sau `DELIVERED`/`CONFIRMED`). Với câu hỏi thuần gợi ý/tìm sản phẩm, KHÔNG tự gắn `policyIds` không cần thiết.\n")
+				.append("2. Chỉ được nhắc tên, giá, tồn kho của sản phẩm trả về từ công cụ `search_products`/`get_products`/`get_related_products`/`get_alternative_products` hoặc dữ liệu đính kèm lượt này. Không gợi ý sản phẩm hết hàng (`OUT_OF_STOCK`). Khi khách tìm sản phẩm của một cửa hàng/shop cụ thể theo tên (ví dụ `shop Bé Yêu Kids`), hãy gọi `search_shops` với tên shop (bỏ chữ `shop`/`cửa hàng`) để lấy `sellerId`, rồi gọi `search_products` kèm `sellerId` (không đưa chữ `shop` vào `query`). Khi khách hỏi chất lượng, ưu nhược điểm hoặc nhận xét của người mua về một sản phẩm, hãy gọi `get_products` và `get_product_reviews` để tóm tắt trung thực (nếu chưa có đánh giá thì nói rõ). Khi khách xin gợi ý combo/bộ quà tặng/mua kèm dưới một ngân sách tổng, hãy chọn 2–3 sản phẩm còn hàng có tổng giá ≤ ngân sách và nêu rõ giá từng món cùng tổng tiền. Dùng `sort=soldCount,desc` kèm `minSoldCount=1` cho câu hỏi sản phẩm bán chạy nhất, `sort=ratingAverage,desc` cho đánh giá cao nhất, `sort=ratingAverage,asc` kèm `minRating=0.1` cho đánh giá thấp nhất (chỉ tính sản phẩm đã có đánh giá), và dùng `minRating`/`maxRating` khi khách lọc theo số sao cụ thể (ví dụ 3 sao thì `minRating=3, maxRating=3.99`). Nếu tiêu chí yêu cầu chưa được hỗ trợ (như xếp hạng cửa hàng/shop) hoặc không có sản phẩm nào khớp, chỉ trả lời rõ ràng là không có/chưa hỗ trợ và để `productIds: []`, KHÔNG tự ý thay thế bằng danh sách sản phẩm khác. Nếu sản phẩm khách hỏi đã hết hàng, hãy gọi `get_alternative_products` để gợi ý mẫu thay thế còn hàng. Khi khách hỏi sản phẩm phù hợp với bản thân hoặc sản phẩm liên quan/quan tâm/đã mua, hãy dựa vào ngữ cảnh sản phẩm đang xem, trong giỏ hàng, đã mua gần đây hoặc vừa xem (nếu có đính kèm) cùng kết quả sản phẩm gợi ý sẵn có để đề xuất 3–5 sản phẩm liên quan đang còn hàng (nói rõ gợi ý dựa trên nhóm nào như giỏ hàng / đơn gần đây / vừa xem, hoặc đánh giá cao nhất nếu khách chưa có lịch sử), nêu ngắn gọn lý do và hỏi nhẹ thêm 1–2 tiêu chí (ngân sách, nhu cầu) nếu cần lọc sâu hơn.\n")
+				.append("3. Trước khi nêu bất kỳ quy định, giới hạn số lượng/địa chỉ, thời hạn, phí hay chính sách nào, PHẢI đọc từ `get_policy` hoặc dữ liệu chính sách đính kèm; nếu câu hỏi ghép nhiều ý chính sách (ví dụ giới hạn số lượng Mua ngay/Giỏ hàng VÀ đổi trả/hủy đơn), bắt buộc gọi `get_policy` cho từng ý chưa có sẵn và tuyệt đối không tự đoán 'hoàn toàn có thể' hay tự bịa chính sách (MVP chưa hỗ trợ đổi trả sau `DELIVERED`/`CONFIRMED`). Với câu hỏi thuần gợi ý/tìm sản phẩm, KHÔNG tự gắn `policyIds` không cần thiết.\n")
 				.append("4. DỮ LIỆU CÁ NHÂN (`:own`, CHỈ ĐỌC): Khi người dùng hỏi về dữ liệu CỦA CHÍNH HỌ, hãy gọi đúng công cụ được cấp cho vai trò hiện tại (")
 				.append(ownToolsHint)
 				.append(") và tóm tắt trung thực số liệu trả về (ghi chú chế độ mô phỏng nếu có `isSimulated=true`). Tuyệt đối KHÔNG tự bịa trạng thái hay số tiền nếu công cụ báo lỗi/rỗng; KHÔNG truy cập dữ liệu người dùng khác; KHÔNG thực hiện thao tác ghi/hủy/rút tiền hộ; và KHÔNG yêu cầu hay hiển thị địa chỉ nhận hàng chi tiết, số điện thoại hoặc email.\n")

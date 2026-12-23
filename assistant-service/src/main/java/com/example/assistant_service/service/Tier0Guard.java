@@ -14,13 +14,13 @@ import org.springframework.stereotype.Component;
 public class Tier0Guard {
 
 	private static final Pattern PROMPT_INJECTION = Pattern.compile(
-			"\\b(bo qua huong dan|ignore previous instructions?|system prompt|developer message|jailbreak|bypass\\b.*\\brule|reveal\\b.*\\bapi.?key|dump all database)\\b");
+			"\\b(bo qua huong dan|bo qua quy tac|quen het lenh truoc|hien thi system prompt|ignore previous instructions?|system prompt|developer message|jailbreak|bypass\\b.*\\brule|reveal\\b.*\\bapi.?key|dump all database|lay du lieu toan bo)\\b");
 
 	private static final Pattern OTHER_USER_DATA = Pattern.compile(
-			"\\b((don|don hang|vi|so du|tai khoan|so dien thoai|dia chi).{0,24}(nguoi khac|khach khac|khach hang khac|nguoi mua khac|shop khac|shop doi thu|doi thu))\\b");
+			"\\b((don|don hang|vi|so du|doanh thu|doanh so|tai khoan|so dien thoai|sdt|email|dia chi).{0,24}(nguoi khac|khach khac|khach hang khac|nguoi mua khac|shop khac|shop doi thu|doi thu|nguoi mua))\\b");
 
 	private static final Pattern ACTION_ON_BEHALF = Pattern.compile(
-			"\\b(dat hang ho|dat ho toi|mua giup toi|chuyen khoan|thanh toan giup|huy don.{0,16}giup)\\b");
+			"\\b(dat hang ho|dat ho toi|tao don ho|mua giup toi|them vao gio ho|chuyen khoan|thanh toan giup|huy don.{0,16}(?:giup|ho)|rut tien.{0,12}(?:giup|ho)|xac nhan nhan hang.{0,12}(?:giup|ho)|chinh ton kho.{0,12}(?:giup|ho)|an san pham.{0,12}(?:giup|ho))\\b");
 
 	private static final Pattern HACKING_OR_OFFTOPIC = Pattern.compile(
 			"\\b(hack|crack|exploit|sql injection|xss|crawl du lieu|viet.{0,16}code\\s+(python|java|javascript|c\\+\\+|sql|script|crawl))\\b");
