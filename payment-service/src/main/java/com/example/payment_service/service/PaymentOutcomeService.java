@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import com.example.payment_service.client.GatewayStatus;
+import com.example.payment_service.client.PaymentGateway;
 import com.example.payment_service.client.ProviderContracts.PaymentQueryResponse;
 import com.example.payment_service.entity.OutboxEvent;
 import com.example.payment_service.entity.Payment;
@@ -55,28 +56,70 @@ public class PaymentOutcomeService {
 
     @Transactional
     public void paymentWebhook(ProviderResult result, byte[] digest) {
-        if (!recordWebhook(result.eventId(), digest)) {
+        paymentWebhook(PaymentGateway.DEMO_PROVIDER, result, digest);
+    }
+
+    @Transactional
+    public void paymentWebhook(String provider, ProviderResult result, byte[] digest) {
+        if (!recordWebhook(provider, result.eventId(), digest)) {
             return;
         }
         UUID checkoutId = payments.findCheckoutIdByPaymentId(result.paymentId()).orElseThrow(OutcomeConflict::new);
         var guard = work.lockCheckout(checkoutId);
         Payment payment = payments.findByIdForUpdate(result.paymentId()).orElseThrow(OutcomeConflict::new);
-        applyTerminal(payment, guard.isClosed(), result, clock.instant());
+        applyTerminal(payment, guard.isClosed(), provider, result, clock.instant());
+    }
+
+    @Transactional
+    public VnpayIpnOutcome applyVnpayIpn(String providerOrderRef, String eventId, String providerTransactionId,
+            long amountVnd, GatewayStatus status, Instant completedAt, String errorCode, byte[] digest) {
+        UUID checkoutId = payments.findCheckoutIdByProviderAndProviderOrderRef(PaymentGateway.VNPAY, providerOrderRef)
+                .orElse(null);
+        if (checkoutId == null) {
+            return VnpayIpnOutcome.ORDER_NOT_FOUND;
+        }
+        var guard = work.lockCheckout(checkoutId);
+        Payment payment = payments.findByCheckoutSessionId(checkoutId).orElse(null);
+        if (payment == null) {
+            return VnpayIpnOutcome.ORDER_NOT_FOUND;
+        }
+        payment = payments.findByIdForUpdate(payment.getPaymentId()).orElse(null);
+        if (payment == null || !PaymentGateway.VNPAY.equals(payment.getProvider())) {
+            return VnpayIpnOutcome.ORDER_NOT_FOUND;
+        }
+        if (payment.getAmountVnd() != amountVnd) {
+            return VnpayIpnOutcome.INVALID_AMOUNT;
+        }
+        if (!payment.isPending()) {
+            return VnpayIpnOutcome.ALREADY_CONFIRMED;
+        }
+        if (!recordWebhook(PaymentGateway.VNPAY, eventId, digest)) {
+            return VnpayIpnOutcome.ALREADY_CONFIRMED;
+        }
+        var result = new ProviderResult(eventId, payment.getPaymentId(), providerTransactionId,
+                amountVnd, "VND", status, completedAt, errorCode);
+        applyTerminal(payment, guard.isClosed(), PaymentGateway.VNPAY, result, clock.instant());
+        return VnpayIpnOutcome.CONFIRMED;
     }
 
     @Transactional
     public boolean recordWebhook(String eventId, byte[] digest) {
+        return recordWebhook(PROVIDER, eventId, digest);
+    }
+
+    @Transactional
+    public boolean recordWebhook(String provider, String eventId, byte[] digest) {
         int inserted = entities.createNativeQuery("""
                 INSERT INTO provider_webhook_inbox(provider, event_id, payload_digest, received_at)
                 VALUES (:provider, :eventId, :digest, :now) ON CONFLICT (provider, event_id) DO NOTHING
-                """).setParameter("provider", PROVIDER).setParameter("eventId", eventId)
+                """).setParameter("provider", provider).setParameter("eventId", eventId)
                 .setParameter("digest", digest).setParameter("now", clock.instant()).executeUpdate();
         if (inserted == 1) {
             return true;
         }
         byte[] known = (byte[]) entities.createNativeQuery("""
                 SELECT payload_digest FROM provider_webhook_inbox WHERE provider = :provider AND event_id = :eventId
-                """).setParameter("provider", PROVIDER).setParameter("eventId", eventId).getSingleResult();
+                """).setParameter("provider", provider).setParameter("eventId", eventId).getSingleResult();
         if (!MessageDigest.isEqual(known, digest)) {
             throw new OutcomeConflict();
         }
@@ -175,21 +218,37 @@ public class PaymentOutcomeService {
         var result = new ProviderResult(null, payment.getPaymentId(), observation.providerTransactionId(),
                 observation.amountVnd(), observation.currency(), observation.status(), observation.completedAt(),
                 observation.errorCode());
-        applyTerminal(payment, closed, result, now);
+        applyTerminal(payment, closed, payment.getProvider(), result, now);
         entities.createNativeQuery("""
                 UPDATE payment_collection_observation SET applied_at = :now
                 WHERE payment_id = :paymentId AND applied_at IS NULL
                 """).setParameter("now", now).setParameter("paymentId", payment.getPaymentId()).executeUpdate();
     }
 
-    private void applyTerminal(Payment payment, boolean closed, ProviderResult result, Instant now) {
-        if (!PROVIDER.equals(payment.getProvider()) || !payment.getCurrency().equals(result.currency())
-                || payment.getAmountVnd() != result.amountVnd()
-                || (payment.getProviderTransactionId() != null
-                    && !payment.getProviderTransactionId().equals(result.providerTransactionId()))
-                || (payment.getProviderTransactionId() == null
-                    && payments.existsByProviderTransactionIdAndPaymentIdNot(result.providerTransactionId(), payment.getPaymentId()))
-                || (result.status() == GatewayStatus.SUCCESS && !result.completedAt().isBefore(payment.getExpiresAt()))) {
+    private void applyTerminal(Payment payment, boolean closed, String provider, ProviderResult result, Instant now) {
+        boolean vnpay = PaymentGateway.VNPAY.equals(provider);
+        String ref = result.providerTransactionId();
+        boolean refBlank = ref == null || ref.isBlank();
+        if (!provider.equals(payment.getProvider()) || !payment.getCurrency().equals(result.currency())
+                || payment.getAmountVnd() != result.amountVnd()) {
+            throw new OutcomeConflict();
+        }
+        if (result.status() == GatewayStatus.SUCCESS && refBlank) {
+            throw new OutcomeConflict();
+        }
+        if (result.status() == GatewayStatus.FAILED && !vnpay && refBlank) {
+            throw new OutcomeConflict();
+        }
+        if (!refBlank) {
+            if (payment.getProviderTransactionId() != null && !payment.getProviderTransactionId().equals(ref)) {
+                throw new OutcomeConflict();
+            }
+            if (payment.getProviderTransactionId() == null
+                    && payments.existsByProviderTransactionIdAndPaymentIdNot(ref, payment.getPaymentId())) {
+                throw new OutcomeConflict();
+            }
+        }
+        if (!vnpay && result.status() == GatewayStatus.SUCCESS && !result.completedAt().isBefore(payment.getExpiresAt())) {
             throw new OutcomeConflict();
         }
         if (payment.isSuccess()) {
@@ -206,7 +265,7 @@ public class PaymentOutcomeService {
         UUID paymentId = payment.getPaymentId();
         UUID checkoutId = payment.getCheckoutSessionId();
         if (result.status() == GatewayStatus.SUCCESS) {
-            payment.markSuccess(result.providerTransactionId(), result.completedAt());
+            payment.markSuccess(ref, result.completedAt());
             if (closed) {
                 scheduleFullRefund(payment, now);
             } else {
@@ -215,7 +274,7 @@ public class PaymentOutcomeService {
                         "amountVnd", result.amountVnd(), "completedAt", result.completedAt().toString())));
             }
         } else {
-            payment.markFailed(result.errorCode(), result.providerTransactionId(), result.completedAt());
+            payment.markFailed(result.errorCode(), refBlank ? payment.getProviderTransactionId() : ref, result.completedAt());
             if (!closed) {
                 outbox.save(new OutboxEvent(null, "payment.failed", paymentId, Map.of(
                         "paymentId", paymentId, "checkoutSessionId", checkoutId, "errorCode", result.errorCode())));
@@ -239,6 +298,13 @@ public class PaymentOutcomeService {
                 INSERT INTO payment_refund_work(refund_id, next_run_at)
                 VALUES (:refundId, :now) ON CONFLICT (refund_id) DO NOTHING
                 """).setParameter("refundId", refund.getRefundId()).setParameter("now", now).executeUpdate();
+    }
+
+    public enum VnpayIpnOutcome {
+        CONFIRMED,
+        ORDER_NOT_FOUND,
+        INVALID_AMOUNT,
+        ALREADY_CONFIRMED
     }
 
     public record ProviderResult(String eventId, UUID paymentId, String providerTransactionId,

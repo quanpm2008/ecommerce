@@ -69,6 +69,12 @@ public class Payment {
     @Column(name = "payment_url", columnDefinition = "text")
     private String paymentUrl;
 
+    @Column(name = "provider_order_ref", length = 100)
+    private String providerOrderRef;
+
+    @Column(name = "provider_create_date", length = 14)
+    private String providerCreateDate;
+
     //Khởi tạo Payment ở trạng thái PENDING trước khi gọi Gateway ngoài transaction
     public Payment(UUID checkoutSessionId, UUID customerId, Long amountVnd, String currency, String provider, String environment, String idempotencyKey) {
         if (amountVnd == null || amountVnd <= 0) {
