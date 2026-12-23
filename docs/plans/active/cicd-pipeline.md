@@ -5,8 +5,8 @@ Date: 2026-12-09
 ## Status
 
 Active. Giai đoạn 0–2 xong, chạy trên `main` của cả hai repo. CD frontend chạy thật từ 2026-12-22. CD backend
-(`deploy.yml`) đã chạy thật với `discovery-service` (2026-12-23). Bot duyệt deploy trên Discord đã viết và test với
-GitHub giả lập, **chưa cài**: `deploy/discord-bot/README.md`.
+(`deploy.yml`) đã deploy cả 9 service qua bot Discord (2026-12-23, bản `cd3ad90`) và đã rollback thật
+`discovery-service` (2026-12-23, `deploy/discord-bot/README.md`).
 
 ## Outcome
 
@@ -33,7 +33,7 @@ Docker Compose qua SSH như dự kiến ban đầu. Chỉ có một môi trườ
 | Phần | Luồng | Trạng thái |
 |---|---|---|
 | Frontend | push `main` → lint, build → S3 → xoá cache CloudFront (`deploy-frontend.yml`, repo frontend) | Đang chạy |
-| Backend | `build.yml` (GHCR, smoke) → tin Discord → `/promote` → kế hoạch → `/confirm` → `deploy.yml`: ECR → rolling update ECS → smoke test CloudFront → rollback nếu lỗi → Discord | Đã chạy thật với `discovery-service` (2026-12-23); 8 service còn lại chưa deploy bằng CD |
+| Backend | `build.yml` (GHCR, smoke) → tin Discord → `/promote` → kế hoạch → `/confirm` → `deploy.yml`: ECR → rolling update ECS → smoke test CloudFront → rollback nếu lỗi → Discord | Đang chạy: cả 9 service đã deploy bằng CD (2026-12-23, `cd3ad90`) |
 
 `deploy/ecs-deploy.py` chỉ deploy service có code đổi so với bản đang chạy (`APP_RELEASE`), giữ nguyên task definition
 trừ image và số phiên bản, dùng chung khoá `operations/environment.lock` với `scripts/aws/`. Nó dừng trước khi đổi gì
@@ -44,17 +44,30 @@ Việc cần làm:
 - [ ] (Làm sau cũng được) Environment `production` trên GitHub: có người duyệt, chỉ cho nhánh `main`. GitHub tự tạo
       environment này ở lần chạy đầu, chưa có bảo vệ; lúc đó ai push được vào repo cũng deploy và dùng role được.
 - [x] Role `ecommerce-github-deploy` trên AWS từ `deploy/aws/github-deploy-{trust,policy}.json`, thời gian phiên tối đa
-      2 giờ. OIDC provider đã có (`infra/environments/cloud-course/frontend-publisher.tf`).
+      2 giờ (cần nâng lên 3 giờ, mục dưới). OIDC provider đã có (`infra/environments/cloud-course/frontend-publisher.tf`).
+- [ ] **Trước khi merge `deploy.yml` mới:** nâng Maximum session duration của role `ecommerce-github-deploy` trên AWS lên
+      3 giờ (IAM > Roles > Edit). `deploy.yml` xin phiên 10800 giây; role còn 2 giờ thì AWS từ chối đăng nhập, và
+      `/promote`, `/confirm`, `/rollback` đều lỗi.
 - [ ] Người vận hành hạ tầng (`mquang279`) xem phần sửa để Terraform và CD không ghi đè nhau: `ecs.tf` có
       `ignore_changes = [desired_count, task_definition]` và `skip_destroy = true`, `lifecycle.py start` giữ bản CD deploy
       gần nhất. Chi tiết: `docs/aws-cloudfront-runbook.md`, mục "Khi backend được deploy bằng CD".
-- [ ] Migration identity V14, product V7 và V8 (`CREATE EXTENSION pg_trgm`/`vector`): kiểm tra user database của hai
-      service trên RDS có quyền tạo extension, hoặc tạo sẵn extension bằng user quản trị.
+- [x] Migration identity V14, product V7 và V8 (`CREATE EXTENSION pg_trgm`/`vector`): hai service khởi động được với các
+      migration này trong lần deploy 9 service (2026-12-23, `migrations=true`), không lỗi quyền.
 - [x] Chạy thử `dry_run`, rồi deploy riêng `discovery-service` (kết quả ở Progress).
-- [ ] Deploy 6 service không có migration mới (cart, order, payment, finance, notification, gateway). Trước đó kiểm tra
-      task definition đang chạy đã có biến môi trường mới trong `ecs.tf` và `fargate-services.json.tftpl`.
-- [ ] Cài bot Discord theo `deploy/discord-bot/README.md`, thử `/status`, `/promote`, `/cancel`, rồi mới `/confirm`.
-      Trước khi có bot: Actions > Deploy backend > Run workflow, chạy với `dry_run` rồi chạy lại không có `dry_run`.
+- [x] Deploy 8 service còn lại (2026-12-23, kết quả ở Progress).
+- [ ] Thử tay trên bản `cd3ad90`: đặt đơn "Mua ngay" và thanh toán. Smoke test chỉ gọi vài API công khai, không kiểm tra
+      hai luồng này.
+- [x] Cài bot Discord theo `deploy/discord-bot/README.md` (2026-12-23).
+- [x] Deploy thật qua bot: `/promote services:discovery-service` → `/confirm` (2026-12-23, kết quả ở Progress).
+- [x] Rollback thật qua bot: `/rollback` → `/confirm` (2026-12-23, kết quả ở Progress). Khi bot lỗi:
+      Actions > Deploy backend > Run workflow, chạy với `dry_run` rồi chạy lại không có `dry_run`.
+
+Thứ tự khi không deploy tất cả: `order-service` mới gọi API mới của `identity-service`, nên identity phải lên trước hoặc cùng
+lần (script tự xếp identity trước order trong một lần deploy). Tin kế hoạch không cảnh báo phụ thuộc kiểu này.
+
+Thời gian: service lên lần lượt, mỗi cái 4–8 phút, cả 9 khoảng 55 phút; rollback cả 9 cũng lâu chừng đó. Vì vậy các giới hạn
+đi cùng nhau, đổi một cái phải tính lại cả bộ: `--budget-minutes` 75 (quá mức này thì không bắt đầu service mới mà rollback),
+`--timeout` 15 phút mỗi service, job 175 phút, phiên AWS 3 giờ.
 
 Giới hạn: không chạy Terraform (biến môi trường, secret mới cần `terraform apply` rồi `scripts/aws/deploy.py`; script in cảnh báo). `payment-service` gián
 đoạn mỗi lần deploy (min 0%, max 100%). Deploy `discovery-service` làm API danh mục trả 503 khoảng 30 giây (Eureka mới khởi động chưa có danh bạ). Chưa có assistant-service trên AWS. Job bị huỷ giữa chừng không kịp rollback; nếu
@@ -183,8 +196,22 @@ giữ role, bật khi có từ 2 người.
       run 51124598199 (11 image, smoke test, 5 phút 51 giây), deploy run 51124598282 (14 phút 14 giây, gồm chờ build):
       đăng nhập OIDC, kế hoạch 9 service, `discovery-service` `:12` → `:13` (khoảng 5 phút, 0 task lỗi), smoke test qua
       CloudFront đạt, khoá đã nhả. Rollback chưa xảy ra trên AWS, mới có test với AWS giả lập.
-- [ ] Giai đoạn 4: bot (`deploy/discord-bot/`), `ecs-deploy.py --rollback` và tin kế hoạch đã viết (2026-12-23), test với
-      GitHub/AWS giả lập; chưa cài bot, chưa chạy thật.
+- [x] Giai đoạn 4: bot (`deploy/discord-bot/`), `ecs-deploy.py --rollback` và tin kế hoạch đã viết (2026-12-23), test với
+      GitHub/AWS giả lập. Đã cài bot (2026-12-23): Worker `ecommerce-deploy-bot` trên Cloudflare, public key và role
+      Release Manager trong `wrangler.toml`, đăng ký lệnh bằng `register-commands.mjs`.
+- [x] Deploy đầu tiên qua bot (2026-12-23). Lần `/confirm` đầu (run 51235358374) dừng trước khi đổi gì vì một thao tác tay
+      ngoài CD đang giữ khoá (10:02–10:14). Lần sau: `discovery-service` `:14` (f2dddc7) → `:15` (cd3ad90), bắt đầu 10:25,
+      ổn định sau 4 phút 42 giây, 0 task lỗi, nhả khoá 10:31, không rollback. `:14` là lần chạy thứ hai của trigger tạm
+      (01:01 cùng ngày).
+- [x] Rollback đầu tiên qua bot (2026-12-23): `discovery-service` `:15` → `:14`, bắt đầu 10:39, ổn định sau 4 phút 42 giây,
+      0 task lỗi, nhả khoá 10:44; 9 service đều 1/1 task. Tự rollback khi deploy lỗi thì chưa xảy ra trên AWS.
+- [x] Deploy cả 9 service qua bot lần đầu (2026-12-23, run 51247967519, `services=all migrations=true`): discovery từ f2dddc7,
+      8 service còn lại từ 74bc812, đều lên cd3ad90. Bắt đầu thay service 11:36, gateway (cuối cùng) xong 12:28, cả run 56 phút
+      28 giây; smoke test đạt, không rollback, khoá đã nhả, 9 service đều 1/1 task. Lâu nhất: cart 7 phút 39 giây,
+      payment 6 phút 59 giây.
+- [x] Nâng giới hạn thời gian (2026-12-23, chưa chạy trên GitHub): lần trên, gateway bắt đầu chỉ khoảng 2 phút trước mốc 50
+      phút; trễ hơn là script rollback cả 8 service đã lên. `--budget-minutes` 50 → 75, job 115 → 175 phút, phiên AWS
+      2 → 3 giờ. Không tăng riêng 50 được: phiên 2 giờ không đủ để rollback hết.
 
 ## Decisions
 

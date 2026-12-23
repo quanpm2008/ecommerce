@@ -55,7 +55,7 @@ jobs:
     name: ecs
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 115
+    timeout-minutes: 175  # below the AWS session, above --budget-minutes of ecs-deploy.py twice over
     environment:
       name: production
       url: https://d3ovydgp2s4zbn.cloudfront.net
@@ -97,11 +97,12 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      # Two hours (the role's maximum): nine services one after the other, plus a rollback.
+      # Three hours: nine services one after the other take about 55 minutes, and rolling them all back as long again.
+      # Not more than the role's maximum session duration on AWS, or the sign-in is refused and nothing can be deployed.
       - uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: arn:aws:iam::682872380618:role/ecommerce-github-deploy
-          role-duration-seconds: 7200
+          role-duration-seconds: 10800
           aws-region: ap-southeast-1
 
       # exec: a cancelled job signals this process, which then releases the environment lock.
