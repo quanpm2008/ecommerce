@@ -65,6 +65,15 @@ public class AdminDirectory {
 	}
 
 	@Transactional(readOnly = true)
+	public List<CustomerSummary> customerSummaries(List<UUID> ids) {
+		return customers.findContactSummaries(ids).stream()
+				.map(row -> new CustomerSummary(row.getUserId(), row.getFullName(), row.getEmail())).toList();
+	}
+
+	public record CustomerSummary(UUID userId, String fullName, String email) {
+	}
+
+	@Transactional(readOnly = true)
 	public Page<AdminViews.SellerAdminView> sellers(String q, SellerApprovalStatus approvalStatus,
 			SellerStatus status, Pageable pageable) {
 		Pageable page = page(pageable, SELLER_SORTS, SELLER_DEFAULT, "sellerId");

@@ -360,19 +360,17 @@ class Phase2LocalBrokerIT {
 							"permissions", List.of("checkout:create:own", "order:read:own", "order:cancel:own",
 									"order:confirm:own", "review:write:own", "refund:retry:own"), "sessionActive", true,
 							"customerProfile", Map.of("status", "ACTIVE")));
-				} else if (path.endsWith("/checkout-eligibility")) {
-					writeData(exchange, Map.of("userId", path.split("/")[5], "userStatus", "ACTIVE", "customerStatus", "ACTIVE",
-							"paymentBlocked", false, "hasPhone", true, "addressCount", 1, "canCheckout", true, "authzVersion", 1));
+				} else if (path.endsWith("/checkout-eligibility") || path.endsWith("/checkout-preview-context")) {
+					var eligibility = Map.of("userId", path.split("/")[5], "userStatus", "ACTIVE", "customerStatus", "ACTIVE",
+							"paymentBlocked", false, "hasPhone", true, "addressCount", 1, "canCheckout", true, "authzVersion", 1);
+					writeData(exchange, path.endsWith("/checkout-preview-context")
+							? Map.of("eligibility", eligibility, "defaultAddress", address()) : eligibility);
 				} else if (path.endsWith("/touch")) {
 					writeData(exchange, Map.of("applied", true));
-				} else if (path.equals("/api/v1/identity/customers/me/addresses")) {
-					writeData(exchange, List.of(address()));
 				} else if (path.endsWith("/addresses/" + address)) {
 					writeData(exchange, address());
-				} else if (path.equals("/api/v1/identity/sellers/" + seller)) {
-					writeData(exchange, Map.of("sellerId", seller, "sellerName", "Phase 2 test seller"));
 				} else if (path.equals("/internal/v1/identity/sellers/status")) {
-					writeData(exchange, List.of(Map.of("sellerId", seller, "sellable", true)));
+					writeData(exchange, List.of(Map.of("sellerId", seller, "sellable", true, "sellerName", "Phase 2 test seller")));
 				} else {
 					write(exchange, 404, Map.of());
 				}

@@ -389,15 +389,10 @@ class CartCheckoutPayPostgresTests extends PayHttpTestSupport {
 			server.createContext("/internal/v1/cart/checkout-items", CartCheckoutPayPostgresTests::cartResponse);
 			server.createContext("/internal/v1/products/batch", CartCheckoutPayPostgresTests::productResponse);
 			server.createContext("/internal/v1/identity/sellers/status", exchange -> {
-				UUID seller = UUID.fromString(exchange.getRequestURI().getQuery().substring(4));
-				data(exchange, List.of(Map.of("sellerId", seller, "sellable", true)));
+				var ids = exchange.getRequestURI().getQuery().substring(4).split(",");
+				data(exchange, java.util.Arrays.stream(ids).map(UUID::fromString)
+						.map(seller -> Map.of("sellerId", seller, "sellable", true, "sellerName", "Seller " + seller)).toList());
 			});
-			server.createContext("/api/v1/identity/sellers/", exchange -> {
-				String path = exchange.getRequestURI().getPath();
-				UUID seller = UUID.fromString(path.substring(path.lastIndexOf('/') + 1));
-				data(exchange, Map.of("sellerId", seller, "sellerName", "Seller " + seller));
-			});
-			server.createContext("/api/v1/identity/customers/me/addresses", CartCheckoutPayPostgresTests::addressBook);
 			server.createContext("/", CartCheckoutPayPostgresTests::delegate);
 			server.start();
 			return server;
@@ -439,20 +434,6 @@ class CartCheckoutPayPostgresTests extends PayHttpTestSupport {
 			}
 		}
 		data(exchange, products);
-	}
-
-	private static void addressBook(HttpExchange exchange) throws IOException {
-		try {
-			String token = exchange.getRequestHeaders().getFirst("Authorization").substring(7);
-			UUID customer = UUID.fromString(com.nimbusds.jwt.SignedJWT.parse(token).getJWTClaimsSet().getSubject());
-			var address = ADDRESSES.entrySet().stream().filter(entry -> entry.getValue().equals(customer)).findFirst();
-			data(exchange, address.map(entry -> List.of(Map.of("addressId", entry.getKey(), "recipientName", "Receiver",
-					"recipientPhone", "0900000000", "provinceCode", "01", "provinceName", "Province", "wardCode", "00001",
-					"wardName", "Ward", "addressDetail", "Address", "isDefault", true, "createdAt", "2026-11-21T00:00:00Z")))
-					.orElse(List.of()));
-		} catch (java.text.ParseException invalid) {
-			throw new IOException(invalid);
-		}
 	}
 
 	private static void delegate(HttpExchange exchange) throws IOException {

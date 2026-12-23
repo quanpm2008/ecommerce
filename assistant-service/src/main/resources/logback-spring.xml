@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+	<include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+	<include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
+	<springProperty scope="context" name="SERVICE" source="spring.application.name" defaultValue="unknown"/>
+
+	<appender name="JSON_FILE" class="ecommerce.logging.OptionalAppenders$File">
+		<dir>${LOG_FILE_DIR:-}</dir>
+		<service>${SERVICE}</service>
+		<rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+			<fileNamePattern>${LOG_FILE_DIR:-.}/${SERVICE}.%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+			<maxFileSize>20MB</maxFileSize>
+			<maxHistory>7</maxHistory>
+		</rollingPolicy>
+		<encoder class="net.logstash.logback.encoder.LogstashEncoder">
+			<customFields>{"service":"${SERVICE}"}</customFields>
+		</encoder>
+	</appender>
+
+	<appender name="JSON_TCP" class="ecommerce.logging.OptionalAppenders$Tcp">
+		<target>${LOG_TCP_DESTINATION:-}</target>
+		<encoder class="net.logstash.logback.encoder.LogstashEncoder">
+			<customFields>{"service":"${SERVICE}"}</customFields>
+		</encoder>
+	</appender>
+
+	<root level="INFO">
+		<appender-ref ref="CONSOLE"/>
+		<appender-ref ref="JSON_FILE"/>
+		<appender-ref ref="JSON_TCP"/>
+	</root>
+</configuration>

@@ -1,0 +1,15 @@
+{
+  "runId": "example",
+  "environment": "local",
+  "baseUrl": "http://127.0.0.1:28081",
+  "simulatorUrl": "http://localhost:28089",
+  "sellerEmail": "perf-example-seller@example.test",
+  "customers": [
+    { "email": "perf-example-1@example.test", "addressId": "00000000-0000-0000-0000-000000000001" }
+  ],
+  "products": [
+    { "id": "00000000-0000-0000-0000-000000000002", "name": "Performance example catalog-1", "stock": 5000 }
+  ],
+  "raceProduct": { "id": "00000000-0000-0000-0000-000000000003", "name": "Performance example race", "stock": 5 },
+  "replayProduct": { "id": "00000000-0000-0000-0000-000000000004", "name": "Performance example replay", "stock": 1 }
+}

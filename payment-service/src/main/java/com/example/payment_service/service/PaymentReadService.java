@@ -128,7 +128,8 @@ public class PaymentReadService {
                 from refunds
                 """).setParameter("start", start).setParameter("end", end).getSingleResult();
         return Map.of("collectedVnd", paymentSums[0], "refundedVnd", sums[0], "pendingRefundVnd", sums[1],
-                "pendingPaymentCount", paymentSums[1], "failedRefundCount", sums[2], "isSimulated", true);
+                "pendingPaymentCount", paymentSums[1], "failedRefundCount", sums[2],
+                "isSimulated", collections.isActiveGatewaySimulated());
     }
 
     private Map<String, Object> view(Payment payment, List<Refund> refunds, boolean includeLink) {
@@ -145,7 +146,7 @@ public class PaymentReadService {
         result.put("errorCode", payment.getErrorCode());
         result.put("createdAt", payment.getCreatedAt());
         result.put("completedAt", payment.getCompletedAt());
-        result.put("isSimulated", true);
+        result.put("isSimulated", collection.isSimulated());
         long refunded = refunds.stream().filter(refund -> refund.getStatus() == RefundStatus.SUCCESS)
                 .mapToLong(Refund::getAmountVnd).sum();
         result.put("refundedAmountVnd", refunded);

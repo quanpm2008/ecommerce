@@ -26,12 +26,19 @@ public final class ProviderHttpGateway implements PaymentGateway {
     private final RestClient provider;
 
     public ProviderHttpGateway(URI origin, String credentialHeader, String credential, Duration timeout) {
+        this(origin, credentialHeader, credential, timeout, false);
+    }
+
+    public ProviderHttpGateway(URI origin, String credentialHeader, String credential, Duration timeout,
+            boolean allowInsecureHttp) {
         Objects.requireNonNull(origin, "origin");
         if (origin.getHost() == null || origin.getUserInfo() != null
                 || origin.getQuery() != null || origin.getFragment() != null) {
             throw new IllegalArgumentException("Provider origin must be an HTTP origin");
         }
-        if (!"https".equalsIgnoreCase(origin.getScheme()) && !isLoopbackHttp(origin)) {
+        boolean isHttps = "https".equalsIgnoreCase(origin.getScheme());
+        boolean isAllowedHttp = allowInsecureHttp && "http".equalsIgnoreCase(origin.getScheme());
+        if (!isHttps && !isAllowedHttp && !isLoopbackHttp(origin)) {
             throw new IllegalArgumentException("Provider transport must use HTTPS outside loopback tests");
         }
         if (credentialHeader == null || credentialHeader.isBlank() || credential == null || credential.isBlank()) {
@@ -160,7 +167,7 @@ public final class ProviderHttpGateway implements PaymentGateway {
     public static final class ProviderHttpException extends RuntimeException {
         private final int statusCode;
 
-        private ProviderHttpException(int statusCode) {
+        public ProviderHttpException(int statusCode) {
             super("Provider HTTP request did not succeed: " + statusCode);
             this.statusCode = statusCode;
         }
@@ -183,8 +190,12 @@ public final class ProviderHttpGateway implements PaymentGateway {
     }
 
     public static final class UncertainResultException extends RuntimeException {
-        private UncertainResultException() {
+        public UncertainResultException() {
             super("Provider result could not be determined");
+        }
+
+        public UncertainResultException(String message) {
+            super(message);
         }
     }
 }

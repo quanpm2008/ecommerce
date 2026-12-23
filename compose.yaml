@@ -7,15 +7,25 @@ x-eureka-client: &eureka-client
     # Optional log destinations (JSON lines), empty = off; see DEVELOPMENT.md "Logs".
     LOG_FILE_DIR: ${LOG_FILE_DIR:-}
     LOG_TCP_DESTINATION: ${LOG_TCP_DESTINATION:-}
-    SPRING_DATASOURCE_URL: ${DB_JDBC_URL:?Set DB_JDBC_URL in .env}
+    SPRING_DATASOURCE_URL: ${DB_RUNTIME_JDBC_URL:-${DB_JDBC_URL:?Set DB_JDBC_URL in .env}}
     SPRING_DATASOURCE_USERNAME: ${DB_USERNAME:?Set DB_USERNAME in .env}
     SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+    # Flyway uses a dedicated short-lived datasource. The shared runtime default is deliberately small for Supabase.
+    SPRING_FLYWAY_URL: ${DB_JDBC_URL:?Set DB_JDBC_URL in .env}
+    SPRING_FLYWAY_USER: ${DB_USERNAME:?Set DB_USERNAME in .env}
+    SPRING_FLYWAY_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+    SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${DB_POOL_SIZE:-1}
+    SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: ${DB_POOL_MIN_IDLE:-0}
+    SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT: ${DB_POOL_IDLE_TIMEOUT:-10000}
 
 services:
-  # Optional local PostgreSQL; the default stack uses the datasource from .env.
+  # Optional local PostgreSQL; the default stack uses the datasource from .env. PostgreSQL with pgvector: product-service
+  # V7 creates the "vector" extension. The CI smoke test (build.yml) uses it too, with POSTGRES_IMAGE set to Supabase's
+  # major version (17) so a dump of the shared database restores into it. An existing postgres-data volume only starts
+  # with the major version that created it.
   database:
     profiles: ["local-db"]
-    image: postgres:16
+    image: ${POSTGRES_IMAGE:-pgvector/pgvector:pg16}
     environment:
       POSTGRES_DB: ecommerce
       POSTGRES_USER: ecommerce
@@ -48,7 +58,7 @@ services:
   discovery-service:
     build:
       context: ./discovery-service
-      dockerfile: Dockerfile.dev
+      target: dev
     volumes:
       - ./discovery-service/src:/app/src:ro
     ports:
@@ -66,11 +76,12 @@ services:
     <<: *eureka-client
     build:
       context: ./cart-service
-      dockerfile: Dockerfile.dev
+      target: dev
     volumes:
       - ./cart-service/src:/app/src:ro
     environment:
       <<: *eureka-client-env
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${CART_DB_POOL_SIZE:-${DB_POOL_SIZE:-1}}
       # Dev-only shared secret; identity-service must list the same value as IDENTITY_INTERNAL_TOKEN_CART.
       CART_SERVICE_TOKEN: ${IDENTITY_INTERNAL_TOKEN_CART:-cart-service-dev-token-0123456789abcdef}
       CART_INTERNAL_ORDER_TOKEN: ${ORDER_TO_CART_TOKEN:-}
@@ -86,7 +97,7 @@ services:
     <<: *eureka-client
     build:
       context: ./gateway-service
-      dockerfile: Dockerfile.dev
+      target: dev
     volumes:
       - ./gateway-service/src:/app/src:ro
     # No database: only wait for Eureka and only pass its URL (no SPRING_DATASOURCE_*).
@@ -115,11 +126,12 @@ services:
     <<: *eureka-client
     build:
       context: ./finance-service
-      dockerfile: Dockerfile.dev
+      target: dev
     volumes:
       - ./finance-service/src:/app/src:ro
     environment:
       <<: *eureka-client-env
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${FINANCE_DB_POOL_SIZE:-${DB_POOL_SIZE:-1}}
       FINANCE_INTERNAL_TOKENS_ORDER: ${E1_ORDER_TO_FINANCE_TOKEN:-}
       FINANCE_IDENTITY_BASE_URL: http://identity-service:8083
       FINANCE_IDENTITY_SERVICE_TOKEN: ${PHASE4_FINANCE_TO_IDENTITY_TOKEN:-}
@@ -136,11 +148,12 @@ services:
     <<: *eureka-client
     build:
       context: ./identity-service
-      dockerfile: Dockerfile.dev
+      target: dev
     volumes:
       - ./identity-service/src:/app/src:ro
     environment:
       <<: *eureka-client-env
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${IDENTITY_DB_POOL_SIZE:-${DB_POOL_SIZE:-1}}
       # Uploads are signed for the browser's view of the storage; identity itself talks to it inside the network.
       IDENTITY_MEDIA_ENDPOINT: http://object-storage:8333
       IDENTITY_MEDIA_PUBLIC_ENDPOINT: http://localhost:${S3_HOST_PORT:-8333}
@@ -155,6 +168,7 @@ services:
       IDENTITY_KAFKA_ENABLED: "true"
       IDENTITY_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       IDENTITY_INTERNAL_TOKEN_NOTIFICATION: ${IDENTITY_INTERNAL_TOKEN_NOTIFICATION:-notification-service-dev-token-0123456789abcdef}
+      IDENTITY_INTERNAL_TOKEN_ASSISTANT: ${IDENTITY_INTERNAL_TOKEN_ASSISTANT:-assistant-service-dev-token-0123456789abcdef}
       # Google sign-in (customers): the web app's OAuth client id; empty = off (POST /auth/google answers 503).
       IDENTITY_GOOGLE_CLIENT_ID: ${IDENTITY_GOOGLE_CLIENT_ID:-}
     ports:
@@ -164,13 +178,14 @@ services:
     <<: *eureka-client
     build:
       context: ./notification-service
-      dockerfile: Dockerfile.dev
+      target: dev
     volumes:
       - ./notification-service/src:/app/src:ro
     environment:
       <<: *eureka-client-env
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${NOTIFICATION_DB_POOL_SIZE:-${DB_POOL_SIZE:-1}}
       NOTIFICATION_SERVICE_TOKEN: ${IDENTITY_INTERNAL_TOKEN_NOTIFICATION:-notification-service-dev-token-0123456789abcdef}
-      NOTIFICATION_INTERNAL_TOKEN_PRODUCT: ${IDENTITY_INTERNAL_TOKEN_PRODUCT:-product-service-test-token-0123456789abcdef}
+      NOTIFICATION_INTERNAL_TOKEN_PRODUCT: ${PRODUCT_TO_NOTIFICATION_TOKEN:-}
       NOTIFICATION_INTERNAL_TOKEN_IDENTITY: ${NOTIFICATION_INTERNAL_TOKEN_IDENTITY:-}
       NOTIFICATION_INTERNAL_TOKEN_ORDER: ${NOTIFICATION_INTERNAL_TOKEN_ORDER:-}
       NOTIFICATION_INTERNAL_TOKEN_PAYMENT: ${NOTIFICATION_INTERNAL_TOKEN_PAYMENT:-}
@@ -184,11 +199,12 @@ services:
     <<: *eureka-client
     build:
       context: ./order-service
-      dockerfile: Dockerfile.dev
+      target: dev
     volumes:
       - ./order-service/src:/app/src:ro
     environment:
       <<: *eureka-client-env
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${ORDER_DB_POOL_SIZE:-${DB_POOL_SIZE:-1}}
       ORDER_IDENTITY_BASE_URL: http://identity-service:8083
       ORDER_IDENTITY_SERVICE_TOKEN: ${E1_ORDER_TO_IDENTITY_TOKEN:-}
       ORDER_PRODUCT_BASE_URL: http://product-service:8087
@@ -219,67 +235,148 @@ services:
     <<: *eureka-client
     build:
       context: ./payment-service
-      dockerfile: Dockerfile.dev
+      target: dev
     volumes:
       - ./payment-service/src:/app/src:ro
     environment:
       <<: *eureka-client-env
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${PAYMENT_DB_POOL_SIZE:-${DB_POOL_SIZE:-1}}
       PAYMENT_ORDER_BASE_URL: http://order-service:8085
       PAYMENT_ORDER_CREDENTIAL: ${E1_PAYMENT_TO_ORDER_TOKEN:-}
       PAYMENT_INTERNAL_ORDER_TOKEN: ${E1_ORDER_TO_PAYMENT_TOKEN:-}
       PAYMENT_INTERNAL_FINANCE_TOKEN: ${PHASE4_FINANCE_TO_PAYMENT_TOKEN:-}
       PAYMENT_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      PAYMENT_PROVIDER_BASE_URL: ${PAYMENT_PROVIDER_BASE_URL:-http://127.0.0.1:8089}
+      PAYMENT_PROVIDER_BASE_URL: ${PAYMENT_PROVIDER_BASE_URL:-http://payment-simulator:8089}
+      PAYMENT_PROVIDER_TYPE: ${PAYMENT_PROVIDER_TYPE:-demo-provider}
+      PAYMENT_PROVIDER_ENVIRONMENT: ${PAYMENT_PROVIDER_ENVIRONMENT:-DEV}
+      PAYMENT_PROVIDER_ALLOW_INSECURE_HTTP: ${PAYMENT_PROVIDER_ALLOW_INSECURE_HTTP:-true}
       PAYMENT_PROVIDER_CREDENTIAL_HEADER: ${PAYMENT_PROVIDER_CREDENTIAL_HEADER:-X-Provider-Key}
       PAYMENT_PROVIDER_CREDENTIAL: ${PAYMENT_PROVIDER_CREDENTIAL:-demo-provider-dev-key-0123456789}
       PAYMENT_PROVIDER_WEBHOOK_SECRET: ${PAYMENT_PROVIDER_WEBHOOK_SECRET:-demo-provider-webhook-secret-0123456789}
       PAYMENT_REFUND_QUERY_INTERVAL: ${PAYMENT_REFUND_QUERY_INTERVAL:-PT5S}
+      VNPAY_TMN_CODE: ${VNPAY_TMN_CODE:-}
+      VNPAY_HASH_SECRET: ${VNPAY_HASH_SECRET:-}
+      VNPAY_PAY_URL: ${VNPAY_PAY_URL:-https://sandbox.vnpayment.vn/paymentv2/vpcpay.html}
+      VNPAY_API_URL: ${VNPAY_API_URL:-https://sandbox.vnpayment.vn/merchant_webapi/api/transaction}
+      VNPAY_RETURN_URL_BASE: ${VNPAY_RETURN_URL_BASE:-http://localhost:5173/checkout}
+      VNPAY_RETURN_HANDLER_URL: ${VNPAY_RETURN_HANDLER_URL:-http://localhost:8081/api/v1/payments/webhooks/vnpay/return}
+      VNPAY_DEFAULT_IP: ${VNPAY_DEFAULT_IP:-127.0.0.1}
+      VNPAY_SIMULATED: ${VNPAY_SIMULATED:-true}
       PAYMENT_IDENTITY_BASE_URL: http://identity-service:8083
       PAYMENT_IDENTITY_SERVICE_TOKEN: ${PHASE4_PAYMENT_TO_IDENTITY_TOKEN:-}
     ports:
       - "8086:8086"
-      - "8089:8089"
 
   payment-simulator:
     build: ./payment-simulator
-    network_mode: "service:payment-service"
-    depends_on:
-      payment-service:
-        condition: service_started
     environment:
       SIMULATOR_PORT: ${SIMULATOR_PORT:-8089}
       SIMULATOR_PUBLIC_ORIGIN: ${SIMULATOR_PUBLIC_ORIGIN:-http://localhost:8089}
       SIMULATOR_FRONTEND_RETURN_URL: ${SIMULATOR_FRONTEND_RETURN_URL:-http://localhost:5173/checkout}
       SIMULATOR_CREDENTIAL_HEADER: ${PAYMENT_PROVIDER_CREDENTIAL_HEADER:-X-Provider-Key}
       SIMULATOR_CREDENTIAL: ${PAYMENT_PROVIDER_CREDENTIAL:-demo-provider-dev-key-0123456789}
-      SIMULATOR_WEBHOOK_URL: ${SIMULATOR_WEBHOOK_URL:-http://127.0.0.1:8086/api/v1/payments/webhooks/demo-provider}
+      SIMULATOR_WEBHOOK_URL: ${SIMULATOR_WEBHOOK_URL:-http://payment-service:8086/api/v1/payments/webhooks/demo-provider}
       SIMULATOR_WEBHOOK_SECRET: ${PAYMENT_PROVIDER_WEBHOOK_SECRET:-demo-provider-webhook-secret-0123456789}
       SIMULATOR_DB_URL: ${SIMULATOR_DB_URL:-${DB_JDBC_URL:?Set DB_JDBC_URL in .env}}
       SIMULATOR_DB_USERNAME: ${SIMULATOR_DB_USERNAME:-${DB_USERNAME:?Set DB_USERNAME in .env}}
       SIMULATOR_DB_PASSWORD: ${SIMULATOR_DB_PASSWORD:-${DB_PASSWORD:?Set DB_PASSWORD in .env}}
       SIMULATOR_DB_SCHEMA: ${SIMULATOR_DB_SCHEMA:-payment_simulator}
-      SIMULATOR_DB_POOL_SIZE: ${SIMULATOR_DB_POOL_SIZE:-20}
+      SIMULATOR_DB_POOL_SIZE: ${SIMULATOR_DB_POOL_SIZE:-2}
+    ports:
+      - "8089:8089"
     restart: unless-stopped
 
   product-service:
     <<: *eureka-client
     build:
       context: ./product-service
-      dockerfile: Dockerfile.dev
+      target: dev
     volumes:
       - ./product-service/src:/app/src:ro
+    depends_on:
+      discovery-service:
+        condition: service_healthy
+      opensearch:
+        condition: service_healthy
+      kafka:
+        condition: service_started
     environment:
       <<: *eureka-client-env
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${PRODUCT_DB_POOL_SIZE:-${DB_POOL_SIZE:-1}}
       PRODUCT_IDENTITY_BASE_URL: http://identity-service:8083
       IDENTITY_INTERNAL_TOKEN_PRODUCT: ${E1_PRODUCT_TO_IDENTITY_TOKEN:-}
       PRODUCT_ORDER_BASE_URL: http://order-service:8085
       PRODUCT_ORDER_SERVICE_TOKEN: ${E1_PRODUCT_TO_ORDER_TOKEN:-}
+      PRODUCT_NOTIFICATION_SERVICE_TOKEN: ${PRODUCT_TO_NOTIFICATION_TOKEN:-}
       PRODUCT_INTERNAL_TOKENS_ORDER: ${E1_ORDER_TO_PRODUCT_TOKEN:-}
       PRODUCT_INTERNAL_TOKENS_CART: ${E1_CART_TO_PRODUCT_TOKEN:-}
+      PRODUCT_INTERNAL_TOKENS_SEARCH_ADMIN: ${PRODUCT_SEARCH_ADMIN_TOKEN:-}
+      PRODUCT_SEARCH_ADMIN_TOKEN: ${PRODUCT_SEARCH_ADMIN_TOKEN:-}
       PRODUCT_MEDIA_ENDPOINT: http://object-storage:8333
       PRODUCT_MEDIA_PUBLIC_ENDPOINT: http://localhost:${S3_HOST_PORT:-8333}
+      PRODUCT_SEARCH_ENGINE: ${PRODUCT_SEARCH_ENGINE:-opensearch}
+      PRODUCT_SEARCH_OPENSEARCH_AUTO_REINDEX_ON_EMPTY: ${PRODUCT_SEARCH_AUTO_REINDEX_ON_EMPTY:-true}
+      OPENSEARCH_URIS: ${OPENSEARCH_URIS:-http://opensearch:9200}
+      PRODUCT_KAFKA_ENABLED: ${PRODUCT_KAFKA_ENABLED:-true}
+      PRODUCT_KAFKA_BOOTSTRAP_SERVERS: ${PRODUCT_KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+      PRODUCT_INVENTORY_CACHE_ENABLED: ${PRODUCT_INVENTORY_CACHE_ENABLED:-true}
+      PRODUCT_INVENTORY_CACHE_TTL_MS: ${PRODUCT_INVENTORY_CACHE_TTL_MS:-5000}
+      PRODUCT_INVENTORY_CACHE_MAX_ENTRIES: ${PRODUCT_INVENTORY_CACHE_MAX_ENTRIES:-10000}
+      PRODUCT_INVENTORY_CACHE_INCLUDE_DETAIL: ${PRODUCT_INVENTORY_CACHE_INCLUDE_DETAIL:-false}
     ports:
       - "8087:8087"
+
+  assistant-service:
+    <<: *eureka-client
+    build:
+      context: ./assistant-service
+      target: dev
+    volumes:
+      - ./assistant-service/src:/app/src:ro
+    depends_on:
+      discovery-service:
+        condition: service_healthy
+      identity-service:
+        condition: service_started
+      product-service:
+        condition: service_started
+    environment:
+      <<: *eureka-client-env
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${ASSISTANT_DB_POOL_SIZE:-${DB_POOL_SIZE:-1}}
+      ASSISTANT_DATABASE_URL: ${DB_RUNTIME_JDBC_URL:-${DB_JDBC_URL:?Set DB_JDBC_URL in .env}}
+      ASSISTANT_DATABASE_USERNAME: ${DB_USERNAME:?Set DB_USERNAME in .env}
+      ASSISTANT_DATABASE_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      ASSISTANT_IDENTITY_URL: http://identity-service:8083
+      ASSISTANT_PRODUCT_URL: http://product-service:8087
+      ASSISTANT_CART_URL: http://cart-service:8080
+      ASSISTANT_ORDER_URL: http://order-service:8085
+      ASSISTANT_PAYMENT_URL: http://payment-service:8086
+      ASSISTANT_FINANCE_URL: http://finance-service:8082
+      ASSISTANT_IDENTITY_SERVICE_TOKEN: ${IDENTITY_INTERNAL_TOKEN_ASSISTANT:-assistant-service-dev-token-0123456789abcdef}
+      ASSISTANT_LLM: ${ASSISTANT_LLM:-gemini}
+      ASSISTANT_LLM_ENABLED: ${ASSISTANT_LLM_ENABLED:-true}
+      ASSISTANT_MODEL: ${ASSISTANT_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    ports:
+      - "8088:8088"
+
+  opensearch:
+    image: opensearchproject/opensearch:2.19.1
+    container_name: ecom-opensearch
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: ${OPENSEARCH_DISABLE_SECURITY:-true}
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ports:
+      - "127.0.0.1:${OPENSEARCH_HOST_PORT:-9200}:9200"
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 30s
 
   kafka:
     image: apache/kafka:4.4.0
@@ -302,8 +399,11 @@ services:
   sqs:
     image: softwaremill/elasticmq-native:1.7.1
     container_name: ecom-sqs
+    volumes:
+      - ./order-service/infra/elasticmq.conf:/opt/elasticmq.conf:ro
     ports:
       - "9324:9324"
 volumes:
   postgres-data:
   object-storage-data:
+  opensearch-data:

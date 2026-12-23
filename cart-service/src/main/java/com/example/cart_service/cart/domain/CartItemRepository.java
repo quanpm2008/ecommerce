@@ -2,7 +2,6 @@ package com.example.cart_service.cart.domain;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
-import org.springframework.data.repository.query.Param;
 
 import java.util.List;
 import java.util.Optional;
@@ -20,7 +19,11 @@ public interface CartItemRepository extends JpaRepository<CartItem, UUID> {
 
 	long countByCartId(UUID cartId);
 
-	@Query("select coalesce(sum(i.quantity), 0) from CartItem i where i.cartId = :cartId")
-	long sumQuantityByCartId(@Param("cartId") UUID cartId);
+	@Query("""
+			select new com.example.cart_service.cart.domain.CartStore$Totals(count(i), coalesce(sum(i.quantity), 0L))
+			from CartItem i
+			where i.cartId = (select c.cartId from Cart c where c.customerId = :customerId)
+			""")
+	CartStore.Totals totalsByCustomerId(UUID customerId);
 
 }

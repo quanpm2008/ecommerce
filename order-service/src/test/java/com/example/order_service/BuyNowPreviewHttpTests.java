@@ -32,10 +32,15 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -51,13 +56,15 @@ class BuyNowPreviewHttpTests extends OrderPostgresTestSupport {
 	private static final UUID ADDRESS = UUID.randomUUID();
 	private static final RSAKey KEY = rsa();
 	private static final String TOKEN = token();
-	private static final String ELIGIBILITY = "/internal/v1/identity/customers/" + CUSTOMER + "/checkout-eligibility";
+	private static final String CONTEXT = "/internal/v1/identity/customers/" + CUSTOMER + "/checkout-preview-context";
 	private static final String STATUS = "/internal/v1/identity/sellers/status";
 	private static final String SELLER_INFO = "/api/v1/identity/sellers/" + SELLER;
 	private static final String ADDRESS_BOOK = "/api/v1/identity/customers/me/addresses";
 	private static final String PRODUCT_BATCH = "/internal/v1/products/batch";
 	private static final Map<String, Call> CALLS = new ConcurrentHashMap<>();
 	private static final Map<String, Reply> REPLIES = new ConcurrentHashMap<>();
+	private static final ExecutorService MOCK_THREADS = Executors.newVirtualThreadPerTaskExecutor();
+	private static volatile CountDownLatch concurrentReads;
 	private static final HttpServer MOCK = mock();
 	@LocalServerPort
 	private int port;
@@ -86,11 +93,7 @@ class BuyNowPreviewHttpTests extends OrderPostgresTestSupport {
 				"authzVersion", 4, "sessionActive", true, "roles", List.of("CUSTOMER"),
 				"permissions", List.of("checkout:create:own"), "customerProfile", Map.of("status", "ACTIVE"))));
 		eligibility(true, 1, false);
-		reply(STATUS, 200, Map.of("data", List.of(Map.of("sellerId", SELLER, "sellable", true))));
-		reply(SELLER_INFO, 200, Map.of("data", Map.of("sellerId", SELLER, "sellerName", "Example Seller")));
-		reply(ADDRESS_BOOK, 200, Map.of("data", List.of(Map.of("addressId", ADDRESS, "recipientName", "Receiver",
-				"recipientPhone", "0900000000", "provinceCode", "01", "provinceName", "Province", "wardCode", "00001",
-				"wardName", "Ward", "addressDetail", "Address", "isDefault", true, "createdAt", "2026-11-21T00:00:00Z"))));
+		reply(STATUS, 200, Map.of("data", List.of(Map.of("sellerId", SELLER, "sellable", true, "sellerName", "Example Seller"))));
 		reply(PRODUCT_BATCH, 200, Map.of("data", List.of(Map.of("productId", PRODUCT, "sellerId", SELLER,
 				"priceVnd", 150000, "productName", "Product", "media", List.of(), "sellable", true))));
 	}
@@ -98,6 +101,7 @@ class BuyNowPreviewHttpTests extends OrderPostgresTestSupport {
 	@AfterAll
 	static void closeMock() {
 		MOCK.stop(0);
+		MOCK_THREADS.close();
 	}
 
 	@Test
@@ -122,9 +126,8 @@ class BuyNowPreviewHttpTests extends OrderPostgresTestSupport {
 				Integer.class, CUSTOMER)).isZero();
 		assertThat(jdbc.queryForObject("select count(*) from orders.stock_movement where product_id = ?",
 				Integer.class, PRODUCT)).isZero();
-		assertThat(CALLS.get(ADDRESS_BOOK)).isEqualTo(new Call("GET", null, "Bearer " + TOKEN, null, ""));
-		assertThat(CALLS.get(SELLER_INFO)).isEqualTo(new Call("GET", null, null, null, ""));
-		assertThat(CALLS.get(ELIGIBILITY)).isEqualTo(new Call("GET", null, null, "preview-identity", ""));
+		assertThat(CALLS).doesNotContainKeys(ADDRESS_BOOK, SELLER_INFO);
+		assertThat(CALLS.get(CONTEXT)).isEqualTo(new Call("GET", null, null, "preview-identity", ""));
 		assertThat(CALLS.get(STATUS)).isEqualTo(new Call("GET", "ids=" + SELLER, null, "preview-identity", ""));
 		assertThat(CALLS.get(PRODUCT_BATCH).token()).isEqualTo("preview-product");
 		assertThat(CALLS.get(PRODUCT_BATCH).method()).isEqualTo("POST");
@@ -143,6 +146,17 @@ class BuyNowPreviewHttpTests extends OrderPostgresTestSupport {
 	}
 
 	@Test
+	void readsProductWhileIdentityBuildsTheCustomerContext() throws Exception {
+		data(1);
+		concurrentReads = new CountDownLatch(2);
+		try {
+			assertThat(data(1).path("canPlaceOrder").asBoolean()).isTrue();
+		} finally {
+			concurrentReads = null;
+		}
+	}
+
+	@Test
 	void keepsDeterminateSellerIssueSeparateFromUpstreamFailure() throws Exception {
 		reply(STATUS, 200, Map.of("data", List.of(Map.of("sellerId", SELLER, "sellable", false))));
 		JsonNode notSellable = data(1);
@@ -158,7 +172,6 @@ class BuyNowPreviewHttpTests extends OrderPostgresTestSupport {
 	@Test
 	void profilePaymentAndPendingBlockersHaveNoQuote() throws Exception {
 		eligibility(false, 0, true);
-		reply(ADDRESS_BOOK, 200, Map.of("data", List.of()));
 		UUID session = UUID.randomUUID();
 		jdbc.update("""
 				insert into orders.checkout_session (checkout_session_id, checkout_intent_id, customer_id, checkout_source,
@@ -197,9 +210,16 @@ class BuyNowPreviewHttpTests extends OrderPostgresTestSupport {
 	}
 
 	private static void eligibility(boolean phone, int addresses, boolean paymentBlocked) {
-		reply(ELIGIBILITY, 200, Map.of("data", Map.of("userId", CUSTOMER, "userStatus", "ACTIVE", "customerStatus", "ACTIVE",
+		var data = new HashMap<String, Object>();
+		data.put("eligibility", Map.of("userId", CUSTOMER, "userStatus", "ACTIVE", "customerStatus", "ACTIVE",
 				"paymentBlocked", paymentBlocked, "hasPhone", phone, "addressCount", addresses,
-				"canCheckout", phone && addresses > 0 && !paymentBlocked, "authzVersion", 4)));
+				"canCheckout", phone && addresses > 0 && !paymentBlocked, "authzVersion", 4));
+		if (addresses > 0) {
+			data.put("defaultAddress", Map.of("addressId", ADDRESS, "recipientName", "Receiver",
+					"recipientPhone", "0900000000", "provinceCode", "01", "provinceName", "Province", "wardCode", "00001",
+					"wardName", "Ward", "addressDetail", "Address", "isDefault", true, "createdAt", "2026-11-21T00:00:00Z"));
+		}
+		reply(CONTEXT, 200, Map.of("data", data));
 	}
 
 	private static void reply(String path, int status, Map<String, ?> data) {
@@ -209,6 +229,7 @@ class BuyNowPreviewHttpTests extends OrderPostgresTestSupport {
 	private static HttpServer mock() {
 		try {
 			var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+			server.setExecutor(MOCK_THREADS);
 			server.createContext("/", BuyNowPreviewHttpTests::respond);
 			server.start();
 			return server;
@@ -220,6 +241,19 @@ class BuyNowPreviewHttpTests extends OrderPostgresTestSupport {
 	private static void respond(HttpExchange exchange) throws IOException {
 		try (exchange) {
 			String path = exchange.getRequestURI().getPath();
+			CountDownLatch reads = concurrentReads;
+			if (reads != null && (CONTEXT.equals(path) || PRODUCT_BATCH.equals(path))) {
+				reads.countDown();
+				try {
+					if (!reads.await(1, TimeUnit.SECONDS)) {
+						exchange.sendResponseHeaders(500, -1);
+						return;
+					}
+				} catch (InterruptedException interrupted) {
+					Thread.currentThread().interrupt();
+					throw new IOException(interrupted);
+				}
+			}
 			CALLS.put(path, new Call(exchange.getRequestMethod(), exchange.getRequestURI().getRawQuery(),
 					exchange.getRequestHeaders().getFirst("Authorization"), exchange.getRequestHeaders().getFirst("X-Service-Token"),
 					new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));

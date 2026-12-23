@@ -16,6 +16,7 @@ chấp nhận ngày 11/11/2026; nội dung quyết định không đổi khi chu
 | Simulator/Payment/Refund, khách thử lại hoàn tiền | [payments](requirements/payments.md) | Order state và Finance pending |
 | Settlement, ví, rút tiền, rounding, đối soát | [finance](requirements/finance.md) | Payment/Order nguồn, Identity ban |
 | In-app Must; email tùy chọn triển khai sau; event/dedupe | [notifications](requirements/notifications.md) | Producer và Identity contact/reset secret |
+| Assistant Chatbot (4 tầng, BM25, Gemini Flash Lite) | [assistant](requirements/assistant.md) | [ADR 0005](decisions/0005-assistant-chatbot.md), [chính sách](assistant/policies/README.md), Catalog & Gateway |
 | Library, package, DB owner, test/local run | [engineering](engineering.md) | POM/config/code/test và runbook hiện có |
 | Triển khai AWS, CloudFront HTTPS không domain, start/stop demo | [CloudFront runbook](aws-cloudfront-runbook.md) | [Kế hoạch AWS](plans/active/aws-ec2-terraform.md); outputs và bằng chứng live |
 | Cấu trúc phần mềm, service/transaction, quyết định kiến trúc | [SAD](requirements/software-architecture.md) | [System Architecture](requirements/system-architecture.md); engineering và coverage |

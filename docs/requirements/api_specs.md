@@ -1052,6 +1052,10 @@ Set-Cookie: refresh_token=<token>; HttpOnly; Secure; SameSite=Strict; Path=/api/
 
 200 → data CustomerAdminView theo DTO §6.1, gồm accountStatus/mốc/accessMode và banImpact hiện hành; không banHistory.
 
+##### POST /identity/admin/customers/lookup — Tra thông tin khách hàng cho đơn
+
+Yêu cầu quyền `operations:read:any`. Body gồm `customerIds` với 1–100 UUID. Kết quả `data` gồm `{userId, fullName, email}` của các Customer tìm được. Order dùng kết quả để hiển thị danh sách và chi tiết đơn.
+
 ##### GET /identity/admin/sellers — Danh sách Seller (gồm hồ sơ chờ duyệt)
 
 **Quyền: operations:read:any    UC: E01, E06**
@@ -2747,8 +2751,9 @@ Base /internal/v1, chỉ gọi bởi service đã xác thực (mTLS hoặc token
 | Provider | Method \+ Path | Consumer | Mục đích / response chính |
 | :---- | :---- | :---- | :---- |
 | Identity | POST /identity/auth/authorization-context | Gateway, mọi service bảo vệ | Bearer + service credential → {userId,accountType,accountStatus,userStatus,accessMode,bannedAt,disabledAt,restoreUntil,authzVersion,roles[],permissions[],customerProfile,sellerProfile,sessionActive}; ba mốc nullable; sessionId JWT phải khớp `User.session_id` khác NULL và phiên chưa hết hạn/thu hồi; kiểm tra authzVersion và allowlist G-14 hiện hành. sessionActive không dựa bảng phiên cũ; không trả hash/token hay các trường lưu phiên. |
-| Identity | GET /identity/sellers/status?ids= | Product, Cart, Order, Finance | \[{ sellerId, userId, userStatus, approvalStatus, status, sellerRoleActive, sellable }\]; no credential/PII; quyết định hiện hành không cache quyền. |
+| Identity | GET /identity/sellers/status?ids= | Product, Cart, Order, Finance | \[{ sellerId, userId, userStatus, approvalStatus, status, sellerRoleActive, sellable, sellerName }\]. Chỉ trả tên cửa hàng công khai khi `sellable=true`. Quyết định hiện hành không cache quyền. |
 | Identity | GET /identity/customers/{id}/checkout-eligibility | Order, Payment | { userId, userStatus, customerStatus, paymentBlocked, hasPhone, addressCount, canCheckout, authzVersion }; xác minh quyền và Customer. |
+| Identity | GET /identity/customers/{id}/checkout-preview-context | Order | { eligibility, defaultAddress }. Cùng quy tắc eligibility và địa chỉ mặc định của sổ địa chỉ. Địa chỉ mặc định là null khi sổ trống. Chỉ trả địa chỉ của Customer ACTIVE. |
 | Identity | GET /identity/customers/{id}/addresses/{addressId} | Order | Snapshot recipientName, recipientPhone, provinceCode, provinceName, wardCode, wardName, addressDetail; mã/tên từ cùng danh mục seed DB Identity, 404 nếu không thuộc Customer. |
 | Identity | POST /identity/customers/{id}/addresses/{addressId}/touch | Order | `{ checkoutSessionId }`; chỉ gọi sau commit và dùng lại cùng ID khi retry. Địa chỉ đã xác nhận xóa và thuộc đúng Customer trả `200` với `{ addressId, lastUsedAt: null, applied: false }`. Địa chỉ không rõ hoặc khác chủ trả `404`; lỗi touch giữ nguyên checkout đã commit. |
 | Identity | GET /identity/users/{userId} | Notification | { userId, accountType }; kiểm tra người nhận có tồn tại, không lấy email/PII, không cấp quyền từ accountType. 404 nếu không tồn tại; chỉ notification-service được gọi. |

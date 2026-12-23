@@ -27,6 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 import java.util.UUID;
 
+import static com.example.identity_service.exception.ErrorCode.ACCOUNT_BANNED;
 import static com.example.identity_service.exception.ErrorCode.INVALID_REGION;
 import static com.example.identity_service.exception.ErrorCode.NOT_FOUND;
 import static com.example.identity_service.exception.ErrorCode.REGION_SOURCE_UNAVAILABLE;
@@ -57,7 +58,7 @@ public class InternalController {
 	@PostMapping("/auth/authorization-context")
 	@PreAuthorize("hasAnyAuthority('service:gateway-service', 'service:cart-service', 'service:order-service', "
 			+ "'service:payment-service', 'service:finance-service', 'service:notification-service', "
-			+ "'service:product-service')")
+			+ "'service:product-service', 'service:assistant-service')")
 	ApiResponse<AuthorizationContextService.AuthorizationContext> authorizationContext(
 			@Parameter(hidden = true) @RequestHeader(name = HttpHeaders.AUTHORIZATION, required = false)
 			String authorization) {
@@ -67,15 +68,28 @@ public class InternalController {
 	}
 
 	@Operation(summary = "Seller statuses", description = "1–100 ids, comma-separated. One entry per known id in "
-			+ "request order; `sellable` is G-06. No personal data.")
+			+ "request order; `sellable` is G-06. Includes the public shop name only for sellable shops.")
 	@GetMapping("/sellers/status")
 	@PreAuthorize("hasAnyAuthority('service:product-service', 'service:cart-service', 'service:order-service', "
 			+ "'service:finance-service')")
 	ApiResponse<List<InternalQueries.SellerStatusView>> sellerStatuses(@RequestParam List<UUID> ids) {
+		validateSellerIds(ids);
+		return ApiResponse.of(queries.sellerStatuses(ids));
+	}
+
+	@Operation(summary = "Public seller names", description = "1–100 ids, comma-separated. One entry per known id in "
+			+ "request order with shop name only; unknown ids are left out.")
+	@GetMapping("/sellers/public")
+	@PreAuthorize("hasAuthority('service:product-service')")
+	ApiResponse<List<InternalQueries.SellerPublicSummary>> sellerPublicSummaries(@RequestParam List<UUID> ids) {
+		validateSellerIds(ids);
+		return ApiResponse.of(queries.sellerPublicSummaries(ids));
+	}
+
+	private static void validateSellerIds(List<UUID> ids) {
 		if (ids.isEmpty() || ids.size() > MAX_SELLER_IDS) {
 			throw ApiException.forField(ErrorCode.VALIDATION_ERROR, "ids", "SIZE");
 		}
-		return ApiResponse.of(queries.sellerStatuses(ids));
 	}
 
 	@Operation(summary = "Can this customer check out?", description = "`canCheckout` = ACTIVE account with the "
@@ -85,6 +99,15 @@ public class InternalController {
 	@PreAuthorize("hasAnyAuthority('service:order-service', 'service:payment-service')")
 	ApiResponse<InternalQueries.CheckoutEligibility> checkoutEligibility(@PathVariable UUID customerId) {
 		return ApiResponse.of(queries.checkoutEligibility(customerId));
+	}
+
+	@Operation(summary = "Checkout preview customer context",
+			description = "Current eligibility and the default delivery address (null for an empty address book).")
+	@ErrorCodes({ NOT_FOUND, ACCOUNT_BANNED })
+	@GetMapping("/customers/{customerId}/checkout-preview-context")
+	@PreAuthorize("hasAuthority('service:order-service')")
+	ApiResponse<InternalQueries.CheckoutPreviewContext> checkoutPreviewContext(@PathVariable UUID customerId) {
+		return ApiResponse.of(queries.checkoutPreviewContext(customerId));
 	}
 
 	@Operation(summary = "Address snapshot for an order", description = "Complete, with region names. Another "

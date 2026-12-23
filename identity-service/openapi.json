@@ -259,6 +259,69 @@
         "tags" : [ "Admin" ]
       }
     },
+    "/api/v1/identity/admin/customers/lookup" : {
+      "post" : {
+        "description" : "1–100 customer IDs. Unknown IDs are omitted. Returns only ID, full name and email.\n\n**Permission:** `operations:read:any`",
+        "operationId" : "customerSummaries",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/CustomerLookup"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiResponseListCustomerSummary"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "- `VALIDATION_ERROR`: Invalid request data"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "- `UNAUTHENTICATED`: Not logged in or token is invalid\n- `TOKEN_EXPIRED`: Access token has expired\n- `TOKEN_STALE`: Access token permissions are out of date; refresh the token"
+          },
+          "403" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "- `FORBIDDEN`: You do not have permission to perform this action"
+          }
+        },
+        "security" : [ {
+          "bearerAuth" : [ ]
+        } ],
+        "summary" : "Look up customer contact summaries for orders",
+        "tags" : [ "Admin" ]
+      }
+    },
     "/api/v1/identity/admin/customers/{customerId}" : {
       "get" : {
         "description" : "Order counts come from Order (GET /orders/admin/orders).\n\n**Permission:** `operations:read:any`",
@@ -2260,7 +2323,7 @@
     },
     "/internal/v1/identity/auth/authorization-context" : {
       "post" : {
-        "description" : "Send the user's access token as `Authorization: Bearer` plus your `X-Service-Token`. 401 (`TOKEN_EXPIRED`, `TOKEN_STALE`, `UNAUTHENTICATED`) is about the user's token: pass it on. A revoked session or disabled user is a 200 with `sessionActive: false` / `userStatus` and no roles or permissions.\n\n**Callers:** `gateway-service`, `cart-service`, `order-service`, `payment-service`, `finance-service`, `notification-service`, `product-service`",
+        "description" : "Send the user's access token as `Authorization: Bearer` plus your `X-Service-Token`. 401 (`TOKEN_EXPIRED`, `TOKEN_STALE`, `UNAUTHENTICATED`) is about the user's token: pass it on. A revoked session or disabled user is a 200 with `sessionActive: false` / `userStatus` and no roles or permissions.\n\n**Callers:** `gateway-service`, `cart-service`, `order-service`, `payment-service`, `finance-service`, `notification-service`, `product-service`, `assistant-service`",
         "operationId" : "authorizationContext",
         "responses" : {
           "200" : {
@@ -2554,6 +2617,143 @@
         "tags" : [ "Internal" ]
       }
     },
+    "/internal/v1/identity/customers/{customerId}/checkout-preview-context" : {
+      "get" : {
+        "description" : "Current eligibility and the default delivery address (null for an empty address book).\n\n**Callers:** `order-service`",
+        "operationId" : "checkoutPreviewContext",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "customerId",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiResponseCheckoutPreviewContext"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "- `VALIDATION_ERROR`: Invalid request data"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "- `UNAUTHENTICATED`: Not logged in or token is invalid\n- `TOKEN_EXPIRED`: Access token has expired\n- `TOKEN_STALE`: Access token permissions are out of date; refresh the token"
+          },
+          "403" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "- `FORBIDDEN`: You do not have permission to perform this action\n- `ACCOUNT_BANNED`: This account is banned; only its open obligations are available"
+          },
+          "404" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "- `NOT_FOUND`: Resource not found"
+          }
+        },
+        "security" : [ {
+          "serviceToken" : [ ]
+        } ],
+        "summary" : "Checkout preview customer context",
+        "tags" : [ "Internal" ]
+      }
+    },
+    "/internal/v1/identity/sellers/public" : {
+      "get" : {
+        "description" : "1–100 ids, comma-separated. One entry per known id in request order with shop name only; unknown ids are left out.\n\n**Callers:** `product-service`",
+        "operationId" : "sellerPublicSummaries",
+        "parameters" : [ {
+          "in" : "query",
+          "name" : "ids",
+          "required" : true,
+          "schema" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string",
+              "format" : "uuid"
+            }
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiResponseListSellerPublicSummary"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "400" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "- `VALIDATION_ERROR`: Invalid request data"
+          },
+          "401" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "- `UNAUTHENTICATED`: Not logged in or token is invalid\n- `TOKEN_EXPIRED`: Access token has expired\n- `TOKEN_STALE`: Access token permissions are out of date; refresh the token"
+          },
+          "403" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description" : "- `FORBIDDEN`: You do not have permission to perform this action"
+          }
+        },
+        "security" : [ {
+          "serviceToken" : [ ]
+        } ],
+        "summary" : "Public seller names",
+        "tags" : [ "Internal" ]
+      }
+    },
     "/internal/v1/identity/sellers/sale-evidence" : {
       "post" : {
         "description" : "**Permission:** `service:order-service`",
@@ -2618,7 +2818,7 @@
     },
     "/internal/v1/identity/sellers/status" : {
       "get" : {
-        "description" : "1–100 ids, comma-separated. One entry per known id in request order; `sellable` is G-06. No personal data.\n\n**Callers:** `product-service`, `cart-service`, `order-service`, `finance-service`",
+        "description" : "1–100 ids, comma-separated. One entry per known id in request order; `sellable` is G-06. Includes the public shop name only for sellable shops.\n\n**Callers:** `product-service`, `cart-service`, `order-service`, `finance-service`",
         "operationId" : "sellerStatuses",
         "parameters" : [ {
           "in" : "query",
@@ -3051,6 +3251,17 @@
           }
         }
       },
+      "ApiResponseCheckoutPreviewContext" : {
+        "type" : "object",
+        "properties" : {
+          "data" : {
+            "$ref" : "#/components/schemas/CheckoutPreviewContext"
+          },
+          "meta" : {
+            "description" : "Lists: { page, size, totalItems, totalPages }; some endpoints add their own, e.g. { maxAddresses } or { sourceVersion, fetchedAt }. Absent otherwise."
+          }
+        }
+      },
       "ApiResponseContact" : {
         "type" : "object",
         "properties" : {
@@ -3123,6 +3334,20 @@
           }
         }
       },
+      "ApiResponseListCustomerSummary" : {
+        "type" : "object",
+        "properties" : {
+          "data" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/CustomerSummary"
+            }
+          },
+          "meta" : {
+            "description" : "Lists: { page, size, totalItems, totalPages }; some endpoints add their own, e.g. { maxAddresses } or { sourceVersion, fetchedAt }. Absent otherwise."
+          }
+        }
+      },
       "ApiResponseListPresignedUpload" : {
         "type" : "object",
         "properties" : {
@@ -3186,6 +3411,20 @@
             "type" : "array",
             "items" : {
               "$ref" : "#/components/schemas/SellerPublic"
+            }
+          },
+          "meta" : {
+            "description" : "Lists: { page, size, totalItems, totalPages }; some endpoints add their own, e.g. { maxAddresses } or { sourceVersion, fetchedAt }. Absent otherwise."
+          }
+        }
+      },
+      "ApiResponseListSellerPublicSummary" : {
+        "type" : "object",
+        "properties" : {
+          "data" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/SellerPublicSummary"
             }
           },
           "meta" : {
@@ -3532,6 +3771,17 @@
           }
         }
       },
+      "CheckoutPreviewContext" : {
+        "type" : "object",
+        "properties" : {
+          "defaultAddress" : {
+            "$ref" : "#/components/schemas/Address"
+          },
+          "eligibility" : {
+            "$ref" : "#/components/schemas/CheckoutEligibility"
+          }
+        }
+      },
       "Contact" : {
         "type" : "object",
         "properties" : {
@@ -3576,6 +3826,21 @@
           }
         }
       },
+      "CustomerLookup" : {
+        "type" : "object",
+        "properties" : {
+          "customerIds" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string",
+              "format" : "uuid"
+            },
+            "maxItems" : 100,
+            "minItems" : 1
+          }
+        },
+        "required" : [ "customerIds" ]
+      },
       "CustomerProfile" : {
         "type" : "object",
         "properties" : {
@@ -3600,6 +3865,21 @@
           "status" : {
             "type" : "string",
             "enum" : [ "ACTIVE", "BANNED" ]
+          }
+        }
+      },
+      "CustomerSummary" : {
+        "type" : "object",
+        "properties" : {
+          "email" : {
+            "type" : "string"
+          },
+          "fullName" : {
+            "type" : "string"
+          },
+          "userId" : {
+            "type" : "string",
+            "format" : "uuid"
           }
         }
       },
@@ -4016,6 +4296,18 @@
           }
         }
       },
+      "SellerPublicSummary" : {
+        "type" : "object",
+        "properties" : {
+          "sellerId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "sellerName" : {
+            "type" : "string"
+          }
+        }
+      },
       "SellerReapplication" : {
         "type" : "object",
         "properties" : {
@@ -4127,6 +4419,9 @@
           "sellerId" : {
             "type" : "string",
             "format" : "uuid"
+          },
+          "sellerName" : {
+            "type" : "string"
           },
           "sellerRoleActive" : {
             "type" : "boolean"

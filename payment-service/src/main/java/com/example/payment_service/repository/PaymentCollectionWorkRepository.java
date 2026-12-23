@@ -101,7 +101,8 @@ public class PaymentCollectionWorkRepository {
                     completed_at, error_code, observed_at
                 ) VALUES (:paymentId, :providerRef, :amount, :currency, :status, :completedAt, :errorCode, :observedAt)
                 ON CONFLICT (payment_id) DO NOTHING
-                """).setParameter("paymentId", paymentId).setParameter("providerRef", result.providerTransactionId())
+                """).setParameter("paymentId", paymentId)
+                .setParameter("providerRef", new TypedParameterValue<>(StandardBasicTypes.STRING, result.providerTransactionId()))
                 .setParameter("amount", result.amountVnd()).setParameter("currency", result.currency())
                 .setParameter("status", result.status().name()).setParameter("completedAt", result.completedAt())
                 .setParameter("errorCode", new TypedParameterValue<>(StandardBasicTypes.STRING, result.errorCode()))

@@ -1,0 +1,104 @@
+# Local, isolated load-test overlay. Use a distinct project (-p ecommerce-load).
+# The database accepts only Docker-network traffic; never use this overlay on a production stack.
+x-load-db: &load-db
+  SPRING_DATASOURCE_URL: jdbc:postgresql://database:5432/ecommerce
+  SPRING_DATASOURCE_USERNAME: ecommerce
+  SPRING_DATASOURCE_PASSWORD: ecommerce
+  SPRING_FLYWAY_URL: jdbc:postgresql://database:5432/ecommerce
+  SPRING_FLYWAY_USER: ecommerce
+  SPRING_FLYWAY_PASSWORD: ecommerce
+  SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: "0"
+  SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT: "10000"
+  JDK_JAVA_OPTIONS: -Xmx256m -XX:ActiveProcessorCount=2
+
+services:
+  database:
+    profiles: !reset []
+    ports: !reset []
+    volumes:
+      - ./product-service/src/test/resources/test-base-schema.sql:/docker-entrypoint-initdb.d/01-product.sql:ro
+  object-storage:
+    ports: !reset []
+  discovery-service:
+    ports: !reset []
+    environment:
+      JDK_JAVA_OPTIONS: -Xmx192m -XX:ActiveProcessorCount=2
+  gateway-service:
+    ports: !override ["127.0.0.1:28081:8081"]
+    environment:
+      GATEWAY_RATE_LIMIT_GENERAL_REQUESTS: ${LOAD_GATEWAY_RATE_LIMIT:-60000}
+      GATEWAY_RATE_LIMIT_SENSITIVE_REQUESTS: ${LOAD_GATEWAY_SENSITIVE_LIMIT:-10}
+      JDK_JAVA_OPTIONS: -Xmx192m -XX:ActiveProcessorCount=2
+  cart-service:
+    ports: !reset []
+    environment:
+      <<: *load-db
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${LOAD_DB_POOL_SIZE:-6}
+  finance-service:
+    ports: !reset []
+    environment:
+      <<: *load-db
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${LOAD_DB_POOL_SIZE:-5}
+  identity-service:
+    ports: !reset []
+    environment:
+      <<: *load-db
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${LOAD_DB_POOL_SIZE:-8}
+      IDENTITY_BOOTSTRAP_ADMIN_EMAIL: ${LOAD_ADMIN_EMAIL:-}
+      IDENTITY_BOOTSTRAP_ADMIN_PASSWORD: ${LOAD_ADMIN_PASSWORD:-}
+      IDENTITY_RATE_LIMIT_LOGIN_LIMIT: ${LOAD_IDENTITY_LOGIN_LIMIT:-10}
+      IDENTITY_RATE_LIMIT_REGISTER_LIMIT: ${LOAD_IDENTITY_REGISTER_LIMIT:-10}
+  notification-service:
+    ports: !reset []
+    environment:
+      <<: *load-db
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${LOAD_DB_POOL_SIZE:-5}
+  order-service:
+    ports: !reset []
+    environment:
+      <<: *load-db
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${LOAD_DB_POOL_SIZE:-10}
+      ORDER_CHECKOUT_DELIVERY_ENABLED: "true"
+      ORDER_CHECKOUT_DELIVERY_ENDPOINT: http://sqs:9324
+      ORDER_CHECKOUT_DELIVERY_QUEUE_URL: http://sqs:9324/000000000000/checkout-expiry
+  payment-service:
+    ports: !reset []
+    environment:
+      <<: *load-db
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${LOAD_DB_POOL_SIZE:-6}
+      PAYMENT_PROVIDER_BASE_URL: http://payment-simulator:8089
+      PAYMENT_PROVIDER_ALLOW_INSECURE_HTTP: "true"
+  payment-simulator:
+    ports: !override ["127.0.0.1:28089:8089"]
+    environment:
+      SIMULATOR_DB_URL: jdbc:postgresql://database:5432/ecommerce
+      SIMULATOR_DB_USERNAME: ecommerce
+      SIMULATOR_DB_PASSWORD: ecommerce
+      SIMULATOR_DB_POOL_SIZE: "2"
+      SIMULATOR_PUBLIC_ORIGIN: http://localhost:28089
+      SIMULATOR_WEBHOOK_URL: http://payment-service:8086/api/v1/payments/webhooks/demo-provider
+  product-service:
+    ports: !override ["127.0.0.1:28087:8087"]
+    environment:
+      <<: *load-db
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${LOAD_DB_POOL_SIZE:-12}
+  assistant-service:
+    ports: !reset []
+    environment:
+      <<: *load-db
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${LOAD_DB_POOL_SIZE:-5}
+      ASSISTANT_DATABASE_URL: jdbc:postgresql://database:5432/ecommerce
+      ASSISTANT_DATABASE_USERNAME: ecommerce
+      ASSISTANT_DATABASE_PASSWORD: ecommerce
+      ASSISTANT_LLM_ENABLED: "false"
+  opensearch:
+    container_name: !reset null
+    ports: !reset []
+  kafka:
+    container_name: !reset null
+    ports: !reset []
+    environment:
+      KAFKA_HEAP_OPTS: -Xmx384m -Xms256m
+  sqs:
+    container_name: !reset null
+    ports: !reset []

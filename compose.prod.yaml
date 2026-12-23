@@ -1,0 +1,230 @@
+# Staging / production overlay: runs the images CI pushed (Dockerfile "prod" target) instead of compiling the mounted
+# source. compose.yaml stays the single list of services and their wiring; this file only changes what differs.
+#
+#   docker compose -p ecommerce-staging --env-file staging.env -f compose.yaml -f compose.prod.yaml pull
+#   docker compose -p ecommerce-staging --env-file staging.env -f compose.yaml -f compose.prod.yaml up -d --no-build
+#
+# Variables: .env.prod.example. Needs Docker Compose 2.24.4 or later (!reset / !override).
+# One env file and one project name (-p) per environment, so staging and production can share a VM: every published
+# port is a variable and no container has a fixed name.
+#
+# Public entry points (only these are published): the SPA (frontend), the API (gateway), uploaded media (object
+# storage, presigned URLs) and the payment simulator page. Discovery, Kafka, SQS and the services' own ports stay
+# inside the compose network.
+
+x-health: &health
+  interval: 10s
+  timeout: 3s
+  retries: 12
+  # A JVM service starts in 20-60 s on a small VM.
+  start_period: ${HEALTH_START_PERIOD:-120s}
+
+x-jvm: &jvm
+  # No container memory limit is set, so size the heap explicitly (11 JVMs and OpenSearch share the VM).
+  JAVA_OPTS: ${JAVA_OPTS:--Xms64m -Xmx384m -XX:+UseSerialGC}
+  # Connections per service (NFR-PERF-09). Allocate more to hot paths below; size the full connection budget for the DB.
+  # An explicit DB_POOL_SIZE overrides the default for all services without a service-specific override.
+  SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${DB_POOL_SIZE:-5}
+  SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE: ${DB_MIN_IDLE:-1}
+  SPRING_DATASOURCE_HIKARI_IDLE_TIMEOUT: ${DB_POOL_IDLE_TIMEOUT:-300000}
+
+services:
+  discovery-service:
+    image: ${IMAGE_REGISTRY:?Set IMAGE_REGISTRY}/discovery-service:${IMAGE_TAG:?Set IMAGE_TAG}
+    build: !reset null
+    volumes: !reset []
+    ports: !reset []
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      <<: *jvm
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8761/actuator/health"]
+      <<: *health
+
+  cart-service:
+    image: ${IMAGE_REGISTRY}/cart-service:${IMAGE_TAG}
+    build: !reset null
+    volumes: !reset []
+    ports: !reset []
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      <<: *jvm
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${CART_DB_POOL_SIZE:-${DB_POOL_SIZE:-6}}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+      <<: *health
+
+  gateway-service:
+    image: ${IMAGE_REGISTRY}/gateway-service:${IMAGE_TAG}
+    build: !reset null
+    volumes: !reset []
+    # The API's public port. The gateway rate-limits by socket address (decision 0002), so nothing may proxy in front
+    # of it without revisiting that decision.
+    ports: !override
+      - "${API_PUBLIC_PORT:-8081}:8081"
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      <<: *jvm
+      GATEWAY_CORS_ALLOWED_ORIGINS: ${PUBLIC_APP_ORIGIN:?Set PUBLIC_APP_ORIGIN}
+
+  finance-service:
+    image: ${IMAGE_REGISTRY}/finance-service:${IMAGE_TAG}
+    build: !reset null
+    volumes: !reset []
+    ports: !reset []
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      <<: *jvm
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${FINANCE_DB_POOL_SIZE:-${DB_POOL_SIZE:-5}}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8082/actuator/health"]
+      <<: *health
+
+  identity-service:
+    image: ${IMAGE_REGISTRY}/identity-service:${IMAGE_TAG}
+    build: !reset null
+    volumes: !reset []
+    ports: !reset []
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      <<: *jvm
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${IDENTITY_DB_POOL_SIZE:-${DB_POOL_SIZE:-8}}
+      # Without a fixed key every restart (so every deploy) signs everyone out.
+      IDENTITY_TOKEN_SIGNING_KEY: ${IDENTITY_TOKEN_SIGNING_KEY:?Set IDENTITY_TOKEN_SIGNING_KEY (PKCS#8 PEM RSA key)}
+      IDENTITY_ALLOWED_ORIGINS: ${PUBLIC_APP_ORIGIN}
+      IDENTITY_PASSWORD_RESET_LINK_BASE: ${PUBLIC_APP_ORIGIN}/reset-password
+      IDENTITY_SELLER_REAPPLICATION_LINK_BASE: ${PUBLIC_APP_ORIGIN}/seller/reapply
+      IDENTITY_MEDIA_PUBLIC_ENDPOINT: ${PUBLIC_MEDIA_ORIGIN:?Set PUBLIC_MEDIA_ORIGIN}
+      IDENTITY_BOOTSTRAP_ADMIN_EMAIL: ${IDENTITY_BOOTSTRAP_ADMIN_EMAIL:-}
+      IDENTITY_BOOTSTRAP_ADMIN_PASSWORD: ${IDENTITY_BOOTSTRAP_ADMIN_PASSWORD:-}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8083/actuator/health"]
+      <<: *health
+
+  notification-service:
+    image: ${IMAGE_REGISTRY}/notification-service:${IMAGE_TAG}
+    build: !reset null
+    volumes: !reset []
+    ports: !reset []
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      <<: *jvm
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${NOTIFICATION_DB_POOL_SIZE:-${DB_POOL_SIZE:-5}}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8084/actuator/health"]
+      <<: *health
+
+  order-service:
+    image: ${IMAGE_REGISTRY}/order-service:${IMAGE_TAG}
+    build: !reset null
+    volumes: !reset []
+    ports: !reset []
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      <<: *jvm
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${ORDER_DB_POOL_SIZE:-${DB_POOL_SIZE:-10}}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8085/actuator/health"]
+      <<: *health
+
+  payment-service:
+    image: ${IMAGE_REGISTRY}/payment-service:${IMAGE_TAG}
+    build: !reset null
+    volumes: !reset []
+    ports: !reset []
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      <<: *jvm
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${PAYMENT_DB_POOL_SIZE:-${DB_POOL_SIZE:-6}}
+      VNPAY_RETURN_URL_BASE: ${VNPAY_RETURN_URL_BASE:-${PUBLIC_APP_ORIGIN}/checkout}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8086/actuator/health"]
+      <<: *health
+
+  payment-simulator:
+    image: ${IMAGE_REGISTRY}/payment-simulator:${IMAGE_TAG}
+    build: !reset null
+    # Its own container network since main 6b565a0 (before, it shared payment-service's, which published this port):
+    # the payment page customers are sent to (PUBLIC_PAYMENT_ORIGIN).
+    ports: !override
+      - "${PAYMENT_PAGE_PUBLIC_PORT:-8089}:8089"
+    environment:
+      JAVA_OPTS: ${SIMULATOR_JAVA_OPTS:--Xms32m -Xmx128m -XX:+UseSerialGC}
+      SIMULATOR_DB_POOL_SIZE: ${SIMULATOR_DB_POOL_SIZE:-2}
+      SIMULATOR_PUBLIC_ORIGIN: ${PUBLIC_PAYMENT_ORIGIN:?Set PUBLIC_PAYMENT_ORIGIN}
+      SIMULATOR_FRONTEND_RETURN_URL: ${PUBLIC_APP_ORIGIN}/checkout
+
+  product-service:
+    image: ${IMAGE_REGISTRY}/product-service:${IMAGE_TAG}
+    build: !reset null
+    volumes: !reset []
+    ports: !reset []
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      <<: *jvm
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${PRODUCT_DB_POOL_SIZE:-${DB_POOL_SIZE:-12}}
+      PRODUCT_MEDIA_PUBLIC_ENDPOINT: ${PUBLIC_MEDIA_ORIGIN}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8087/actuator/health"]
+      <<: *health
+
+  assistant-service:
+    image: ${IMAGE_REGISTRY}/assistant-service:${IMAGE_TAG}
+    build: !reset null
+    volumes: !reset []
+    ports: !reset []
+    restart: unless-stopped
+    stop_grace_period: 30s
+    environment:
+      <<: *jvm
+      SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE: ${ASSISTANT_DB_POOL_SIZE:-${DB_POOL_SIZE:-5}}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8088/actuator/health"]
+      <<: *health
+
+  object-storage:
+    # Browsers upload to and read from presigned URLs, so storage is public (PUBLIC_MEDIA_ORIGIN points here).
+    ports: !override
+      - "${MEDIA_PUBLIC_PORT:-8333}:8333"
+    restart: unless-stopped
+
+  # Search index for product-service: internal only, and no fixed name so two environments can share a VM.
+  opensearch:
+    container_name: !reset null
+    ports: !reset []
+    restart: unless-stopped
+
+  kafka:
+    container_name: !reset null
+    ports: !reset []
+    restart: unless-stopped
+
+  sqs:
+    container_name: !reset null
+    ports: !reset []
+    restart: unless-stopped
+
+  # The SPA (repo ecommerce-frontend). Its API and media URLs are read when the container starts, so one image serves
+  # every environment.
+  frontend:
+    image: ${FRONTEND_IMAGE:?Set FRONTEND_IMAGE}:${FRONTEND_TAG:-${IMAGE_TAG}}
+    ports:
+      - "${APP_PUBLIC_PORT:-80}:80"
+    environment:
+      API_BASE_URL: ${PUBLIC_API_ORIGIN:?Set PUBLIC_API_ORIGIN}/api
+      MEDIA_PUBLIC_BASE_URL: ${PUBLIC_MEDIA_ORIGIN}/ecommerce-media
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost/"]
+      interval: 10s
+      timeout: 3s
+      retries: 6

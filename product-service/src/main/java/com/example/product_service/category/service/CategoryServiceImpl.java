@@ -12,15 +12,18 @@ import com.example.product_service.category.repository.CategoryRepository;
 import com.example.product_service.common.AdminAuditTrail;
 import com.example.product_service.common.response.ApiResponse;
 import com.example.product_service.product.repository.ProductRepository;
+import com.example.product_service.search.service.ProductSearchOutbox;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 
 @Service
@@ -32,6 +35,8 @@ public class CategoryServiceImpl implements CategoryService{
     private final ProductRepository productRepository;
 
     private final AdminAuditTrail auditTrail;
+
+    private final ProductSearchOutbox productSearchOutbox;
 
     public ApiResponse<List<CategoryResponse>> getVisibleCategories() {
 
@@ -48,16 +53,27 @@ public class CategoryServiceImpl implements CategoryService{
         return ApiResponse.of(categoryResponses);
     }
 
+    @Transactional(readOnly = true)
     public ApiResponse<List<CategoryAdminResponse>> getAllCategories() {
 
         List<Category> categories = categoryRepository.findAllByOrderByCategoryNameAsc();
+        if (categories.isEmpty()) {
+            return ApiResponse.of(Collections.emptyList());
+        }
+
+        Map<UUID, Long> productCounts = productRepository.countProductsGroupedByCategory().stream()
+                .collect(Collectors.toMap(
+                        ProductRepository.CategoryProductCount::getCategoryId,
+                        ProductRepository.CategoryProductCount::getProductCount,
+                        Long::sum
+                ));
 
         List<CategoryAdminResponse> categoryAdminResponses = categories.stream()
                 .map(category -> CategoryAdminResponse.builder()
                         .categoryId(category.getCategoryId())
                         .categoryName(category.getCategoryName())
                         .status(category.getStatus())
-                        .productCount(productRepository.countByCategoryId(category.getCategoryId()))
+                        .productCount(productCounts.getOrDefault(category.getCategoryId(), 0L))
                         .build())
                 .toList();
         return ApiResponse.of(categoryAdminResponses);
@@ -123,6 +139,7 @@ public class CategoryServiceImpl implements CategoryService{
         Category updated = categoryRepository.save(category);
         auditTrail.record(actorUserId, AdminAuditTrail.Action.UPDATE, AdminAuditTrail.Target.CATEGORY,
                 updated.getCategoryId(), null, before, auditState(updated));
+        productSearchOutbox.enqueueCategoryProducts(updated.getCategoryId(), "CATEGORY_UPDATED");
 
         CategoryAdminResponse categoryAdminResponse = CategoryAdminResponse.builder()
                 .categoryName(updated.getCategoryName())

@@ -18,6 +18,8 @@ public class ProductCardResponse {
     private String coverImageUrl;
     private Double ratingAverage;
     private Long ratingCount;
+    @Builder.Default
+    private Long soldCount = 0L;
     private String stockStatus;
     private UUID sellerId;
     private String sellerName;

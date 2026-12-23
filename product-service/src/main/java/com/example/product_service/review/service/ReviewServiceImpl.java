@@ -13,6 +13,7 @@ import com.example.product_service.review.entity.Review;
 import com.example.product_service.review.exception.ReviewAlreadyExistsException;
 import com.example.product_service.review.exception.ReviewNotAllowedException;
 import com.example.product_service.review.repository.ReviewRepository;
+import com.example.product_service.search.service.ProductSearchOutbox;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -31,6 +32,7 @@ public class ReviewServiceImpl implements ReviewService {
     private final ReviewRepository reviewRepository;
     private final ProductRepository productRepository;
     private final OrderInventoryClientAdapter orderInventoryClientAdapter;
+    private final ProductSearchOutbox productSearchOutbox;
 
     @Override
     @Transactional
@@ -51,7 +53,8 @@ public class ReviewServiceImpl implements ReviewService {
         ReviewEligibilityDto eligibility = orderInventoryClientAdapter.checkReviewEligibility(
                 request.getOrderItemId(), customerId);
 
-        if (eligibility == null || !Boolean.TRUE.equals(eligibility.getEligible())) {
+        if (eligibility == null || !Boolean.TRUE.equals(eligibility.getEligible())
+                || !productId.equals(eligibility.getProductId())) {
             throw new ReviewNotAllowedException("Đơn hàng chưa hoàn thành hoặc mục không đủ điều kiện đánh giá.");
         }
 
@@ -90,6 +93,7 @@ public class ReviewServiceImpl implements ReviewService {
                 .mediaMetadata(mediaList)
                 .build();
         Review saved = reviewRepository.save(review);
+        productSearchOutbox.enqueue(productId, "PRODUCT_REVIEW_UPDATED");
         return toReviewResponse(saved, customerId);
     }
 
@@ -119,30 +123,65 @@ public class ReviewServiceImpl implements ReviewService {
     @Transactional(readOnly = true)
     public ReviewSummaryDto getProductReviewSummary(UUID productId) {
 
-        Double avg = reviewRepository.calculateAverageRatingByProductId(productId);
-        long count = reviewRepository.countByProductId(productId);
-
         Map<String, Long> countByStar = new HashMap<>();
         for (int i = 1; i <= 5; i++) {
             countByStar.put(String.valueOf(i), 0L);
         }
 
-        List<Object[]> starGroups = reviewRepository.countReviewsGroupedByStar(productId);
-        for (Object[] row : starGroups) {
-            Integer s = (Integer) row[0];
-            Long c = (Long) row[1];
-            if (s != null && s >= 1 && s <= 5) {
+        long count = 0;
+        long totalStars = 0;
+        for (var group : reviewRepository.countReviewsGroupedByStar(productId)) {
+            int s = group.getRating();
+            long c = group.getTotal();
+            count += c;
+            totalStars += s * c;
+            if (s >= 1 && s <= 5) {
                 countByStar.put(String.valueOf(s), c);
             }
         }
 
-        double roundedAvg = avg != null ? Math.round(avg * 10.0) / 10.0 : 0.0;
+        double roundedAvg = count == 0 ? 0.0 : roundOneDecimal((double) totalStars / count);
 
         return ReviewSummaryDto.builder()
                 .ratingAverage(roundedAvg)
                 .ratingCount(count)
                 .countByStar(countByStar)
                 .build();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Map<UUID, ReviewSummaryDto> getProductReviewSummaries(Collection<UUID> productIds) {
+        if (productIds == null || productIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        List<UUID> distinctIds = productIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (distinctIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+
+        Map<UUID, ReviewSummaryDto> result = new HashMap<>(distinctIds.size());
+        for (ReviewRepository.ProductRatingAggregate row : reviewRepository.aggregateRatingsByProductIds(distinctIds)) {
+            long count = row.getRatingCount() != null ? row.getRatingCount() : 0L;
+            result.put(row.getProductId(), ReviewSummaryDto.builder()
+                    .ratingAverage(roundOneDecimal(row.getAverageRating()))
+                    .ratingCount(count)
+                    .countByStar(Collections.emptyMap())
+                    .build());
+        }
+        ReviewSummaryDto empty = ReviewSummaryDto.builder()
+                .ratingAverage(0.0)
+                .ratingCount(0L)
+                .countByStar(Collections.emptyMap())
+                .build();
+        for (UUID id : distinctIds) {
+            result.putIfAbsent(id, empty);
+        }
+        return result;
+    }
+
+    private static double roundOneDecimal(Double avg) {
+        return avg != null ? Math.round(avg * 10.0) / 10.0 : 0.0;
     }
 
     @Override

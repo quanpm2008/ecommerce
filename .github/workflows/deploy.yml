@@ -1,0 +1,156 @@
+# CD of the backend: puts one commit of main, already built and smoke-tested by build.yml, on the running ECS services
+# with a rolling update, checks it through CloudFront and rolls back when that fails (deploy/ecs-deploy.py does the work).
+# The frontend has its own CD in its repository (deploy-frontend.yml: S3 + CloudFront).
+#
+# A merge never deploys by itself. People start this from Discord (deploy/discord-bot/):
+#   /promote      runs it with dry_run: the plan goes to Discord with its number, nothing changes on AWS
+#   /confirm N    runs it again for real, with exactly the inputs of plan N
+#   /rollback     the same two steps, back to what ran before the last deploy
+# Without the bot: Actions > Deploy backend > Run workflow ("dry_run" is on by default).
+# The bot reads the plan back from the run's name, so keep run-name and PLAN_NAME in deploy/discord-bot/worker.js alike.
+#
+# AWS access: OIDC, no stored key. The role trusts only this repository's "production" environment (deploy/aws/).
+# Secrets: DISCORD_WEBHOOK_URL.
+name: Deploy backend
+run-name: >-
+  ${{ inputs.dry_run && 'Plan' || 'Deploy' }} ${{ inputs.rollback && 'rollback' || inputs.commit || github.sha }}
+  by=${{ inputs.requested_by || github.actor }} services=${{ inputs.services }} migrations=${{ inputs.allow_migrations }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Commit on main to deploy (empty = the latest)
+        required: false
+      services:
+        description: changed, all, or a comma-separated list (order-service,cart-service)
+        default: changed
+      dry_run:
+        description: Only print the plan, change nothing
+        type: boolean
+        default: true
+      allow_migrations:
+        description: Deploy even with new database migrations (a rollback does not undo them)
+        type: boolean
+        default: false
+      rollback:
+        description: Undo the last deploy instead (commit and services are ignored)
+        type: boolean
+        default: false
+      requested_by:
+        description: Filled in by the Discord bot
+        required: false
+
+permissions:
+  contents: read
+
+# One deploy at a time, and never cancel a running one halfway. A plan only reads, so it stays out of that queue: GitHub
+# keeps one waiting run per group, and a plan would push out a confirmed deploy that is waiting.
+concurrency:
+  group: ${{ inputs.dry_run && format('deploy-plan-{0}', github.run_id) || 'deploy-production' }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: ecs
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 175  # below the AWS session, above --budget-minutes of ecs-deploy.py twice over
+    environment:
+      name: production
+      url: https://d3ovydgp2s4zbn.cloudfront.net
+    permissions:
+      contents: read
+      actions: read    # was this commit's build successful
+      packages: read   # its images on GHCR
+      id-token: write  # OIDC sign-in to AWS
+    outputs:
+      release: ${{ steps.release.outputs.sha }}
+    steps:
+      # Full history: the script compares the commit with the release each service runs now.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Test the deploy script
+        run: python3 -m unittest discover -s deploy/tests
+
+      # Only a commit of main whose build and smoke test passed.
+      - name: Pick the release
+        id: release
+        if: ${{ !inputs.rollback }}
+        env:
+          COMMIT: ${{ inputs.commit || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse --verify --quiet --end-of-options "$COMMIT^{commit}") || { echo "::error::Unknown commit"; exit 1; }
+          git merge-base --is-ancestor "$sha" origin/main || { echo "::error::$sha is not on main"; exit 1; }
+          # Not "&status=success": GitHub's status filter can leave out a run that has passed (deploy/discord-bot/worker.js).
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?head_sha=$sha&per_page=100" \
+            --jq '[.workflow_runs[] | select(.status == "completed" and .conclusion == "success")] | length')
+          [ "$passed" -gt 0 ] || { echo "::error::Build images has no successful run for $sha"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      # Three hours: nine services one after the other take about 55 minutes, and rolling them all back as long again.
+      # Not more than the role's maximum session duration on AWS, or the sign-in is refused and nothing can be deployed.
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::682872380618:role/ecommerce-github-deploy
+          role-duration-seconds: 10800
+          aws-region: ap-southeast-1
+
+      # exec: a cancelled job signals this process, which then releases the environment lock.
+      - name: Deploy
+        env:
+          RELEASE: ${{ steps.release.outputs.sha }}
+          SERVICES: ${{ inputs.services }}
+          ROLLBACK: ${{ inputs.rollback }}
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+          ALLOW_MIGRATIONS: ${{ inputs.allow_migrations && '--allow-migrations' || '' }}
+        run: |
+          if [ "$ROLLBACK" = true ]; then exec python3 deploy/ecs-deploy.py --rollback $DRY_RUN; fi
+          exec python3 deploy/ecs-deploy.py --release "$RELEASE" --registry "ghcr.io/${GITHUB_REPOSITORY,,}" \
+            --services "$SERVICES" $DRY_RUN $ALLOW_MIGRATIONS
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result-deploy
+          path: results/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  notify:
+    name: discord
+    needs: deploy
+    if: always() && needs.deploy.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: result-deploy
+          path: results
+
+      - name: Send the result to Discord
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          GITHUB_TOKEN: ${{ github.token }}
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          RELEASE: ${{ needs.deploy.outputs.release }}
+          IS_PLAN: ${{ inputs.dry_run }}
+          IS_ROLLBACK: ${{ inputs.rollback }}
+          REQUESTED_BY: ${{ inputs.requested_by || github.actor }}
+        run: python3 .github/scripts/notify_discord.py deploy

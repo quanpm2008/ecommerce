@@ -63,10 +63,7 @@ public class CartStore {
 
 	@Transactional(readOnly = true)
 	public Totals totals(UUID customerId) {
-		return carts.findByCustomerId(customerId)
-				.map(cart -> new Totals(items.countByCartId(cart.getCartId()),
-						items.sumQuantityByCartId(cart.getCartId())))
-				.orElse(new Totals(0, 0));
+		return items.totalsByCustomerId(customerId);
 	}
 
 	/** Adds to the existing line of the product, or opens a new line (P-10). */

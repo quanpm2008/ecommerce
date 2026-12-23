@@ -10,15 +10,34 @@ import org.springframework.data.jpa.repository.Query;
 
 import org.springframework.data.domain.Pageable;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface ProductRepository extends JpaRepository<Product, UUID>,
         JpaSpecificationExecutor<Product> {
 
+    @Query("select p from Product p left join fetch p.category where p.productId = :productId")
+    Optional<Product> findDetailById(UUID productId);
+
     // Kiểm tra danh mục có sản phẩm nào không (chặn xóa category)
     boolean existsByCategoryId(UUID categoryId);
 
+    boolean existsBySellerId(UUID sellerId);
+
+    interface CategoryProductCount {
+        UUID getCategoryId();
+
+        long getProductCount();
+    }
+
     long countByCategoryId(UUID categoryId);
+
+    @Query("""
+            select p.categoryId as categoryId, count(p) as productCount
+            from Product p
+            group by p.categoryId
+            """)
+    List<CategoryProductCount> countProductsGroupedByCategory();
 
     List<Product> findByCategoryIdAndStatusAndProductIdNot(
             UUID categoryId,
@@ -30,6 +49,10 @@ public interface ProductRepository extends JpaRepository<Product, UUID>,
     Page<Product> findBySellerId(UUID sellerId, Pageable pageable);
 
     List<Product> findByProductIdIn(List<UUID> productIds);
+
+    List<Product> findAllByOrderByProductIdAsc(Pageable pageable);
+
+    List<Product> findByProductIdGreaterThanOrderByProductIdAsc(UUID productId, Pageable pageable);
 
     @Query("select distinct p.sellerId from Product p where p.status = :status")
     List<UUID> findDistinctSellerIdsByStatus(ProductStatus status);

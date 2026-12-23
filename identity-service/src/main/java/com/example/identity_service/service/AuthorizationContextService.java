@@ -2,10 +2,8 @@ package com.example.identity_service.service;
 
 import com.example.identity_service.exception.ApiException;
 import com.example.identity_service.exception.ErrorCode;
-import com.example.identity_service.repository.CustomerRepository;
 import com.example.identity_service.entity.CustomerStatus;
 import com.example.identity_service.entity.SellerApprovalStatus;
-import com.example.identity_service.repository.SellerRepository;
 import com.example.identity_service.entity.SellerStatus;
 import com.example.identity_service.security.AccessTokenDecoderConfig;
 import com.example.identity_service.security.TokenClaims;
@@ -45,19 +43,12 @@ public class AuthorizationContextService {
 
 	private final UserRepository users;
 
-	private final CustomerRepository customers;
-
-	private final SellerRepository sellers;
-
 	private final PermissionResolver permissions;
 
 	AuthorizationContextService(RSAKey signingKey, TokenProperties tokenProperties, Clock clock, UserRepository users,
-			CustomerRepository customers, SellerRepository sellers,
 			PermissionResolver permissions) throws JOSEException {
 		this.tokens = AccessTokenDecoderConfig.decoder(signingKey, tokenProperties, clock);
 		this.users = users;
-		this.customers = customers;
-		this.sellers = sellers;
 		this.permissions = permissions;
 	}
 
@@ -69,7 +60,9 @@ public class AuthorizationContextService {
 		if (!(jwt.getClaims().get(TokenClaims.AUTHZ_VERSION) instanceof Number version)) {
 			throw new ApiException(ErrorCode.UNAUTHENTICATED);
 		}
-		User user = users.findById(userId).orElseThrow(() -> new ApiException(ErrorCode.UNAUTHENTICATED));
+		var account = users.findAuthorizationAccount(userId)
+				.orElseThrow(() -> new ApiException(ErrorCode.UNAUTHENTICATED));
+		User user = account.getAccount();
 		if (version.longValue() < user.getAuthzVersion()) {
 			throw new ApiException(ErrorCode.TOKEN_STALE);
 		}
@@ -78,19 +71,23 @@ public class AuthorizationContextService {
 		}
 		boolean sessionActive = user.hasSession(sessionId);
 		boolean usable = sessionActive && user.isActive();
-		CustomerAccess customer = customers.findById(userId)
-				.map(c -> new CustomerAccess(c.getStatus(), c.getStatus() == CustomerStatus.BANNED))
-				.orElse(null);
-		SellerAccess seller = sellers.findById(userId)
-				.map(s -> new SellerAccess(s.getApprovalStatus(), s.getStatus(), s.canOperate()))
-				.orElse(null);
+		var c = account.getCustomer();
+		var s = account.getSeller();
+		CustomerAccess customer = c == null ? null : new CustomerAccess(c.getStatus(), c.getStatus() == CustomerStatus.BANNED);
+		SellerAccess seller = s == null ? null : new SellerAccess(s.getApprovalStatus(), s.getStatus(), s.canOperate());
 		boolean profileBanned = customer != null && customer.status() == CustomerStatus.BANNED
 				|| seller != null && seller.status() == SellerStatus.BANNED;
+		boolean restrictPermissions = switch (user.getAccountType()) {
+			case CUSTOMER -> customer != null && customer.status() == CustomerStatus.BANNED;
+			case SELLER -> seller != null && seller.status() == SellerStatus.BANNED;
+			case ADMIN -> false;
+		};
+		var grants = usable ? permissions.authorizationGrants(user, restrictPermissions)
+				: new PermissionResolver.AuthorizationGrants(List.of(), List.of());
 		return new AuthorizationContext(userId, user.getAccountType(), AccountStatus.of(user, profileBanned),
 				user.getStatus(), user.getAccessMode(), user.getBannedAt(), user.getDisabledAt(), user.getRestoreUntil(),
 				user.getAuthzVersion(),
-				usable ? permissions.activeRolesOf(user).stream().map(Enum::name).sorted().toList() : List.of(),
-				usable ? List.copyOf(permissions.permissionsOf(user)) : List.of(), customer, seller, sessionActive);
+				grants.roles(), grants.permissions(), customer, seller, sessionActive);
 	}
 
 	private Jwt decode(String accessToken) {

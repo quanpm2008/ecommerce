@@ -213,7 +213,7 @@ run "enabled_fargate_service_inventory" {
     error_message = "The enabled application release defines nine ECS services and ten app containers, with simulator co-located in payment."
   }
   assert {
-    condition = alltrue([for key, service in aws_ecs_service.application : service.task_definition == aws_ecs_task_definition.application[key].arn])
+    condition = alltrue([for key, service in aws_ecs_service.application : service.task_definition == aws_ecs_task_definition.application[key].arn]) && alltrue([for task in aws_ecs_task_definition.application : task.skip_destroy])
     error_message = "Each ECS service must launch its matching immutable task definition."
   }
   assert {

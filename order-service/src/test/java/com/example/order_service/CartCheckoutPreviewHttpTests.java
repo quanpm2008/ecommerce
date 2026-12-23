@@ -54,6 +54,7 @@ class CartCheckoutPreviewHttpTests extends OrderPostgresTestSupport {
 	private static final Fixture CART_HTTP = new Fixture();
 	private static final Map<String, Object> REPLIES = new ConcurrentHashMap<>();
 	private static final AtomicInteger PRODUCT_CALLS = new AtomicInteger();
+	private static final AtomicInteger SELLER_CALLS = new AtomicInteger();
 	private static final HttpServer REMOTES = remotes();
 	private static volatile JsonNode productRequest;
 	@LocalServerPort
@@ -74,6 +75,7 @@ class CartCheckoutPreviewHttpTests extends OrderPostgresTestSupport {
 	void reset() {
 		CART_HTTP.reset();
 		PRODUCT_CALLS.set(0);
+		SELLER_CALLS.set(0);
 		productRequest = null;
 		REPLIES.clear();
 		REPLIES.put("/.well-known/jwks.json", new JWKSet(SIGNING_KEY.toPublicJWK()).toJSONObject());
@@ -81,15 +83,13 @@ class CartCheckoutPreviewHttpTests extends OrderPostgresTestSupport {
 				"accountType", "CUSTOMER", "accountStatus", "ACTIVE", "userStatus", "ACTIVE", "accessMode", "FULL",
 				"authzVersion", 4, "sessionActive", true, "roles", List.of("CUSTOMER"),
 				"permissions", List.of("checkout:create:own"), "customerProfile", Map.of("status", "ACTIVE"))));
-		REPLIES.put("/internal/v1/identity/customers/" + CUSTOMER + "/checkout-eligibility",
-				Map.of("data", Map.of("userId", CUSTOMER, "userStatus", "ACTIVE", "customerStatus", "ACTIVE",
-						"paymentBlocked", false, "hasPhone", true, "addressCount", 1, "canCheckout", true, "authzVersion", 4)));
-		REPLIES.put("/api/v1/identity/customers/me/addresses", Map.of("data", List.of(Map.of(
-				"addressId", ADDRESS, "recipientName", "Receiver", "recipientPhone", "0900000000", "provinceCode", "01",
+		var eligibility = Map.of("userId", CUSTOMER, "userStatus", "ACTIVE", "customerStatus", "ACTIVE",
+				"paymentBlocked", false, "hasPhone", true, "addressCount", 1, "canCheckout", true, "authzVersion", 4);
+		var address = Map.of("addressId", ADDRESS, "recipientName", "Receiver", "recipientPhone", "0900000000", "provinceCode", "01",
 				"provinceName", "Province", "wardCode", "00001", "wardName", "Ward", "addressDetail", "Address",
-				"isDefault", true, "createdAt", "2026-11-21T00:00:00Z"))));
-		REPLIES.put("/api/v1/identity/sellers/" + SELLER_ONE, Map.of("data", Map.of("sellerId", SELLER_ONE, "sellerName", "First seller")));
-		REPLIES.put("/api/v1/identity/sellers/" + SELLER_TWO, Map.of("data", Map.of("sellerId", SELLER_TWO, "sellerName", "Second seller")));
+				"isDefault", true, "createdAt", "2026-11-21T00:00:00Z");
+		REPLIES.put("/internal/v1/identity/customers/" + CUSTOMER + "/checkout-preview-context",
+				Map.of("data", Map.of("eligibility", eligibility, "defaultAddress", address)));
 		REPLIES.put(PRODUCT_PATH, Map.of("data", List.of(product(SECOND.productId(), SELLER_TWO, "Second", 450000),
 				product(FIRST.productId(), SELLER_ONE, "First", 150000))));
 		jdbc.update("delete from orders.checkout_session where customer_id = ?", CUSTOMER);
@@ -127,6 +127,7 @@ class CartCheckoutPreviewHttpTests extends OrderPostgresTestSupport {
 		assertThat(CART_HTTP.calls).hasValue(1);
 		assertThat(CART_HTTP.lastCall).isEqualTo(new Call("POST", List.of(TOKEN), null, CUSTOMER, SELECTED));
 		assertThat(PRODUCT_CALLS).hasValue(1);
+		assertThat(SELLER_CALLS).hasValue(1);
 		assertThat(productRequest.path("productIds").values()).containsExactlyInAnyOrder(
 				JSON.valueToTree(FIRST.productId().toString()), JSON.valueToTree(SECOND.productId().toString()));
 		assertThat(inventory()).isEqualTo(inventoryBefore);
@@ -250,8 +251,11 @@ class CartCheckoutPreviewHttpTests extends OrderPostgresTestSupport {
 						PRODUCT_CALLS.incrementAndGet();
 						productRequest = JSON.readTree(exchange.getRequestBody().readAllBytes());
 					} else if ("/internal/v1/identity/sellers/status".equals(path)) {
-						UUID seller = UUID.fromString(exchange.getRequestURI().getQuery().substring(4));
-						response = Map.of("data", List.of(Map.of("sellerId", seller, "sellable", true)));
+						SELLER_CALLS.incrementAndGet();
+						var ids = exchange.getRequestURI().getQuery().substring(4).split(",");
+						response = Map.of("data", java.util.Arrays.stream(ids).map(UUID::fromString).map(seller ->
+								Map.of("sellerId", seller, "sellable", true,
+										"sellerName", SELLER_ONE.equals(seller) ? "First seller" : "Second seller")).toList());
 					}
 					byte[] bytes = JSON.writeValueAsBytes(response);
 					exchange.getResponseHeaders().set("Content-Type", "application/json");

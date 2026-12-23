@@ -2,12 +2,16 @@ package com.example.identity_service.service;
 
 import com.example.identity_service.EndpointTestSupport;
 import com.example.identity_service.entity.RoleCode;
+import jakarta.persistence.EntityManagerFactory;
+import org.hibernate.SessionFactory;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpMethod;
 import org.springframework.test.web.servlet.ResultActions;
 
 import java.time.Duration;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasItem;
@@ -19,6 +23,25 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * token plus the gateway's service token.
  */
 class AuthorizationContextTests extends EndpointTestSupport {
+	@Autowired
+	private EntityManagerFactory entityManagerFactory;
+
+	@Test
+	void readsTheAccountAndItsGrantsInTwoQueries() throws Exception {
+		Session customer = customer();
+		var statistics = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
+		boolean wasEnabled = statistics.isStatisticsEnabled();
+		statistics.setStatisticsEnabled(true);
+		try {
+			long before = statistics.getPrepareStatementCount();
+			context(customer.accessToken()).andExpect(status().isOk())
+					.andExpect(jsonPath("$.data.permissions", hasItem("cart:manage:own")));
+			assertThat(statistics.getPrepareStatementCount() - before).isEqualTo(2);
+		} finally {
+			statistics.setStatisticsEnabled(wasEnabled);
+		}
+	}
+
 
 	@Test
 	void validTokenGivesTheCurrentContext() throws Exception {

@@ -1,5 +1,6 @@
 package com.example.identity_service.service;
 
+import com.example.identity_service.dto.Address;
 import com.example.identity_service.exception.ApiException;
 import com.example.identity_service.exception.ErrorCode;
 import com.example.identity_service.entity.Customer;
@@ -55,6 +56,18 @@ public class InternalQueries {
 	private final Clock clock;
 
 	/**
+	 * Shop names for known seller IDs (1–100), in request order; unknown ids are left out.
+	 */
+	@Transactional(readOnly = true)
+	public List<SellerPublicSummary> sellerPublicSummaries(List<UUID> sellerIds) {
+		Map<UUID, Seller> found = sellers.findWithUserByIdIn(sellerIds).stream()
+				.collect(Collectors.toMap(Seller::getSellerId, Function.identity()));
+		return sellerIds.stream().distinct().filter(found::containsKey)
+				.map(id -> new SellerPublicSummary(id, found.get(id).getUser().getFullName()))
+				.toList();
+	}
+
+	/**
 	 * One entry per known id, in request order; unknown ids are left out. {@code sellable} is G-06: User ACTIVE,
 	 * Seller APPROVED + ACTIVE and the SELLER role held. No PII.
 	 */
@@ -68,8 +81,9 @@ public class InternalQueries {
 			Seller seller = found.get(id);
 			User user = seller.getUser();
 			boolean roleActive = roleHolders.contains(id);
+			boolean sellable = user.isActive() && seller.canOperate() && roleActive;
 			return new SellerStatusView(id, user.getUserId(), user.getStatus(), seller.getApprovalStatus(),
-					seller.getStatus(), roleActive, user.isActive() && seller.canOperate() && roleActive);
+					seller.getStatus(), roleActive, sellable, sellable ? user.getFullName() : null);
 		}).toList();
 	}
 
@@ -79,13 +93,31 @@ public class InternalQueries {
 	 */
 	@Transactional(readOnly = true)
 	public CheckoutEligibility checkoutEligibility(UUID customerId) {
-		Customer customer = customers.findById(customerId)
+		return eligibility(checkoutCustomer(customerId), addresses.countByCustomerId(customerId));
+	}
+
+	@Transactional(readOnly = true)
+	public CheckoutPreviewContext checkoutPreviewContext(UUID customerId) {
+		Customer customer = checkoutCustomer(customerId);
+		if (customer.getStatus() != CustomerStatus.ACTIVE) {
+			throw new ApiException(ErrorCode.ACCOUNT_BANNED);
+		}
+		List<CustomerAddress> book = addresses.findBook(customerId);
+		CustomerAddress selected = book.isEmpty() ? null : book.getFirst();
+		Address defaultAddress = selected == null ? null : AddressService.view(selected, selected.getAddressId(), regions);
+		return new CheckoutPreviewContext(eligibility(customer, book.size()), defaultAddress);
+	}
+
+	private Customer checkoutCustomer(UUID customerId) {
+		return customers.findWithUserById(customerId)
 				.orElseThrow(() -> new ApiException(ErrorCode.NOT_FOUND, "Customer not found"));
+	}
+
+	private CheckoutEligibility eligibility(Customer customer, long addressCount) {
 		User user = customer.getUser();
 		boolean customerRole = permissions.activeRolesOf(user).contains(RoleCode.CUSTOMER);
 		boolean paymentBlocked = customer.getStatus() == CustomerStatus.BANNED;
 		boolean hasPhone = user.getPhoneNumber() != null;
-		long addressCount = addresses.countByCustomerId(customerId);
 		boolean canCheckout = user.isActive() && customerRole && !paymentBlocked && hasPhone && addressCount > 0;
 		return new CheckoutEligibility(user.getUserId(), user.getStatus(), customer.getStatus(), paymentBlocked,
 				hasPhone, addressCount, canCheckout, user.getAuthzVersion());
@@ -141,11 +173,18 @@ public class InternalQueries {
 	}
 
 	public record SellerStatusView(UUID sellerId, UUID userId, UserStatus userStatus,
-			SellerApprovalStatus approvalStatus, SellerStatus status, boolean sellerRoleActive, boolean sellable) {
+			SellerApprovalStatus approvalStatus, SellerStatus status, boolean sellerRoleActive, boolean sellable,
+			String sellerName) {
+	}
+
+	public record SellerPublicSummary(UUID sellerId, String sellerName) {
 	}
 
 	public record CheckoutEligibility(UUID userId, UserStatus userStatus, CustomerStatus customerStatus,
 			boolean paymentBlocked, boolean hasPhone, long addressCount, boolean canCheckout, long authzVersion) {
+	}
+
+	public record CheckoutPreviewContext(CheckoutEligibility eligibility, Address defaultAddress) {
 	}
 
 	public record AddressSnapshot(UUID addressId, UUID customerId, String recipientName, String recipientPhone,

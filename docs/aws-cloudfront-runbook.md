@@ -205,6 +205,21 @@ HTTP301→HTTPS; forged forwarding headers không đổi viewer IP trong correla
 Gateway log. Xem trang payment thật trong browser; không publish token/URL/credential.
 Chỉ same-origin được cấu hình, không tuyên bố external-SPA preflight đã đạt.
 
+## Khi backend được deploy bằng CD
+
+`.github/workflows/deploy.yml` rolling update các service đang chạy: tạo revision mới của task definition, chỉ đổi image
+và số phiên bản. Terraform vẫn quản lý hạ tầng và cấu hình service, nhưng không đổi revision mà service đang chạy.
+
+- `terraform apply` không đưa service về bản cũ (`ignore_changes`) và không huỷ revision cũ (`skip_destroy`). Terraform
+  chỉ áp dụng `skip_destroy` sau khi đã ghi vào state, nên lần apply đầu tiên có thuộc tính này không nên đổi thêm gì khác
+  của task definition.
+- `lifecycle.py start` bật lại revision deploy gần nhất và in ra service nào khác bản của Terraform.
+- Biến môi trường, secret, CPU/RAM hoặc script khởi động mới **không tự tới service** sau `terraform apply`. Chạy đủ quy
+  trình release và `deploy.py` ở trên, với `RELEASE_SHA` là commit CD deploy gần nhất hoặc mới hơn; dùng SHA cũ sẽ đưa code
+  về bản cũ.
+- CD đẩy image lên ECR với tag `cd-<sha>`; tag `<sha>` vẫn dành cho `release.sh`.
+- CD và các script ở đây dùng chung khoá `operations/environment.lock`, nên không chạy cùng lúc.
+
 ## Dừng và sử dụng lại
 
 **22/12: chưa xác nhận hết giao dịch đang xử lý.** Checkout thử sau khi sửa

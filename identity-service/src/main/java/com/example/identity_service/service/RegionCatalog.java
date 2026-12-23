@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -33,28 +34,48 @@ public class RegionCatalog {
 	private final Clock clock;
 
 	public Snapshot<List<Province>> provinces() {
-		String version = version();
-		List<Province> provinces = read(() -> jdbc.query(
-				"select province_code, name from region_provinces order by province_code",
-				(rs, row) -> new Province(rs.getString(1), rs.getString(2))));
-		if (provinces.isEmpty()) {
-			throw unavailable();
-		}
-		return new Snapshot<>(provinces, version, clock.instant());
+		return read(() -> jdbc.query("""
+				select dataset.version, p.province_code, p.name
+				from (select version from region_dataset order by loaded_at desc limit 1) dataset
+				cross join region_provinces p order by p.province_code
+				""", rs -> {
+			if (!rs.next()) {
+				throw unavailable();
+			}
+			String version = rs.getString(1);
+			List<Province> provinces = new ArrayList<>();
+			do {
+				provinces.add(new Province(rs.getString(2), rs.getString(3)));
+			} while (rs.next());
+			return new Snapshot<>(provinces, version, clock.instant());
+		}));
 	}
 
 	/** Wards of a province; a province the seed does not know is {@code INVALID_REGION}. */
 	public Snapshot<List<Ward>> wards(String provinceCode) {
-		String version = version();
-		boolean known = read(() -> jdbc.queryForObject(
-				"select exists (select 1 from region_provinces where province_code = ?)", Boolean.class, provinceCode));
-		if (!known) {
-			throw ApiException.forField(ErrorCode.INVALID_REGION, "provinceCode", "UNKNOWN_PROVINCE");
-		}
-		List<Ward> wards = read(() -> jdbc.query(
-				"select ward_code, name, province_code from region_wards where province_code = ? order by name",
-				(rs, row) -> new Ward(rs.getString(1), rs.getString(2), rs.getString(3)), provinceCode));
-		return new Snapshot<>(wards, version, clock.instant());
+		return read(() -> jdbc.query("""
+				select dataset.version, p.province_code, w.ward_code, w.name
+				from (select version from region_dataset order by loaded_at desc limit 1) dataset
+				left join region_provinces p on p.province_code = ?
+				left join region_wards w on w.province_code = p.province_code
+				order by w.name
+				""", rs -> {
+			if (!rs.next()) {
+				throw unavailable();
+			}
+			String version = rs.getString(1);
+			if (rs.getString(2) == null) {
+				throw ApiException.forField(ErrorCode.INVALID_REGION, "provinceCode", "UNKNOWN_PROVINCE");
+			}
+			List<Ward> wards = new ArrayList<>();
+			do {
+				String wardCode = rs.getString(3);
+				if (wardCode != null) {
+					wards.add(new Ward(wardCode, rs.getString(4), provinceCode));
+				}
+			} while (rs.next());
+			return new Snapshot<>(wards, version, clock.instant());
+		}, provinceCode));
 	}
 
 	/** Passes only if the seed confirms the ward belongs to the province. */
@@ -88,23 +109,16 @@ public class RegionCatalog {
 	}
 
 	private Names lookUpNames(String provinceCode, String wardCode) {
-		version();
-		String province = read(() -> jdbc.query("select name from region_provinces where province_code = ?",
-				rs -> rs.next() ? rs.getString(1) : null, provinceCode));
-		String ward = province == null ? null : read(() -> jdbc.query(
-				"select name from region_wards where ward_code = ? and province_code = ?",
-				rs -> rs.next() ? rs.getString(1) : null, wardCode, provinceCode));
-		return new Names(province, ward);
-	}
-
-	/** The loaded dataset's version; no dataset → 503. */
-	private String version() {
-		String version = read(() -> jdbc.query("select version from region_dataset order by loaded_at desc limit 1",
-				rs -> rs.next() ? rs.getString(1) : null));
-		if (version == null) {
+		Names names = read(() -> jdbc.query("""
+				select p.name, w.name
+				from (select version from region_dataset order by loaded_at desc limit 1) dataset
+				left join region_provinces p on p.province_code = ?
+				left join region_wards w on w.province_code = p.province_code and w.ward_code = ?
+				""", rs -> rs.next() ? new Names(rs.getString(1), rs.getString(2)) : null, provinceCode, wardCode));
+		if (names == null) {
 			throw unavailable();
 		}
-		return version;
+		return names;
 	}
 
 	private static <T> T read(java.util.function.Supplier<T> query) {

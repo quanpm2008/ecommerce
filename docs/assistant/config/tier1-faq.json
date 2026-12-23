@@ -1,0 +1,313 @@
+[
+  {
+    "id": "t1-payment-timeout",
+    "audience": "PUBLIC",
+    "patterns": [
+      "cho thanh toan bao lau",
+      "cho thanh toan toi da",
+      "thanh toan toi da bao lau",
+      "toi da bao lau de thanh toan",
+      "han thanh toan",
+      "phien thanh toan het han",
+      "thanh toan trong bao lau",
+      "thoi han thanh toan"
+    ],
+    "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-2",
+    "title": "Thời hạn chờ thanh toán 15 phút",
+    "answer": "Mỗi phiên thanh toán có hiệu lực **15 phút** kể từ khi tạo. Quá 15 phút mà chưa thanh toán thành công (và không có giao dịch đang chờ xác nhận), phiên sẽ tự động đóng và nhả lại tồn kho giữ chỗ. Nếu cổng thanh toán báo thành công muộn sau khi phiên đã đóng, hệ thống tự động tạo hoàn tiền toàn bộ phiên."
+  },
+  {
+    "id": "t1-cancel-order",
+    "audience": "PUBLIC",
+    "patterns": [
+      "huy don hang",
+      "khi nao duoc huy don",
+      "huy don sau khi thanh toan",
+      "co huy don duoc khong",
+      "huy don truoc khi dong goi"
+    ],
+    "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-4",
+    "title": "Quy định hủy đơn hàng",
+    "answer": "- **Trước khi thanh toán:** Bạn có thể hủy cả phiên chờ thanh toán (`AWAITING_PAYMENT`) khi không có giao dịch đang chờ xử lý.\n- **Sau khi thanh toán:** Bạn chỉ tự hủy được từng đơn khi đơn vẫn ở trạng thái **`PAID`** (trước khi người bán chuyển sang đóng gói `PACKING`), kèm chọn lý do hủy (nếu chọn *Khác* cần ghi chú tối đa 500 ký tự)."
+  },
+  {
+    "id": "t1-return-policy",
+    "audience": "PUBLIC",
+    "patterns": [
+      "doi tra",
+      "tra hang",
+      "hoan hang sau khi nhan",
+      "nhan hang roi co tra duoc khong",
+      "bao hanh doi tra"
+    ],
+    "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-5",
+    "title": "Chính sách đổi trả sau khi giao hàng",
+    "answer": "Ở phiên bản hiện tại (MVP), nền tảng **chưa hỗ trợ hủy đơn, đổi hàng hoặc trả hàng/hoàn tiền** sau khi đơn đã chuyển sang trạng thái **Đã giao (`DELIVERED`)** hoặc **Hoàn tất (`CONFIRMED`)**. Bạn chỉ được hoàn tiền khi đơn bị hủy hợp lệ ở giai đoạn `PAID`/`PACKING` trước khi giao."
+  },
+  {
+    "id": "t1-refund-retry",
+    "audience": "PUBLIC",
+    "patterns": [
+      "hoan tien bao lau",
+      "co che hoan tien",
+      "hoan tien that bai",
+      "thu lai hoan tien",
+      "bao lau nhan duoc tien hoan"
+    ],
+    "policyId": "05-hoan-tien-xu-ly-su-co#muc-2",
+    "title": "Cơ chế hoàn tiền & tự động thử lại",
+    "answer": "Mỗi chu kỳ hoàn tiền gồm **1 lần đầu** và tối đa **3 lần thử lại tự động** khi lỗi rõ ràng, chờ lần lượt **1 phút, 5 phút và 15 phút** từ lần lỗi trước (nếu còn `PENDING`/timeout sẽ tiếp tục tra cứu mà không trừ lượt). Hết 3 lần tự động vẫn thất bại, chính bạn (người đã thanh toán) bấm nút **Thử lại hoàn tiền** để mở chu kỳ mới; Admin và người bán không thao tác thay được. *(Hoàn tiền hiện ở chế độ mô phỏng nội bộ)*."
+  },
+  {
+    "id": "t1-delivery-7days",
+    "audience": "PUBLIC",
+    "patterns": [
+      "nguoi ban giao trong bao lau",
+      "tu dong xac nhan nhan hang",
+      "han 7 ngay",
+      "qua 7 ngay khong giao"
+    ],
+    "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-3",
+    "title": "Hai mốc thời hạn 7 ngày của đơn hàng",
+    "answer": "Hệ thống áp dụng **2 mốc 7 ngày độc lập**:\n- Người bán có **7 ngày** kể từ lúc thanh toán để xác nhận đã giao (`DELIVERED`) hoặc từ chối; quá hạn đơn tự hủy và hoàn tiền.\n- Khách hàng có **7 ngày** kể từ lúc đơn `DELIVERED` để bấm *Đã nhận hàng*; quá hạn hệ thống tự động hoàn tất (`CONFIRMED`). Hệ thống cảnh báo khi còn **≤ 24 giờ** trước hạn."
+  },
+  {
+    "id": "t1-voucher-promo",
+    "audience": "PUBLIC",
+    "patterns": [
+      "ma giam gia",
+      "voucher",
+      "ma khuyen mai",
+      "ma freeship",
+      "ap ma giam"
+    ],
+    "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-1",
+    "title": "Mã giảm giá & Khuyến mãi (MVP)",
+    "answer": "Ở phiên bản hiện tại (MVP), nền tảng **chưa hỗ trợ mã giảm giá/voucher/khuyến mãi**. Tuy nhiên, **phí vận chuyển luôn bằng 0 VND (miễn phí vận chuyển)** cho mọi đơn hàng."
+  },
+  {
+    "id": "t1-shipping-fee",
+    "audience": "PUBLIC",
+    "patterns": [
+      "phi van chuyen",
+      "phi ship",
+      "tien ship",
+      "mien phi van chuyen",
+      "freeship khong",
+      "co freeship",
+      "cuoc van chuyen"
+    ],
+    "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-1",
+    "title": "Phí vận chuyển 0 VND",
+    "answer": "Ở phiên bản hiện tại, **phí vận chuyển luôn bằng 0 VND (miễn phí vận chuyển)** cho tất cả đơn hàng trên sàn."
+  },
+  {
+    "id": "t1-cod-payment",
+    "audience": "PUBLIC",
+    "patterns": [
+      "thanh toan khi nhan hang",
+      "tra tien khi nhan hang",
+      "ship cod",
+      "co cod khong",
+      "ho tro cod",
+      "thanh toan cod"
+    ],
+    "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-1",
+    "title": "Phương thức thanh toán & COD",
+    "answer": "Ở phiên bản hiện tại (MVP), nền tảng **chưa hỗ trợ thanh toán khi nhận hàng (COD)**. Khách hàng thực hiện thanh toán trực tuyến một lần cho cả phiên qua bộ giả lập thanh toán nội bộ (chế độ mô phỏng, không thu tiền ngân hàng thật)."
+  },
+  {
+    "id": "t1-vat-invoice",
+    "audience": "PUBLIC",
+    "patterns": [
+      "hoa don vat",
+      "xuat hoa don",
+      "hoa don do",
+      "hoa don dien tu"
+    ],
+    "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-1",
+    "title": "Xuất hóa đơn VAT",
+    "answer": "Ở phiên bản hiện tại (MVP), nền tảng **chưa hỗ trợ xuất hóa đơn VAT / hóa đơn đỏ**."
+  },
+  {
+    "id": "t1-tracking-code",
+    "audience": "PUBLIC",
+    "patterns": [
+      "ma van don",
+      "tra cuu van don",
+      "don vi van chuyen",
+      "hang ship nao",
+      "giao hang bang don vi nao"
+    ],
+    "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-1",
+    "title": "Mã đơn hàng & Vận chuyển",
+    "answer": "Nền tảng **chưa tích hợp đơn vị vận chuyển ngoài và không có mã vận đơn**. Mỗi đơn hàng được định danh bằng **UUID** và theo dõi trực tiếp theo 4 trạng thái trên hệ thống: `PAID → PACKING → DELIVERED → CONFIRMED`."
+  },
+  {
+    "id": "t1-change-order-address",
+    "audience": "PUBLIC",
+    "patterns": [
+      "doi dia chi sau khi dat",
+      "doi dia chi sau dat",
+      "sua dia chi don hang",
+      "doi dia chi giao hang don",
+      "thay doi dia chi don da dat",
+      "dat hang xong co doi dia chi"
+    ],
+    "policyId": "04-thanh-toan-giao-nhan-huy-don#muc-4",
+    "title": "Đổi địa chỉ sau khi đặt đơn",
+    "answer": "Hệ thống **không hỗ trợ sửa trực tiếp địa chỉ giao hàng** trên đơn đã tạo. Nếu đơn vẫn đang ở trạng thái **`PAID`** (trước khi Người bán chuyển sang `PACKING`), bạn có thể hủy đơn với lý do *Đổi địa chỉ* rồi đặt lại đơn mới."
+  },
+  {
+    "id": "t1-address-limit",
+    "audience": "PUBLIC",
+    "patterns": [
+      "luu toi da may dia chi",
+      "luu toi da bao nhieu dia chi",
+      "toi da bao nhieu dia chi",
+      "so dia chi luu toi da",
+      "dia chi luu toi da",
+      "so dia chi toi da",
+      "so dia chi giao hang",
+      "khong thay quan huyen"
+    ],
+    "policyId": "01-tai-khoan-bao-mat-dia-chi#muc-3",
+    "title": "Sổ địa chỉ giao hàng",
+    "answer": "Mỗi tài khoản Khách hàng được lưu tối đa **3 địa chỉ** giao hàng. Hệ thống dùng địa giới **2 cấp** (Tỉnh/Thành phố và Phường/Xã/Đặc khu, không có Quận/Huyện). Xóa địa chỉ để trống chỗ mới không ảnh hưởng các đơn hàng cũ."
+  },
+  {
+    "id": "t1-account-roles-email",
+    "audience": "PUBLIC",
+    "patterns": [
+      "vua mua vua ban",
+      "doi email dang nhap",
+      "thay doi email tai khoan",
+      "tu doi email",
+      "mot email hai vai tro"
+    ],
+    "policyId": "01-tai-khoan-bao-mat-dia-chi#muc-1",
+    "title": "Tài khoản độc lập theo vai trò & Email đăng nhập",
+    "answer": "Mỗi email chỉ gắn với **1 tài khoản và 1 vai trò cố định** (`Khách hàng` hoặc `Người bán`), không gộp hay chuyển đổi vai trò trên cùng tài khoản và **không thể tự đổi email đăng nhập** sau khi đăng ký. Muốn vừa mua vừa bán, bạn cần đăng ký 2 tài khoản bằng 2 email khác nhau."
+  },
+  {
+    "id": "t1-password-reset",
+    "audience": "PUBLIC",
+    "patterns": [
+      "quen mat khau",
+      "link dat lai mat khau",
+      "nhap sai mat khau co bi khoa",
+      "do manh mat khau"
+    ],
+    "policyId": "01-tai-khoan-bao-mat-dia-chi#muc-2",
+    "title": "Mật khẩu & Đặt lại mật khẩu",
+    "answer": "Mật khẩu yêu cầu tối thiểu **8 ký tự** (gồm chữ hoa, chữ thường, chữ số). Liên kết đặt lại mật khẩu có hiệu lực **30 phút** và chỉ dùng **1 lần**. Hệ thống **không khóa tạm tài khoản** khi nhập sai mật khẩu nhiều lần (vẫn có giới hạn tần suất chống lạm dụng)."
+  },
+  {
+    "id": "t1-single-session",
+    "audience": "PUBLIC",
+    "patterns": [
+      "dang nhap nhieu thiet bi",
+      "bi dang xuat khi dang nhap may khac",
+      "may phien dang nhap cung luc",
+      "mot phien dang nhap"
+    ],
+    "policyId": "01-tai-khoan-bao-mat-dia-chi#muc-2",
+    "title": "Giới hạn một phiên đăng nhập hiện hành",
+    "answer": "Mỗi tài khoản chỉ duy trì **1 phiên đăng nhập hiện hành** tại một thời điểm. Khi bạn đăng nhập mới trên thiết bị hoặc trình duyệt khác (hoặc đổi/đặt lại mật khẩu), phiên đăng nhập trước đó sẽ tự động hết hiệu lực."
+  },
+  {
+    "id": "t1-notifications-retention",
+    "audience": "PUBLIC",
+    "patterns": [
+      "thong bao luu bao lau",
+      "luu toi da bao nhieu thong bao",
+      "lich su thong bao luu",
+      "bao nhieu thong bao gan nhat"
+    ],
+    "policyId": "01-tai-khoan-bao-mat-dia-chi#muc-4",
+    "title": "Lưu trữ thông báo trong ứng dụng",
+    "answer": "Thông báo nghiệp vụ trong ứng dụng (in-app) hiển thị tối đa **50 thông báo gần nhất** cho mỗi tài khoản và được lưu giữ trong vòng **30 ngày**."
+  },
+  {
+    "id": "t1-review-rules",
+    "audience": "PUBLIC",
+    "patterns": [
+      "dieu kien danh gia san pham",
+      "quy dinh danh gia san pham",
+      "danh gia co sua duoc khong",
+      "sua danh gia san pham",
+      "viet danh gia toi da"
+    ],
+    "policyId": "02-tim-kiem-san-pham-danh-gia#muc-4",
+    "title": "Quy định đánh giá sản phẩm",
+    "answer": "Chỉ Khách hàng có đơn hàng đã hoàn tất (**`CONFIRMED`**) chứa sản phẩm đó mới được đánh giá tối đa **1 lần/sản phẩm** (1–5 sao, tối đa **1.000 ký tự**, đính kèm tối đa **5 tệp** gồm tối đa **1 video**). Đánh giá **không thể chỉnh sửa** sau khi gửi và tên người đánh giá được che một phần."
+  },
+  {
+    "id": "t1-cart-buynow",
+    "audience": "PUBLIC",
+    "patterns": [
+      "gio hang toi da bao nhieu",
+      "gio hang chua toi da",
+      "bao nhieu san pham trong gio",
+      "mua ngay co mat gio hang",
+      "gioi han gio hang",
+      "toi da may san pham trong gio"
+    ],
+    "policyId": "03-gio-hang-mua-ngay-dat-hang#muc-1",
+    "title": "Giới hạn Giỏ hàng & Mua ngay",
+    "answer": "Giỏ hàng chứa tối đa **50 dòng sản phẩm khác nhau**, mỗi dòng từ **1–99 đơn vị**. Chế độ **Mua ngay** đặt tối đa **99 đơn vị** cho 1 sản phẩm và không đọc hay thay đổi giỏ hàng hiện có của bạn."
+  },
+  {
+    "id": "t1-seller-commission",
+    "audience": "SELLER",
+    "patterns": [
+      "hoa hong bao nhieu",
+      "phi san thu bao nhieu",
+      "ty le hoa hong",
+      "chiet khau nguoi ban"
+    ],
+    "policyId": "06-quy-dinh-nguoi-ban#muc-3",
+    "title": "Hoa hồng nền tảng cho Người bán (5%)",
+    "answer": "Nền tảng áp dụng mức hoa hồng chung **5% (500 bps)** đồng nhất cho mọi ngành hàng và mọi Người bán, được chốt tại thời điểm khách checkout theo công thức `C = floor((G × 500 + 5000) / 10000)` trên tổng đơn hàng."
+  },
+  {
+    "id": "t1-seller-withdraw",
+    "audience": "SELLER",
+    "patterns": [
+      "rut tien toi thieu",
+      "khi nao duoc rut tien",
+      "rut so du kha dung",
+      "so du cho quyet toan"
+    ],
+    "policyId": "06-quy-dinh-nguoi-ban#muc-4",
+    "title": "Quyết toán ví & Rút tiền Người bán",
+    "answer": "Tiền bán hàng vào số dư chờ (`pending`) và chỉ chuyển sang số dư khả dụng (`available`) khi đơn đạt **`CONFIRMED`**. Ngưỡng rút tối thiểu là **10.000 VND**, không giới hạn số lần/ngày *(riêng Seller đang `BANNED` có số dư khả dụng dương dưới 10.000 VND được rút toàn bộ một lần)*. Giao dịch rút hiện là mô phỏng tức thời."
+  },
+  {
+    "id": "t1-seller-product-media",
+    "audience": "SELLER",
+    "patterns": [
+      "dang san pham toi da bao nhieu anh",
+      "gioi han anh san pham",
+      "dang toi da may video",
+      "mo ta san pham toi da"
+    ],
+    "policyId": "06-quy-dinh-nguoi-ban#muc-2",
+    "title": "Giới hạn đăng sản phẩm & Media (Người bán)",
+    "answer": "Mỗi sản phẩm thuộc **1 ngành hàng** trong 10 ngành hàng nền, có 1 giá nguyên dương (VND), mô tả tối đa **5.000 ký tự**, bắt buộc ít nhất **1 ảnh/video** và tối đa **9 tệp** (trong đó tối đa **2 video**). Sản phẩm mới tạo ở trạng thái ẩn (`HIDDEN`) cho tới khi khởi tạo tồn kho hợp lệ."
+  },
+  {
+    "id": "t1-seller-logo",
+    "audience": "SELLER",
+    "patterns": [
+      "doi logo cua hang",
+      "cap nhat logo cua hang",
+      "cap nhat logo shop",
+      "tai logo cua hang",
+      "logo nguoi ban"
+    ],
+    "policyId": "06-quy-dinh-nguoi-ban#muc-1",
+    "title": "Ảnh đại diện & Logo cửa hàng",
+    "answer": "Ảnh đại diện (`avatar`) của tài khoản Người bán được **dùng chung làm logo cửa hàng**. Bạn chỉ cần cập nhật ảnh đại diện trong hồ sơ tài khoản, hệ thống không có mục tải logo riêng."
+  }
+]

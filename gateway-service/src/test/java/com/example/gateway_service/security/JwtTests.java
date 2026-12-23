@@ -100,7 +100,10 @@ class JwtTests {
 			"GET, /api/v1/products?categoryId=c1, product-service",
 			"GET, /api/v1/products/p1, product-service",
 			"GET, /api/v1/products/p1/related, product-service",
-			"GET, /api/v1/products/p1/reviews, product-service" })
+			"GET, /api/v1/products/p1/alternatives, product-service",
+			"GET, /api/v1/products/p1/reviews, product-service",
+			"GET, /api/v1/payments/webhooks/vnpay/ipn?vnp_TxnRef=abc123&vnp_Amount=5000000&vnp_SecureHash=deadbeef, payment-service",
+			"GET, /api/v1/payments/webhooks/vnpay/return?vnp_TxnRef=abc123&vnp_ResponseCode=00&vnp_SecureHash=deadbeef, payment-service" })
 	void publicEndpointsNeedNoToken(String method, String target, String service) {
 		HttpResponse<String> response = anonymous.send(method, target, method.equals("POST") ? "{}" : null,
 				"Content-Type", "application/json");
@@ -133,8 +136,12 @@ class JwtTests {
 			"GET, /api/v1/cart",
 			"POST, /api/v1/orders",
 			"GET, /api/v1/payments/p1",
+			"POST, /api/v1/payments/webhooks/vnpay/ipn",
+			"GET, /api/v1/payments/webhooks/vnpay/ipn/extra",
 			"GET, /api/v1/finance/wallet",
-			"GET, /api/v1/notifications" })
+			"GET, /api/v1/notifications",
+			"POST, /api/v1/assistant/chat",
+			"GET, /api/v1/assistant/sessions" })
 	void protectedRoutesNeedAToken(String method, String target) throws Exception {
 		HttpResponse<String> response = anonymous.send(method, target, method.equals("GET") ? null : "{}",
 				"Content-Type", "application/json", "X-Request-Id", "req-401");

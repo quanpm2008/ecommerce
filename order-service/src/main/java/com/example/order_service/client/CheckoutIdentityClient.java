@@ -9,9 +9,13 @@ import org.springframework.web.client.RestClientException;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Component
 public class CheckoutIdentityClient {
@@ -30,51 +34,57 @@ public class CheckoutIdentityClient {
 	public Eligibility eligibility(UUID customerId) {
 		Eligibility data = read(internal("/internal/v1/identity/customers/{id}/checkout-eligibility", customerId),
 				new ParameterizedTypeReference<Envelope<Eligibility>>() {});
-		if (!customerId.equals(data.userId()) || data.userStatus() == null || data.customerStatus() == null
-				|| data.paymentBlocked() == null || data.hasPhone() == null || data.addressCount() == null
-				|| data.addressCount() < 0 || data.canCheckout() == null || data.authzVersion() == null) {
+		validateEligibility(customerId, data);
+		return data;
+	}
+
+	public PreviewContext previewContext(UUID customerId) {
+		PreviewContext data = read(internal("/internal/v1/identity/customers/{id}/checkout-preview-context", customerId),
+				new ParameterizedTypeReference<Envelope<PreviewContext>>() {});
+		validateEligibility(customerId, data.eligibility());
+		Address address = data.defaultAddress();
+		if ((address != null) != (data.eligibility().addressCount() > 0)
+				|| address != null && (!Boolean.TRUE.equals(address.isDefault()) || !address.complete())) {
 			throw new Unavailable();
 		}
 		return data;
 	}
 
-	public boolean sellerIsSellable(UUID sellerId) {
-		List<SellerStatus> statuses = read(internal("/internal/v1/identity/sellers/status?ids={id}", sellerId),
+	private static void validateEligibility(UUID customerId, Eligibility data) {
+		if (data == null || !customerId.equals(data.userId()) || data.userStatus() == null || data.customerStatus() == null
+				|| data.paymentBlocked() == null || data.hasPhone() == null || data.addressCount() == null
+				|| data.addressCount() < 0 || data.canCheckout() == null || data.authzVersion() == null) {
+			throw new Unavailable();
+		}
+	}
+
+	public Map<UUID, Seller> sellableSellers(List<UUID> sellerIds) {
+		if (sellerIds.isEmpty()) {
+			return Map.of();
+		}
+		String ids = sellerIds.stream().map(UUID::toString).collect(Collectors.joining(","));
+		List<SellerStatus> statuses = read(internal("/internal/v1/identity/sellers/status?ids={ids}", ids),
 				new ParameterizedTypeReference<Envelope<List<SellerStatus>>>() {});
-		if (statuses.size() != 1 || statuses.getFirst() == null || !sellerId.equals(statuses.getFirst().sellerId())
-				|| statuses.getFirst().sellable() == null) {
+		var remaining = new HashSet<>(sellerIds);
+		var result = new HashMap<UUID, Seller>();
+		for (SellerStatus status : statuses) {
+			if (status == null || !remaining.remove(status.sellerId()) || status.sellable() == null) {
+				throw new Unavailable();
+			}
+			if (status.sellable()) {
+				if (status.sellerName() == null || status.sellerName().isBlank()) {
+					throw new Unavailable();
+				}
+				result.put(status.sellerId(), new Seller(status.sellerId(), status.sellerName()));
+			}
+		}
+		if (!remaining.isEmpty()) {
 			throw new Unavailable();
 		}
-		return statuses.getFirst().sellable();
+		return result;
 	}
 
-	public Address defaultAddress(String bearer) {
-		List<Address> addresses = read(identity.get().uri("/api/v1/identity/customers/me/addresses")
-				.headers(headers -> headers.setBearerAuth(bearer)),
-				new ParameterizedTypeReference<Envelope<List<Address>>>() {});
-		if (addresses.stream().anyMatch(address -> address == null || address.isDefault() == null)) {
-			throw new Unavailable();
-		}
-		List<Address> defaults = addresses.stream().filter(Address::isDefault).toList();
-		if (addresses.isEmpty()) {
-			return null;
-		}
-		if (defaults.size() != 1 || !defaults.getFirst().complete()) {
-			throw new Unavailable();
-		}
-		return defaults.getFirst();
-	}
-
-	public Seller seller(UUID sellerId) {
-		Seller seller = read(identity.get().uri("/api/v1/identity/sellers/{id}", sellerId),
-				new ParameterizedTypeReference<Envelope<Seller>>() {});
-		if (!sellerId.equals(seller.sellerId()) || seller.sellerName() == null || seller.sellerName().isBlank()) {
-			throw new Unavailable();
-		}
-		return seller;
-	}
-
-	private RestClient.RequestHeadersSpec<?> internal(String uri, UUID id) {
+	private RestClient.RequestHeadersSpec<?> internal(String uri, Object id) {
 		if (serviceToken.isBlank()) {
 			throw new Unavailable();
 		}
@@ -100,7 +110,10 @@ public class CheckoutIdentityClient {
 			Boolean hasPhone, Integer addressCount, Boolean canCheckout, Long authzVersion) {
 	}
 
-	private record SellerStatus(UUID sellerId, Boolean sellable) {
+	public record PreviewContext(Eligibility eligibility, Address defaultAddress) {
+	}
+
+	private record SellerStatus(UUID sellerId, Boolean sellable, String sellerName) {
 	}
 
 	public record Seller(UUID sellerId, String sellerName) {

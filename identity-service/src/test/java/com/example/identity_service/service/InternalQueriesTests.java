@@ -58,6 +58,8 @@ class InternalQueriesTests extends EndpointTestSupport {
 				.andExpect(jsonPath("$.data[*].sellable", contains(false, true, false)))
 				.andExpect(jsonPath("$.data[*].sellerRoleActive", contains(false, true, true)))
 				.andExpect(jsonPath("$.data[2].status").value("BANNED"))
+				.andExpect(jsonPath("$.data[1].sellerName").isNotEmpty())
+				.andExpect(jsonPath("$.data[2].sellerName").doesNotExist())
 				.andExpect(content().string(not(containsString("@example.test"))));
 	}
 
@@ -75,13 +77,22 @@ class InternalQueriesTests extends EndpointTestSupport {
 	void checkoutEligibilityNeedsPhoneAddressAndNoBan() throws Exception {
 		Session customer = customer();
 		String path = "/customers/" + customer.userId() + "/checkout-eligibility";
+		String preview = "/customers/" + customer.userId() + "/checkout-preview-context";
 
 		internal(HttpMethod.GET, path, null, ORDER_TOKEN, null).andExpect(status().isOk())
 				.andExpect(jsonPath("$.data.hasPhone").value(true))
 				.andExpect(jsonPath("$.data.addressCount").value(0))
 				.andExpect(jsonPath("$.data.canCheckout").value(false));
 
-		createAddress(customer);
+		internal(HttpMethod.GET, preview, null, ORDER_TOKEN, null).andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.eligibility.addressCount").value(0))
+				.andExpect(jsonPath("$.data.defaultAddress").doesNotExist());
+		String addressId = createAddress(customer);
+		internal(HttpMethod.GET, preview, null, ORDER_TOKEN, null).andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.eligibility.addressCount").value(1))
+				.andExpect(jsonPath("$.data.defaultAddress.addressId").value(addressId))
+				.andExpect(jsonPath("$.data.defaultAddress.isDefault").value(true))
+				.andExpect(jsonPath("$.data.defaultAddress.wardName").isNotEmpty());
 		internal(HttpMethod.GET, path, null, ORDER_TOKEN, null)
 				.andExpect(jsonPath("$.data.addressCount").value(1))
 				.andExpect(jsonPath("$.data.canCheckout").value(true))
@@ -93,6 +104,7 @@ class InternalQueriesTests extends EndpointTestSupport {
 				.andExpect(jsonPath("$.data.customerStatus").value("BANNED"))
 				.andExpect(jsonPath("$.data.paymentBlocked").value(true))
 				.andExpect(jsonPath("$.data.canCheckout").value(false));
+		internal(HttpMethod.GET, preview, null, ORDER_TOKEN, null).andExpect(status().isForbidden());
 
 		internal(HttpMethod.GET, "/customers/" + pendingSeller().userId() + "/checkout-eligibility", null,
 				ORDER_TOKEN, null).andExpect(status().isNotFound());
@@ -187,6 +199,29 @@ class InternalQueriesTests extends EndpointTestSupport {
 				.andExpect(status().isNotFound());
 		internal(HttpMethod.GET, path, null, ORDER_TOKEN, null)
 				.andExpect(status().isForbidden());
+	}
+
+	@Test
+	void sellerPublicSummariesReturnNamesInOrderWithoutPii() throws Exception {
+		Session first = approvedSeller();
+		Session second = pendingSeller();
+		UUID unknown = UUID.randomUUID();
+
+		internal(HttpMethod.GET, "/sellers/public?ids=" + second.userId() + "," + unknown + "," + first.userId()
+				+ "," + second.userId(), null, PRODUCT_TOKEN, null)
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data[*].sellerId", contains(second.userId().toString(), first.userId().toString())))
+				.andExpect(jsonPath("$.data[0].sellerName").isString())
+				.andExpect(jsonPath("$.data[1].sellerName").isString())
+				.andExpect(content().string(not(containsString("@example.test"))));
+
+		String tooMany = Stream.generate(UUID::randomUUID).limit(101).map(UUID::toString)
+				.collect(Collectors.joining(","));
+		internal(HttpMethod.GET, "/sellers/public?ids=" + tooMany, null, PRODUCT_TOKEN, null)
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error.details[0].field").value("ids"));
+		internal(HttpMethod.GET, "/sellers/public?ids=", null, PRODUCT_TOKEN, null)
+				.andExpect(status().isBadRequest());
 	}
 
 	private String createAddress(Session customer) throws Exception {

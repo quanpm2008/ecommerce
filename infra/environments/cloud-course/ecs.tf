@@ -225,6 +225,8 @@ resource "aws_ecs_task_definition" "application" {
   memory                   = var.enable_observability ? local.instrumented_task_memory[each.key] : each.value.memory
   task_role_arn            = aws_iam_role.task[each.key].arn
   execution_role_arn       = aws_iam_role.task_execution[each.key].arn
+  # Services may still run the previous revision (see ignore_changes below): keep it registered when this one replaces it.
+  skip_destroy = true
   runtime_platform {
     operating_system_family = "LINUX"
     cpu_architecture        = "X86_64"
@@ -328,5 +330,7 @@ resource "aws_ecs_service" "application" {
     registry_arn = aws_service_discovery_service.application[each.key].arn
   }
   depends_on = [aws_lb_listener_rule.maintenance, aws_lb_listener_rule.api, aws_lb_listener_rule.pay_get, aws_lb_listener_rule.pay_post, aws_lb_listener_rule.cloudfront_maintenance, aws_lb_listener_rule.cloudfront_api, aws_lb_listener_rule.cloudfront_pay_get, aws_lb_listener_rule.cloudfront_pay_post, aws_cloudfront_vpc_origin.edge, aws_apigatewayv2_vpc_link.edge, aws_apigatewayv2_stage.edge]
-  lifecycle { ignore_changes = [desired_count] }
+  # The backend CD (.github/workflows/deploy.yml) rolls out new images, so Terraform must not put a service back on its
+  # own revision. A changed task definition reaches the services through scripts/aws/deploy.py.
+  lifecycle { ignore_changes = [desired_count, task_definition] }
 }
