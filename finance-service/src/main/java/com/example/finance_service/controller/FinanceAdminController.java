@@ -113,8 +113,9 @@ class FinanceAdminController {
             var response = identity.seller(sellerId, bearer);
             var data = response == null ? null : response.data();
             if (data != null && data.user() != null && sellerId.equals(data.user().userId())
-                    && data.sellerProfile() != null && data.sellerProfile().sellerName() != null) {
-                return data.sellerProfile().sellerName();
+                    && data.sellerProfile() != null && sellerId.equals(data.sellerProfile().sellerId())
+                    && data.user().fullName() != null && !data.user().fullName().isBlank()) {
+                return data.user().fullName();
             }
         } catch (FeignException unavailable) {
             throw new Rejected(503, "SERVICE_UNAVAILABLE");

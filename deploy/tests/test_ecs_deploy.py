@@ -249,6 +249,28 @@ class DeployTests(unittest.TestCase):
         _, result = self.deploy(aws, "--dry-run", "--allow-migrations", migrations=("order-service",))
         self.assertNotIn("blocked", result)
 
+    def test_wallet_hotfix_requires_exact_service_release_and_digest(self):
+        for service, release, image in (
+            ("finance-service", cd.WALLET_RELEASE, f"ecr/finance-service@{DIGEST}"),
+            ("finance-service", "another-hotfix", cd.WALLET_IMAGE),
+            ("order-service", cd.WALLET_RELEASE, cd.WALLET_IMAGE),
+        ):
+            with self.subTest(service=service, release=release):
+                task = definition(service, release)
+                task["containerDefinitions"][0]["image"] = image
+                with self.assertRaises(cd.OperationError):
+                    cd.running_release(task, service)
+
+    def test_wallet_hotfix_compares_migrations_against_verified_base(self):
+        task = definition("finance-service", cd.WALLET_RELEASE)
+        task["containerDefinitions"][0]["image"] = cd.WALLET_IMAGE
+        old = cd.running_release(task, "finance-service")
+        self.assertTrue(cd.image_changed(old, cd.WALLET_BASE, "finance-service"))
+        with mock.patch.object(cd, "commit_known", return_value=True), \
+                mock.patch.object(cd, "git_diff", return_value=["V9__new.sql"]) as diff:
+            self.assertEqual(cd.migrations_between(old, NEW, "finance-service"), ["V9__new.sql"])
+            diff.assert_called_once_with(cd.WALLET_BASE, NEW, ["finance-service/src/main/resources/db/migration"])
+
     def test_service_list(self):
         aws = FakeAws()
         self.deploy(aws, "--services", "cart-service, discovery-service")
