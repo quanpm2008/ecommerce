@@ -17,6 +17,7 @@ It stops before changing anything when:
 revision carries that in two Docker labels, so nothing else has to remember it. The database is left as it is.
 
 --services redis-config applies only the Redis runtime settings to the current Identity and Product images.
+--services gateway-load-test deploys only Gateway without IP throttling. Use gateway-protected to restore it.
 It does not apply Terraform, and Terraform leaves the running revision alone (ignore_changes in ecs.tf). Other new environment
 variables, secrets or start scripts of a release are therefore not deployed here; the plan prints a warning when those
 files changed. They need a Terraform apply and scripts/aws/deploy.py.
@@ -319,8 +320,24 @@ def _redis_definition(definition: dict, service: str, release: str) -> dict:
     return result
 
 
+GATEWAY_MODES = ("gateway-load-test", "gateway-protected")
+
+
+def _gateway_profile(definition: dict, mode: str) -> None:
+    app = next(c for c in definition["containerDefinitions"] if c["name"] == "gateway-service")
+    env = {item["name"]: item["value"] for item in app["environment"]}
+    profiles = [p.strip() for p in env.get("SPRING_PROFILES_INCLUDE", "").split(",")
+                if p.strip() and p.strip() != "gateway-load-test"]
+    if mode == "gateway-load-test":
+        profiles.append(mode)
+    env["SPRING_PROFILES_INCLUDE"] = ",".join(profiles)
+    app["environment"] = [{"name": name, "value": value} for name, value in env.items()]
+
+
 def make_plan(aws, requested: str, release: str) -> list[dict]:
-    if requested not in ("changed", "all", "redis-config"):
+    if requested in GATEWAY_MODES:
+        names = ["gateway-service"]
+    elif requested not in ("changed", "all", "redis-config"):
         names = [s.strip() for s in requested.split(",") if s.strip()]
         unknown = sorted(set(names) - set(ORDER))
         require(bool(names) and not unknown, f"unknown services: {', '.join(unknown) or '(none given)'}")
@@ -340,7 +357,11 @@ def make_plan(aws, requested: str, release: str) -> list[dict]:
             picked = image_changed(old, release, service)
         else:
             picked = requested == "all" or service in names
-        if picked and old != release:
+        if picked and (old != release or requested in GATEWAY_MODES):
+            if requested in GATEWAY_MODES:
+                app = next(c for c in definition["containerDefinitions"] if c["name"] == service)
+                require({"name": "APP_ENVIRONMENT", "value": "cloud-course"} in app["environment"],
+                        "Gateway load test is limited to cloud-course")
             plan.append({"service": service, "previous": row["taskDefinition"], "definition": definition, "old": old,
                          "migrations": migrations_between(old, release, service)})
     return plan
@@ -422,6 +443,9 @@ def deploy(aws, args, result: dict) -> None:
     else:
         result["changes"] = [f"{item['service']}: {item['old'][:7]} → {args.release[:7]}" for item in plan]
         result["config_changed"] = print_plan(plan, args.release)
+        if args.services in GATEWAY_MODES:
+            result["changes"][0] += f" ({args.services})"
+            log(f"Gateway cloud-course: {args.services}")
     blocked = [item["service"] for item in plan if item["migrations"]]
     result["migrations"] = [m for item in plan for m in item["migrations"]]
     if args.dry_run:
@@ -445,6 +469,8 @@ def deploy(aws, args, result: dict) -> None:
                                           any("-javaagent:" in part for part in containers[name].get("command", [])))
                       for name in app_containers(item["definition"])}
             item["next"] = next_definition(item["definition"], images, args.release)
+            if args.services in GATEWAY_MODES:
+                _gateway_profile(item["next"], args.services)
 
     started = time.monotonic()
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -480,7 +506,7 @@ def parse_args(argv=None):
     parser.add_argument("--rollback", action="store_true", help="undo the last run; --release and --registry are not used")
     parser.add_argument("--release", default="", help="full commit SHA; its images are <registry>/<service>:sha-<7>")
     parser.add_argument("--registry", default="", help="ghcr.io/<owner>/<repo>")
-    parser.add_argument("--services", default="changed", help="changed (default), all, redis-config, or a comma-separated list")
+    parser.add_argument("--services", default="changed", help="changed, all, redis-config, gateway-load-test, gateway-protected, or a comma-separated list")
     parser.add_argument("--allow-migrations", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
     parser.add_argument("--api-origin", default=API_ORIGIN)
