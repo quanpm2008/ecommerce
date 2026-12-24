@@ -4,7 +4,7 @@ Quyết định vận hành 25/12/2026 cho thẻ sản phẩm công khai: tên h
 cửa hàng có thể trễ tối đa 60 giây (Redis); tồn hiển thị có thể trễ 5 giây
 (bộ nhớ Product). Vẫn kiểm tra G-06 trực tiếp, không dùng cache này để quyết
 định quyền bán, giá, tồn chi tiết hay giữ hàng. Khi Redis lỗi, lấy tên trực
-tiếp từ Identity. Xem [phạm vi triển khai](../plans/active/catalog-warmup.md).
+tiếp từ Identity. Xem [phạm vi triển khai](../plans/completed/catalog-warmup.md).
 
 Baseline: SAD v1.1 §7.1/D.1, được người dùng chấp nhận ngày 11/11/2026.
 

@@ -258,7 +258,7 @@ Target mới nhận tải tăng dần trong 60 giây. Không đổi số task t�
 
 Trước rollout kiểm tra quyền `MGET`, `GET`, `SET` của Product cho
 `ecommerce:product:seller-display:v1:*`, không mở rộng ACL Identity. Theo
-[kế hoạch](plans/active/catalog-warmup.md), chỉ lưu tên hiển thị tối đa 60 giây.
+[kế hoạch](plans/completed/catalog-warmup.md), chỉ lưu tên hiển thị tối đa 60 giây.
 Tồn kho trên thẻ dùng bộ nhớ Product 5 giây, không dùng Redis. Khi rollback
 cần khôi phục task cũ trước khi thu hồi quyền Redis.
 
