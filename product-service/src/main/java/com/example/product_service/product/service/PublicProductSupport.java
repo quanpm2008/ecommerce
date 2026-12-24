@@ -1,6 +1,7 @@
 package com.example.product_service.product.service;
 
 import com.example.product_service.client.identity.IdentityClientAdapter;
+import com.example.product_service.client.identity.SellerDisplayCache;
 import com.example.product_service.client.order.OrderInventoryClientAdapter;
 import com.example.product_service.common.RequestContextAsync;
 import com.example.product_service.media.service.S3MediaStorage;
@@ -36,6 +37,7 @@ public class PublicProductSupport {
     private final ProductRepository productRepository;
     private final ReviewService reviewService;
     private final IdentityClientAdapter identityClientAdapter;
+    private final SellerDisplayCache sellerDisplayCache;
     private final OrderInventoryClientAdapter orderInventoryClientAdapter;
     private final ProductValidator productValidator;
     private final S3MediaStorage s3MediaStorage;
@@ -76,6 +78,20 @@ public class PublicProductSupport {
      */
     public List<ProductCardResponse> loadOrderedProductCards(List<UUID> orderedIds) {
         return toProductCardResponses(loadOrderedProducts(orderedIds));
+    }
+
+    public java.util.Set<UUID> filterLiveSellableSellers(List<UUID> sellerIds) {
+        if (sellerIds == null || sellerIds.isEmpty()) {
+            return Collections.emptySet();
+        }
+        Map<UUID, Boolean> sellable = identityClientAdapter.getSellableMap(sellerIds);
+        return sellerIds.stream()
+                .filter(id -> Boolean.TRUE.equals(sellable.get(id)))
+                .collect(java.util.stream.Collectors.toSet());
+    }
+
+    public Map<UUID, String> getPublicCardSellerNames(List<UUID> sellerIds) {
+        return sellerDisplayCache.getPublicCardSellerNames(sellerIds);
     }
 
     public Map<UUID, Long> getCachedSoldCountMap() {
@@ -133,7 +149,7 @@ public class PublicProductSupport {
         CompletableFuture<Map<UUID, Integer>> availabilityFuture = RequestContextAsync.supplyAsync(
                 () -> orderInventoryClientAdapter.getCachedAvailabilityMap(productIds));
         CompletableFuture<Map<UUID, String>> sellerNamesFuture = RequestContextAsync.supplyAsync(
-                () -> identityClientAdapter.getSellerNames(sellerIds));
+                () -> sellerDisplayCache.getPublicCardSellerNames(sellerIds));
         CompletableFuture<Map<UUID, Long>> soldCountsFuture = RequestContextAsync.supplyAsync(
                 orderInventoryClientAdapter::getCachedSoldCountMap);
         Map<UUID, ReviewSummaryDto> reviewSummaries = reviewService.getProductReviewSummaries(productIds);
@@ -164,7 +180,7 @@ public class PublicProductSupport {
         List<UUID> sellerIds = selected.stream().map(Product::getSellerId).filter(Objects::nonNull).distinct().toList();
 
         CompletableFuture<Map<UUID, String>> sellerNamesFuture = RequestContextAsync.supplyAsync(
-                () -> identityClientAdapter.getSellerNames(sellerIds));
+                () -> sellerDisplayCache.getPublicCardSellerNames(sellerIds));
         CompletableFuture<Map<UUID, Long>> soldCountsFuture = RequestContextAsync.supplyAsync(
                 orderInventoryClientAdapter::getCachedSoldCountMap);
         Map<UUID, ReviewSummaryDto> reviewSummaries = reviewService.getProductReviewSummaries(selectedIds);

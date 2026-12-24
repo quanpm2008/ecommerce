@@ -3,6 +3,7 @@ package com.example.product_service.product.service;
 import com.example.product_service.category.entity.Category;
 import com.example.product_service.category.repository.CategoryRepository;
 import com.example.product_service.client.identity.IdentityClientAdapter;
+import com.example.product_service.client.identity.SellerDisplayCache;
 import com.example.product_service.common.AdminAuditTrail;
 import com.example.product_service.client.notification.NotificationClient;
 import com.example.product_service.client.order.OrderInventoryClientAdapter;
@@ -50,6 +51,7 @@ class ProductServiceImplTests {
     @Mock CategoryRepository categoryRepository;
     @Mock ReviewService reviewService;
     @Mock IdentityClientAdapter identityClientAdapter;
+    @Mock SellerDisplayCache sellerDisplayCache;
     @Mock OrderInventoryClientAdapter orderInventoryClientAdapter;
     @Mock NotificationClient notificationClient;
     @Mock ProductInventoryProvision inventoryProvision;
@@ -68,6 +70,7 @@ class ProductServiceImplTests {
                 productRepository,
                 reviewService,
                 identityClientAdapter,
+                sellerDisplayCache,
                 orderInventoryClientAdapter,
                 validator,
                 s3MediaStorage
@@ -141,7 +144,7 @@ class ProductServiceImplTests {
                 .thenReturn(new PageImpl<>(List.of(p1, p2), PageRequest.of(0, 20), 2));
         when(orderInventoryClientAdapter.getCachedAvailabilityMap(List.of(p1Id, p2Id)))
                 .thenReturn(Map.of(p1Id, 5, p2Id, 0));
-        when(identityClientAdapter.getSellerNames(List.of(sellerId)))
+        when(sellerDisplayCache.getPublicCardSellerNames(List.of(sellerId)))
                 .thenReturn(Map.of(sellerId, "Shop Batch"));
         when(reviewService.getProductReviewSummaries(List.of(p1Id, p2Id)))
                 .thenReturn(Map.of(
@@ -157,7 +160,7 @@ class ProductServiceImplTests {
         assertEquals("OUT_OF_STOCK", page.getData().get(1).getStockStatus());
 
         verify(reviewService, times(1)).getProductReviewSummaries(List.of(p1Id, p2Id));
-        verify(identityClientAdapter, times(1)).getSellerNames(List.of(sellerId));
+        verify(sellerDisplayCache, times(1)).getPublicCardSellerNames(List.of(sellerId));
         verify(reviewService, never()).getProductReviewSummary(any());
         verify(identityClientAdapter, never()).getSellerPublic(any());
     }
@@ -297,7 +300,8 @@ class ProductServiceImplTests {
                 .thenReturn(new PageImpl<>(List.of(outOfStock, inBand)));
         when(orderInventoryClientAdapter.getCachedAvailabilityMap(anyList()))
                 .thenReturn(Map.of(altInBandId, 3, altOutOfStockId, 0));
-        when(identityClientAdapter.getSellerNames(List.of(sellerId))).thenReturn(Map.of(sellerId, "Shop Audio"));
+        when(sellerDisplayCache.getPublicCardSellerNames(List.of(sellerId)))
+                .thenReturn(Map.of(sellerId, "Shop Audio"));
         when(reviewService.getProductReviewSummaries(anyList())).thenReturn(Map.of());
 
         var related = service.getRelatedProducts(sourceId, 8);

@@ -270,12 +270,7 @@ public class OpenSearchProductSearchGateway implements ProductSearchGateway {
             return Collections.emptyList();
         }
         Map<UUID, Long> soldCounts = orderInventoryClientAdapter.getCachedSoldCountMap();
-        return inStockDocs.stream()
-                .map(d -> toCardResponse(
-                        d,
-                        availabilityMap.getOrDefault(d.productId(), 0),
-                        soldCounts.getOrDefault(d.productId(), 0L)))
-                .toList();
+        return enrichCards(inStockDocs, soldCounts);
     }
 
     private SourceContext requireSellableSource(UUID productId) throws IOException {
@@ -285,7 +280,8 @@ public class OpenSearchProductSearchGateway implements ProductSearchGateway {
                 ProductSearchDocument.class);
         if (getResponse.found() && getResponse.source() != null) {
             ProductSearchDocument doc = getResponse.source();
-            if (!ProductStatus.SELLING.name().equals(doc.status()) || !doc.sellerSellable()) {
+            if (!ProductStatus.SELLING.name().equals(doc.status())
+                    || !publicProductSupport.filterLiveSellableSellers(List.of(doc.sellerId())).contains(doc.sellerId())) {
                 throw new ProductNotFoundException("Sản phẩm không còn bán hoặc không tồn tại: " + productId);
             }
             return new SourceContext(doc.productName(), doc.description(), doc.categoryId(), doc.priceVnd(), true);
@@ -427,17 +423,29 @@ public class OpenSearchProductSearchGateway implements ProductSearchGateway {
         if (docs.isEmpty()) {
             return Collections.emptyList();
         }
-        List<UUID> productIds = docs.stream().map(ProductSearchDocument::productId).toList();
+        List<UUID> sellerIds = docs.stream().map(ProductSearchDocument::sellerId).filter(Objects::nonNull).distinct().toList();
+        Set<UUID> liveSellableSellerIds = publicProductSupport.filterLiveSellableSellers(sellerIds);
+        List<ProductSearchDocument> liveDocs = docs.stream()
+                .filter(doc -> liveSellableSellerIds.contains(doc.sellerId()))
+                .toList();
+        if (liveDocs.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<UUID> productIds = liveDocs.stream().map(ProductSearchDocument::productId).toList();
         Map<UUID, Integer> availabilityMap = orderInventoryClientAdapter.getCachedAvailabilityMap(productIds);
-        return docs.stream()
+        Map<UUID, String> sellerNames = publicProductSupport.getPublicCardSellerNames(
+                liveSellableSellerIds.stream().toList());
+        return liveDocs.stream()
                 .map(doc -> toCardResponse(
                         doc,
                         availabilityMap.getOrDefault(doc.productId(), 0),
-                        soldCounts.getOrDefault(doc.productId(), 0L)))
+                        soldCounts.getOrDefault(doc.productId(), 0L),
+                        sellerNames.getOrDefault(doc.sellerId(), DEFAULT_SELLER_NAME)))
                 .toList();
     }
 
-    private ProductCardResponse toCardResponse(ProductSearchDocument doc, int availableQty, long soldCount) {
+    private ProductCardResponse toCardResponse(
+            ProductSearchDocument doc, int availableQty, long soldCount, String sellerName) {
         return ProductCardResponse.builder()
                 .productId(doc.productId())
                 .productName(doc.productName())
@@ -448,7 +456,7 @@ public class OpenSearchProductSearchGateway implements ProductSearchGateway {
                 .soldCount(soldCount)
                 .stockStatus(availableQty > 0 ? IN_STOCK : "OUT_OF_STOCK")
                 .sellerId(doc.sellerId())
-                .sellerName(doc.sellerName() != null ? doc.sellerName() : DEFAULT_SELLER_NAME)
+                .sellerName(sellerName)
                 .build();
     }
 
