@@ -23,7 +23,7 @@ on:
         description: Commit on main to deploy (empty = the latest)
         required: false
       services:
-        description: changed, all, or a comma-separated list (order-service,cart-service)
+        description: changed, all, comma-separated services, or redis-config (pin the running commit)
         default: changed
       dry_run:
         description: Only print the plan, change nothing
@@ -112,6 +112,7 @@ jobs:
         env:
           RELEASE: ${{ steps.release.outputs.sha }}
           SERVICES: ${{ inputs.services }}
+          REDIS_PRIMARY_ENDPOINT: ${{ vars.REDIS_PRIMARY_ENDPOINT }}
           ROLLBACK: ${{ inputs.rollback }}
           DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
           ALLOW_MIGRATIONS: ${{ inputs.allow_migrations && '--allow-migrations' || '' }}

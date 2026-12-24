@@ -260,7 +260,12 @@ export TF_VAR_redis_passwords
 
 Đặt `redis_credential_version=1` trong input riêng, tăng khi đổi mật khẩu;
 Terraform chỉ truyền giá trị tạm vào trường write-only. `unset TF_VAR_redis_passwords`
-ngay sau apply. Chạy quy trình release cấu hình ECS ở trên, không chỉ đổi image.
+ngay sau apply. Khi hai service đang chạy cùng commit đã hỗ trợ Redis, đặt biến
+GitHub Environment `production` tên `REDIS_PRIMARY_ENDPOINT` bằng DNS primary
+của nhóm `ecommerce-cloud-course-redis` (không kèm port). Chạy `deploy.yml` với
+`services=redis-config`, `commit` đúng SHA đang chạy, `dry_run=true` rồi `false`
+sau khi duyệt. Chế độ này chỉ cập nhật cấu hình Redis và entrypoint từ commit
+đó, giữ image, các biến khác và cơ chế rollback; không chạy migration mới.
 Kiểm tra cả hai task nhận host, TLS, đúng user và ARN của service mình.
 Gọi lại danh mục và địa giới, kiểm tra `CacheHits` trên CloudWatch; khi Redis
 không dùng được, hai API phải đọc PostgreSQL. Khi tắt, triển khai lại task
