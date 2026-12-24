@@ -30,8 +30,6 @@ decision into `docs/decisions/`; keep task-local choices in the plan.
 
 ## Active Plans
 
-- [Product capacity và Eureka drain](active/product-capacity.md): kiểm chứng P0 trên ECS, không thay đổi sizing Gateway.
-
 - [Gateway warm-up và cache hiển thị Catalog](active/catalog-warmup.md): kiểm tra và phát hành Product + Gateway trên Cloud Course.
 
 - [Tích hợp cổng thanh toán VNPay Sandbox (`payment-service`)](active/vnpay-sandbox-integration.md): hoàn tất Giai đoạn 0–4 phía Backend (`V11` + VNPay v2.1.0 adapter + IPN), `gateway-service` (public GET IPN) và Compose/env (`payment-service` **63/63 PASS**, `gateway-service` **307/307 PASS**, `compose.yaml` hợp lệ); giữ `active/` chờ Giai đoạn 5 E2E live trên tài khoản VNPay Sandbox của người dùng & kiểm tra Frontend.
@@ -41,6 +39,8 @@ decision into `docs/decisions/`; keep task-local choices in the plan.
 - [Triển khai AI Đợt 1 — Nâng cao Trải nghiệm Mua hàng (`product-service`)](active/ai-shopping-phase1.md): **Superseded** bởi [opensearch-product-search.md](completed/opensearch-product-search.md) (đã thay Hybrid Search bằng OpenSearch, gỡ `POST /api/v1/products/ai-search`).
 
 ## Completed Plans
+
+- [Product capacity và Eureka drain](completed/product-capacity.md): Product :22, hai task healthy, 172 kết nối không dành riêng; Gateway giữ nguyên sizing.
 
 - [Triển khai Cache ngắn cho `availability` (`product-service`)](completed/inventory-short-cache.md): đã hoàn thành và kiểm chứng (`27/27` tests pass, warm `GET /products` giảm từ `220–368 ms` xuống `49–66 ms`, `c=25` đạt `139,64 rps` / `0` lỗi, cold stampede `25` luồng gộp còn `1` call sang `order-service`).
 - [Thay thế Hybrid Search bằng OpenSearch (`product-service`)](completed/opensearch-product-search.md): đã hoàn thành và kiểm chứng trên nhánh `fea/product-service` (23/23 `product-service` test + 79/79 `JwtTests` pass sau `V10`, giảm độ trễ tìm kiếm từ ~1,0–1,2s xuống ~207,8–367,5 ms khi có kết quả và ~65,8 ms khi 0 kết quả).

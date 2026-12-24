@@ -1,10 +1,17 @@
 # Product capacity and discovery lifecycle
 
-2026-12-25 · Active
+2026-12-25 · Completed
 
 ## Outcome and scope
 
 Operator approved P0 after the 01:31–01:42 ICT incident: Product 2 vCPU/4 GiB, two minimum replicas, Hikari 15/5 with 3 s acquisition timeout, startup readiness, independent liveness, Eureka drain, CPU target 50%, 60 s out and 900 s in. Gateway scale-in 900 s only. No P1 sizing or load run. Preserve Gateway profile, 3-task maxima, maintenance state and operating lease. See [NFR](../../NFR.md) and [operator runbook](../../aws-cloudfront-runbook.md).
+
+## Verification
+
+- [PR 36](https://github.com/quanpm2008/ecommerce/pull/36) passed CI. The ECS circuit breaker rejected :21 before admission; [CD rolled back](https://github.com/quanpm2008/ecommerce/actions/runs/51650973752) to :20. Reproduced Spring's early pool startup with `CONNECTION_TIMEOUT`. [PR 37](https://github.com/quanpm2008/ecommerce/pull/37) uses canonical environment keys. Local PostgreSQL 16 with the AWS base schema and pgvector: Hikari 15/5/3000, both probes UP, GET categories 200 after SIGTERM, graceful shutdown after 65 s.
+- [CI](https://github.com/quanpm2008/ecommerce/actions/runs/51652201800), [build](https://github.com/quanpm2008/ecommerce/actions/runs/51653124067), [plan](https://github.com/quanpm2008/ecommerce/actions/runs/51653957112) and [CD](https://github.com/quanpm2008/ecommerce/actions/runs/51654214844) passed for the corrected release. Product :22 (`c715de1`), no migrations. CloudWatch: both tasks measured 181 − 3 − 2 − 4 = 172 nonreserved slots and announced UP after warm-up at 02:39:30 and 02:44:13 ICT.
+- Applied the four reviewed tracking policies and Product minimum under the environment lock. Readback matched targets and cooldowns. At 02:44 ICT both Product tasks were HEALTHY, Gateway remained :20. Six public catalog reads returned 200. No forced AWS scale-in or load benchmark.
+- Focused results: lifecycle 4/4, Terraform 21/21, CD 30/30. Operator tools 54/55: unrelated digest fixture still includes payment-simulator in a ten-service map.
 
 ## Gates and recovery
 
