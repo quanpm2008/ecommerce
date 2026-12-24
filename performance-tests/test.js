@@ -1,13 +1,16 @@
 import { sleep } from 'k6';
 import execution from 'k6/execution';
 import {
-  validateTarget, simulatorReady, login, inventory, prepareQuote, browse, account, cartWrite, current,
+  usesSimulator, validateTarget, simulatorReady, login, inventory, prepareQuote, browse, account, cartWrite, current,
   purchase, racePurchase, duplicatePurchase, verifyInventoryAfterRace, journey,
 } from './flows.js';
 
 const scenario = __ENV.SCENARIO || 'baseline';
 const fixture = JSON.parse(open(__ENV.FIXTURES_FILE || './results/fixtures.json'));
 if (!['baseline', 'mixed', 'stress', 'concurrency'].includes(scenario)) throw new Error('Unknown SCENARIO.');
+if (!usesSimulator && scenario === 'concurrency') {
+  throw new Error('Concurrency requires the local Payment Simulator to complete checkout and verify inventory.');
+}
 
 function positiveInteger(value, fallback, name) {
   const result = Number(value ?? fallback);
@@ -70,7 +73,10 @@ const thresholds = {
   business_completed: [strict ? 'rate==1' : 'rate>=0.99'],
   business_successes: ['count>0'],
 };
-for (const name of ['browse', 'account', 'cart', 'purchase_success', 'purchase_failure', 'race', 'duplicate']) {
+const journeys = usesSimulator
+  ? ['browse', 'account', 'cart', 'purchase_success', 'purchase_failure', 'race', 'duplicate']
+  : ['browse', 'account', 'cart', 'checkout_preview'];
+for (const name of journeys) {
   thresholds[`http_reqs{phase:measure,journey:${name}}`] = ['count>=0'];
   thresholds[`business_successes{journey:${name}}`] = ['count>=0'];
   thresholds[`business_completed{journey:${name}}`] = ['rate>=0'];
@@ -86,11 +92,12 @@ const nfr = { categories: 100, catalog: 100, search: 100, product_detail: 100, p
   checkout_current: 120, poll_link: 120, poll_outcome: 120, payment_read: 120, order_detail: 120 };
 
 for (const [name, limit] of Object.entries(diagnostic)) {
+  if (!usesSimulator && ['pay', 'poll_link', 'poll_outcome', 'payment_read', 'order_detail'].includes(name)) continue;
   // Empty submetrics are visible in the summary. Business counters independently require real completed journeys.
   thresholds[`api_latency{name:${name}}`] = [`p(95)<${__ENV.NFR_THRESHOLDS === '1' ? (nfr[name] || limit) : limit}`];
 }
 // Report simulator ACK and idempotent replay latency independently of the provider webhook NFR.
-for (const name of ['simulator_confirm', 'confirm_replay', 'pay_duplicate']) {
+for (const name of usesSimulator ? ['simulator_confirm', 'confirm_replay', 'pay_duplicate'] : []) {
   thresholds[`api_latency{name:${name}}`] = ['p(95)>=0'];
 }
 for (const { label } of loadStages.filter((stage) => stage.label.startsWith('hold-'))) {
@@ -98,14 +105,19 @@ for (const { label } of loadStages.filter((stage) => stage.label.startsWith('hol
   thresholds[`http_req_duration{phase:measure,stage:${label}}`] = ['p(95)>=0'];
   thresholds[`http_req_failed{phase:measure,stage:${label}}`] = [__ENV.NFR_THRESHOLDS === '1' ? 'rate<0.001' : 'rate<0.01'];
   thresholds[`business_completed{stage:${label}}`] = ['rate>=0.99'];
-  thresholds[`checkout_link_ready{stage:${label}}`] = ['p(95)>=0'];
-  thresholds[`checkout_outcome_visible{stage:${label}}`] = ['p(95)>=0'];
-  for (const name of ['product_detail', 'preview', 'pay']) {
+  if (usesSimulator) {
+    thresholds[`checkout_link_ready{stage:${label}}`] = ['p(95)>=0'];
+    thresholds[`checkout_outcome_visible{stage:${label}}`] = ['p(95)>=0'];
+  }
+  for (const name of usesSimulator ? ['product_detail', 'preview', 'pay'] : ['product_detail', 'preview']) {
     const limit = __ENV.NFR_THRESHOLDS === '1' ? nfr[name] : diagnostic[name];
     thresholds[`api_latency{name:${name},stage:${label}}`] = [`p(95)<${limit}`];
   }
 }
-if (scenario === 'baseline') {
+if (!usesSimulator) {
+  thresholds['business_successes{journey:checkout_preview}'] = ['count>0'];
+  thresholds['business_completed{journey:checkout_preview}'] = [strict ? 'rate==1' : 'rate>=0.99'];
+} else if (scenario === 'baseline') {
   thresholds['business_successes{journey:purchase_success}'] = ['count>0'];
   thresholds['business_successes{journey:purchase_failure}'] = ['count>0'];
 } else if (scenario === 'concurrency') {
@@ -134,14 +146,14 @@ export function setup() {
       || !fixture.products?.length || new Set(fixture.customers.map((customer) => customer.email)).size !== fixture.customers.length) {
     throw new Error(`Need TEST_PASSWORD, ${vus} distinct fixture customers and catalog products.`);
   }
-  simulatorReady();
+  if (usesSimulator) simulatorReady();
   const customers = fixture.customers.slice(0, vus).map((customer) => ({ ...customer,
     token: login(customer.email, 'CUSTOMER', __ENV.TEST_PASSWORD) }));
   for (const customer of customers) {
     if (current(customer, 'setup') !== null) throw new Error('Fixture customer has a pending checkout. Resolve it on QA before rerunning.');
   }
   const data = { customers, products: fixture.products };
-  if (scenario === 'concurrency' || (scenario === 'baseline' && vus === 1)) {
+  if (usesSimulator && (scenario === 'concurrency' || (scenario === 'baseline' && vus === 1))) {
     data.sellerToken = login(fixture.sellerEmail, 'SELLER', __ENV.TEST_PASSWORD);
   }
   if (scenario === 'concurrency') {
@@ -165,10 +177,11 @@ export default function (data) {
   const iteration = execution.scenario.iterationInTest;
   const product = data.products[iteration % data.products.length];
   if (scenario === 'baseline') {
-    const step = execution.vu.iterationInScenario % 6;
+    const step = execution.vu.iterationInScenario % (usesSimulator ? 6 : 4);
     if (step === 0) journey('browse', () => browse(product));
     else if (step === 1) journey('account', () => account(customer));
     else if (step === 2) journey('cart', () => cartWrite(customer, product));
+    else if (!usesSimulator) journey('checkout_preview', () => prepareQuote(customer, product));
     else if (step === 3) journey('purchase_success', () => purchase(customer, product, 'CART', 'SUCCESS', data.sellerToken));
     else if (step === 4) journey('purchase_failure', () => purchase(customer, product, 'CART', 'FAILED', data.sellerToken));
     else journey('purchase_success', () => purchase(customer, product, 'BUY_NOW', 'SUCCESS', data.sellerToken));
@@ -180,6 +193,7 @@ export default function (data) {
     if (pick < 70) journey('browse', () => browse(product), stage);
     else if (pick < 85) journey('account', () => account(customer), stage);
     else if (pick < 95) journey('cart', () => cartWrite(customer, product), stage);
+    else if (!usesSimulator) journey('checkout_preview', () => prepareQuote(customer, product), stage);
     else {
       const failed = Math.floor(iteration / 100) % 4 === 3 && pick === 99;
       journey(failed ? 'purchase_failure' : 'purchase_success', () => purchase(customer, product,

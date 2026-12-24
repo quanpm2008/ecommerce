@@ -82,21 +82,24 @@ k6 run -e SCENARIO=stress -e VUS=50 -e DURATION=20s -e RAMP_DURATION=5s .\perfor
 
 Sau khi hoàn tất, dừng đúng project QA (`docker compose -p ecommerce-load -f compose.yaml -f compose.load.yaml stop`). Volume test được giữ để đối chiếu và tái sử dụng. Bỏ biến môi trường chứa mật khẩu/token sau phiên làm việc.
 
-## 3. AWS ECS/Fargate — dùng chung bộ script
+## 3. AWS ECS/Fargate
 
-Từ máy chạy k6 có kết nối tới Gateway và Payment Simulator của **staging được phép tạo giao dịch thử**, đặt cùng các biến như bước local và thay:
+AWS Cloud Course uses [VNPay Sandbox](../docs/decisions/0006-vnpay-sandbox-payment-gateway.md). On AWS, Baseline, Mixed and Stress cover Catalog, Account, Cart and Checkout Preview. Preview accounts for 5% of Mixed/Stress journeys and checks the item, address, quote and totals. Automated Pay and Concurrency run locally with Payment Simulator.
 
 ```powershell
 $env:TEST_ENV = 'aws-test'
 $env:BASE_URL = 'https://d3ovydgp2s4zbn.cloudfront.net'
-$env:SIMULATOR_URL = 'https://d3ovydgp2s4zbn.cloudfront.net'
-# ALLOW_TEST_WRITES, ADMIN_EMAIL, ADMIN_PASSWORD, TEST_PASSWORD từ phiên test đã phê duyệt.
-# Tạo manifest mới bằng prepare.py với dữ liệu và tài khoản của staging.
+$env:ALLOW_TEST_WRITES = '1'
+$env:FIXTURES_FILE = (Resolve-Path "$resultDir/fixtures.json").Path
+$env:K6_WEB_DASHBOARD = 'true'
+$env:K6_WEB_DASHBOARD_EXPORT = "$resultDir/mixed-aws-preview.html"
+k6 run -e SCENARIO=mixed --summary-export "$resultDir/mixed-aws-preview.json" .\performance-tests\test.js
 ```
 
-`https://d3ovydgp2s4zbn.cloudfront.net` là Gateway mặc định khi `TEST_ENV=aws-test`; mặc định Simulator sử dụng cùng origin, có thể ghi đè `BASE_URL` và `SIMULATOR_URL` cho staging khác. Đã kiểm tra GET `/api/v1/categories` và `/api/v1/products?size=1` trả HTTP 200 JSON, `/api/v1/cart` trả 401 khi thiếu token. Cả hai API công khai có `X-Cache: Miss from cloudfront` và `Cache-Control: no-store` trong lần kiểm tra. GET `/pay/<token-không-tồn-tại>` trả HTTP 404 HTML với nội dung “Không tìm thấy phiên thanh toán giả lập”, khớp renderer Simulator trong source. `/__sim/health` trên CloudFront trả 404; đây là route điều khiển riêng. Bước preflight AWS kiểm tra chữ ký trang `/pay/` an toàn với token ngẫu nhiên, còn Local vẫn kiểm tra `/__sim/health`. Khi thực hiện Pay, script kiểm tra link thật thuộc chính xác origin Simulator trước khi gửi Confirm.
+Reuse an AWS fixture with the matching Gateway origin, sufficient stock and customers, and its original `TEST_PASSWORD`. For a new fixture, run `prepare.py` with the staging admin credentials. `SIMULATOR_URL` is only used locally.
 
-Bắt đầu bằng baseline trước khi tăng tải. `ALLOW_AWS_STRESS=1` bắt buộc cho Stress hoặc hơn 50 VUs trên AWS và chỉ đặt sau khi lượt tải đó được phê duyệt. Không dùng fixture local cho AWS; script xác minh origin Gateway/Simulator và manifest trước khi thực hiện ghi, kiểm tra link payment thuộc Simulator đã khai báo trước khi xác nhận. Cấu hình staging cần cho phép chuẩn bị số tài khoản dự kiến, có Simulator riêng, DB test và hàng đợi checkout hoạt động. Nếu đã có fixture, dùng manifest staging tương ứng với mật khẩu test; hạn chế rate limit theo IP có thể cần cấu hình được duyệt hoặc workload nhiều nguồn phát tải. Không bỏ qua 429 hay giả mạo header IP để tăng throughput. Chạy k6 trên máy riêng (hoặc runner trong VPC khi Gateway private) để CPU/RAM của máy tạo tải không tranh với ECS service. Không cần triển khai controller đo tải, CloudWatch exporter hoặc hạ tầng Grafana bổ sung chỉ để chạy bộ này.
+Run Baseline before increasing load. Stress or more than 50 VUs still requires specific approval and `ALLOW_AWS_STRESS=1`. Compare totals with AWS runs of the same workload because Checkout Preview uses fewer requests than a completed payment journey.
+
 
 ## 4. Đọc kết quả và khoanh vùng nghẽn
 

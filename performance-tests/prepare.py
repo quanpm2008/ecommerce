@@ -25,11 +25,11 @@ def required(name):
     return value
 
 
-def test_origin(name, environment, fallback=None):
+def test_origin(name, environment):
     if name == "BASE_URL" and environment == "aws-test":
         value = os.environ.get(name) or "https://d3ovydgp2s4zbn.cloudfront.net"
     else:
-        value = os.environ.get(name) or fallback or required(name)
+        value = required(name)
     value = value.rstrip("/")
     if environment == "local":
         valid = re.fullmatch(r"http://(?:localhost|127\.0\.0\.1):\d{1,5}", value) and not value.endswith(":8081")
@@ -55,7 +55,7 @@ def main():
     if environment not in ("local", "aws-test") or required("ALLOW_TEST_WRITES") != "1":
         raise SystemExit("Fixture preparation requires an explicitly authorized isolated test environment.")
     base = test_origin("BASE_URL", environment)
-    simulator = test_origin("SIMULATOR_URL", environment, base if environment == "aws-test" else None)
+    simulator = test_origin("SIMULATOR_URL", environment) if environment == "local" else base
     if environment == "local" and base == simulator:
         raise SystemExit("Local Gateway and Payment Simulator must have distinct ports.")
     password = required("TEST_PASSWORD")
@@ -122,18 +122,6 @@ def main():
     if environment == "local":
         if call("GET", simulator + "/__sim/health").get("status") != "UP":
             raise RuntimeError("Payment Simulator is not ready.")
-    else:
-        # CloudFront only needs to expose the customer payment routes, not /__sim/*.
-        probe_url = simulator + "/pay/perf-probe-" + uuid.uuid4().hex
-        try:
-            probe = opener.open(Request(probe_url, method="GET"), timeout=15)
-        except HTTPError as exc:
-            probe = exc
-        with probe:
-            page = probe.read().decode("utf-8", errors="replace")
-            if (probe.status != 404 or "text/html" not in probe.headers.get("Content-Type", "")
-                    or "Không tìm thấy phiên thanh toán giả lập" not in page):
-                raise RuntimeError("The configured public origin did not render the expected Simulator page.")
     categories = call("GET", "/categories")
     province = call("GET", "/identity/regions/provinces")[0]["code"]
     ward = call("GET", f"/identity/regions/provinces/{quote(province)}/wards")[0]["code"]

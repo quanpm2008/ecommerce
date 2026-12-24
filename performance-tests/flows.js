@@ -4,10 +4,10 @@ import execution from 'k6/execution';
 import { Counter, Rate, Trend } from 'k6/metrics';
 
 export const environment = __ENV.TEST_ENV || 'local';
+export const usesSimulator = environment === 'local';
 const defaultBase = environment === 'aws-test' ? 'https://d3ovydgp2s4zbn.cloudfront.net' : '';
 export const base = (__ENV.BASE_URL || defaultBase).replace(/\/+$/, '');
-const defaultSimulator = environment === 'aws-test' ? base : '';
-export const simulator = (__ENV.SIMULATOR_URL || defaultSimulator).replace(/\/+$/, '');
+export const simulator = (__ENV.SIMULATOR_URL || '').replace(/\/+$/, '');
 const runId = `perf-${Date.now()}`;
 let activeJourney = 'preparation';
 let activeStage = 'setup';
@@ -33,9 +33,9 @@ export function validateTarget(fixture) {
   const remote = /^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?$/;
   const validOrigin = environment === 'local' ? local : remote;
   if (!['local', 'aws-test'].includes(environment) || __ENV.ALLOW_TEST_WRITES !== '1'
-      || !validOrigin.test(base) || !validOrigin.test(simulator)
-      || (environment === 'local' && (base.endsWith(':8081') || base === simulator))
-      || fixture.environment !== environment || fixture.baseUrl !== base || fixture.simulatorUrl !== simulator) {
+      || !validOrigin.test(base) || fixture.environment !== environment || fixture.baseUrl !== base
+      || (usesSimulator && (!local.test(simulator) || base.endsWith(':8081')
+        || base === simulator || fixture.simulatorUrl !== simulator))) {
     throw new Error('Use an authorized isolated QA target and a fixture manifest belonging to that exact target.');
   }
 }
@@ -91,19 +91,8 @@ export function login(email, accountType, password) {
 }
 
 export function simulatorReady() {
-  if (environment === 'local') {
-    const res = call('simulator_health', 'GET', '/__sim/health', { phase: 'setup', origin: simulator });
-    requireCheck('simulator: PostgreSQL QA is ready', res.body.status === 'UP' && res.body.storage === 'postgres', 'setup');
-    return;
-  }
-  // Public CloudFront exposes only customer payment paths, not the simulator control API.
-  const probe = http.get(`${simulator}/pay/perf-probe-${crypto.randomUUID()}`, {
-    tags: { name: 'simulator_public_probe', phase: 'setup' }, redirects: 0, timeout: '8s',
-    responseCallback: http.expectedStatuses(404),
-  });
-  requireCheck('simulator: public payment route renders the expected simulator page', probe.status === 404
-    && String(probe.headers['Content-Type'] || '').includes('text/html')
-    && typeof probe.body === 'string' && probe.body.includes('Không tìm thấy phiên thanh toán giả lập'), 'setup');
+  const res = call('simulator_health', 'GET', '/__sim/health', { phase: 'setup', origin: simulator });
+  requireCheck('simulator: PostgreSQL QA is ready', res.body.status === 'UP' && res.body.storage === 'postgres', 'setup');
 }
 
 export function inventory(token, product, phase = 'verify') {
