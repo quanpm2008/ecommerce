@@ -10,8 +10,13 @@ là `.terraform/operator-vnpay/vnpay.tfvars.json` kèm profile CloudFront.
 Trước VNPay, cấu hình cũ dùng
 `WORK="$PWD/infra/environments/cloud-course/.terraform/operator-limits.dELu9H"`
 từ thư mục gốc repo. Input là `checkout.tfvars.json` kèm profile CloudFront.
-Giới hạn demo theo IP mỗi instance: Gateway 600 yêu cầu nhạy cảm/phút và
-60.000 yêu cầu thường/phút; Identity 300 đăng ký/giờ và 600 đăng nhập/phút.
+Ở chế độ có bảo vệ, Gateway giới hạn 600 yêu cầu nhạy cảm/phút và 60.000 yêu cầu
+thường/phút theo IP mỗi instance. Để kiểm thử tải Cloud Course, chạy `deploy.yml`
+với `services=gateway-load-test` và SHA đã build hỗ trợ profile này. Toàn bộ IP
+đều không bị Gateway giới hạn ở cả hai nhóm cho tới khi chạy `gateway-protected`
+với SHA Gateway hiện hành. Chạy dry run trước cả hai thao tác. Deploy image thông
+thường giữ nguyên profile. JWT, giới hạn body, Identity (300 đăng ký/giờ và 600
+đăng nhập/phút) và Assistant vẫn áp dụng. Không dùng để nghiệm thu NFR-SCAL-03.
 Sau khi đổi task definition Order, `lifecycle stop` vẫn dùng được nhưng **phải
 deploy release mới trước lần start tiếp theo**. Không sửa proof bất biến của
 `74bc8122` để bỏ qua kiểm tra task definition.

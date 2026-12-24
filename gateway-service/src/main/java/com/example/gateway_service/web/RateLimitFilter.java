@@ -14,6 +14,7 @@ import com.example.gateway_service.error.ErrorWriter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Profile;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpHeaders;
@@ -41,6 +42,7 @@ import reactor.core.publisher.Mono;
  * limit is up to N times the configured one (SAD C.5; no shared store, REQ-ENG-010).
  */
 @Component
+@Profile("!gateway-load-test")
 @Order(Ordered.HIGHEST_PRECEDENCE + 4)
 class RateLimitFilter implements WebFilter {
 

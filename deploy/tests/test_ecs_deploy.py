@@ -141,6 +141,27 @@ class DeployTests(unittest.TestCase):
         self.assertIn("requires the running commit", self.output)
         self.assertEqual(aws.updates, [])
 
+    def test_gateway_load_test_and_restore_on_same_image(self):
+        aws = FakeAws()
+        service = "gateway-service"
+        app = aws.definitions[aws.running[service]]["containerDefinitions"][0]
+        app["environment"].extend([{"name": "APP_ENVIRONMENT", "value": "cloud-course"},
+                                   {"name": "SPRING_PROFILES_INCLUDE", "value": "observability-json"}])
+        for mode, profiles in [("gateway-load-test", "observability-json,gateway-load-test"),
+                               ("gateway-protected", "observability-json")]:
+            code, result = self.deploy(aws, "--services", mode)
+            self.assertEqual((code, result["services"]), (0, [service]))
+            updated = aws.definitions[aws.running[service]]["containerDefinitions"][0]
+            env = {e["name"]: e["value"] for e in updated["environment"]}
+            self.assertEqual(env["SPRING_PROFILES_INCLUDE"], profiles)
+            self.assertEqual(env["APP_RELEASE"], NEW)
+
+    def test_gateway_load_test_rejects_other_environments(self):
+        aws = FakeAws()
+        code, _ = self.deploy(aws, "--services", "gateway-load-test")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(aws.updates, [])
+
     def test_updates_only_changed_services_gateway_last(self):
         aws = FakeAws()
         code, result = self.deploy(aws)
