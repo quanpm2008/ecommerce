@@ -322,6 +322,41 @@ def _redis_definition(definition: dict, service: str, release: str) -> dict:
 
 
 GATEWAY_MODES = ("gateway-load-test", "gateway-protected")
+PRODUCT_CAPACITY = "product-capacity"
+PRODUCT_CAPACITY_ENV = {
+    "PRODUCT_WARMUP_ENABLED": "true",
+    "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE": "15",
+    "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE": "5",
+    "SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT": "3000",
+    "PRODUCT_DB_REQUIRED_SLOTS": "150",
+}
+
+
+def _product_capacity_definition(definition: dict) -> dict:
+    app = next(c for c in definition["containerDefinitions"] if c["name"] == "product-service")
+    env = {item["name"]: item["value"] for item in app["environment"]}
+    require(env.get("APP_ENVIRONMENT") == "cloud-course", "product-capacity is limited to cloud-course")
+    require((definition.get("cpu"), definition.get("memory")) == ("512", "3072"),
+            "product-capacity requires the existing 0.5 vCPU / 3 GiB Product task")
+    sidecars = [c for c in definition["containerDefinitions"] if c is not app]
+    require({c["name"] for c in sidecars} == {"cwagent", "otel-sanitizer"} and len(sidecars) == 2
+            and all(c.get("memory") == 512 for c in sidecars),
+            "product-capacity requires exactly two unchanged 512 MiB sidecars")
+    require(app.get("memory") == 2048 and app.get("stopTimeout") == 60 and
+            app.get("healthCheck", {}).get("command") == ["CMD-SHELL", "curl -fsS http://127.0.0.1:8087/actuator/health || exit 1"],
+            "unexpected Product memory, stop timeout or health check")
+    result = next_definition(definition, {}, "")
+    product = next(c for c in result["containerDefinitions"] if c["name"] == "product-service")
+    product["memory"] = 3072
+    product["stopTimeout"] = 120
+    product["healthCheck"]["command"] = ["CMD-SHELL", "curl -fsS http://127.0.0.1:8087/actuator/health/liveness || exit 1"]
+    env.update(PRODUCT_CAPACITY_ENV)
+    product["environment"] = [{"name": name, "value": value} for name, value in env.items()]
+    result["cpu"] = "2048"
+    result["memory"] = "4096"
+    return result
+
+
 CATALOG_WARMUP = {
     "product-service": {"PRODUCT_INVENTORY_CACHE_ENABLED": "true", "PRODUCT_INVENTORY_CACHE_TTL_MS": "5000",
                         "PRODUCT_INVENTORY_CACHE_INCLUDE_DETAIL": "false"},
@@ -345,7 +380,7 @@ def make_plan(aws, requested: str, release: str) -> list[dict]:
         names = ["gateway-service"]
     elif requested == "catalog-warmup":
         names = list(CATALOG_WARMUP)
-    elif requested not in ("changed", "all", "redis-config"):
+    elif requested not in ("changed", "all", "redis-config", PRODUCT_CAPACITY):
         names = [s.strip() for s in requested.split(",") if s.strip()]
         unknown = sorted(set(names) - set(ORDER))
         require(bool(names) and not unknown, f"unknown services: {', '.join(unknown) or '(none given)'}")
@@ -360,6 +395,15 @@ def make_plan(aws, requested: str, release: str) -> list[dict]:
                 require(old == release, f"{service}: redis-config requires the running commit {old}")
                 plan.append({"service": service, "previous": row["taskDefinition"], "definition": definition,
                              "old": old, "migrations": [], "next": _redis_definition(definition, service, release)})
+            continue
+        if requested == PRODUCT_CAPACITY:
+            if service == "product-service":
+                next_definition_for_capacity = _product_capacity_definition(definition)
+                log("Product cloud-course capacity: task 2048 CPU/4096 MiB, app 3072 MiB, two 512 MiB sidecars, "
+                    f"liveness probe, stopTimeout=120, {PRODUCT_CAPACITY_ENV}")
+                plan.append({"service": service, "previous": row["taskDefinition"], "definition": definition,
+                             "old": old, "migrations": migrations_between(old, release, service),
+                             "next": next_definition_for_capacity})
             continue
         if requested == "changed":
             picked = image_changed(old, release, service)
@@ -465,6 +509,8 @@ def deploy(aws, args, result: dict) -> None:
         if args.services in GATEWAY_MODES:
             result["changes"][0] += f" ({args.services})"
             log(f"Gateway cloud-course: {args.services}")
+        elif args.services == PRODUCT_CAPACITY:
+            result["changes"][0] += " (task CPU 2048, memory 4096 MiB; app 3072 MiB)"
     blocked = [item["service"] for item in plan if item["migrations"]]
     result["migrations"] = [m for item in plan for m in item["migrations"]]
     if args.dry_run:
@@ -487,7 +533,7 @@ def deploy(aws, args, result: dict) -> None:
             images = {name: publish_image(aws, args.registry, name, args.release,
                                           any("-javaagent:" in part for part in containers[name].get("command", [])))
                       for name in app_containers(item["definition"])}
-            item["next"] = next_definition(item["definition"], images, args.release)
+            item["next"] = next_definition(item.get("next", item["definition"]), images, args.release)
             if args.services == "catalog-warmup":
                 app = next(c for c in item["next"]["containerDefinitions"] if c["name"] == item["service"])
                 env = {e["name"]: e["value"] for e in app["environment"]}
@@ -532,7 +578,7 @@ def parse_args(argv=None):
     parser.add_argument("--rollback", action="store_true", help="undo the last run; --release and --registry are not used")
     parser.add_argument("--release", default="", help="full commit SHA; its images are <registry>/<service>:sha-<7>")
     parser.add_argument("--registry", default="", help="ghcr.io/<owner>/<repo>")
-    parser.add_argument("--services", default="changed", help="changed, all, redis-config, catalog-warmup, gateway-load-test, gateway-protected, or a comma-separated list")
+    parser.add_argument("--services", default="changed", help="changed, all, redis-config, catalog-warmup, product-capacity, gateway-load-test, gateway-protected, or a comma-separated list")
     parser.add_argument("--allow-migrations", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
     parser.add_argument("--api-origin", default=API_ORIGIN)

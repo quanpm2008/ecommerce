@@ -209,7 +209,9 @@ def run_migration_startup(aws, o, evdir, key, timeout):
     try:
         if role is not None:
             run_bootstrap(aws, o, evdir, timeout, "grant", role)
-        arn = start_task(aws, o, o["ecs"]["task_definition_arns"][key], key, service_key=key)
+        # One-off writers run while discovery and all peer services are stopped.
+        environment = {"PRODUCT_WARMUP_ENABLED": "false"} if key == "product-service" else None
+        arn = start_task(aws, o, o["ecs"]["task_definition_arns"][key], key, environment, service_key=key)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             rows = aws.json(["ecs", "describe-tasks", "--cluster", o["ecs"]["cluster_arn"], "--tasks", arn]).get("tasks", [])
@@ -250,7 +252,7 @@ def deploy_services(aws, o, timeout):
     order = ("discovery-service", "identity-service", "product-service", "cart-service", "order-service", "payment-service", "finance-service", "notification-service", "assistant-service", "gateway-service")
     for key in order:
         name, taskdef = o["ecs"]["service_names"][key], o["ecs"]["task_definition_arns"][key]
-        aws.json(["ecs", "update-service", "--cluster", o["ecs"]["cluster_arn"], "--service", name, "--task-definition", taskdef, "--desired-count", "1"])
+        aws.json(["ecs", "update-service", "--cluster", o["ecs"]["cluster_arn"], "--service", name, "--task-definition", taskdef, "--desired-count", "2" if key == "product-service" else "1"])
         aws.call(["ecs", "wait", "services-stable", "--cluster", o["ecs"]["cluster_arn"], "--services", name], timeout=timeout)
     if access_mode(o)=="ssm":
         print("Ten ECS services are stable behind private SSM access; no public endpoint or public maintenance gate is enabled. This is not full end-to-end acceptance.")

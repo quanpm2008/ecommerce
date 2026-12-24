@@ -292,7 +292,10 @@ run "enabled_fargate_service_inventory" {
   assert {
     condition = (
       toset(keys(aws_appautoscaling_target.ecs)) == toset(["gateway-service", "product-service", "order-service", "identity-service", "cart-service"]) &&
-      alltrue([for t in aws_appautoscaling_target.ecs : t.min_capacity == 1 && t.max_capacity <= 3]) &&
+      alltrue([for k, t in aws_appautoscaling_target.ecs : t.min_capacity == (k == "product-service" ? 2 : 1) && t.max_capacity <= 3]) &&
+      aws_appautoscaling_policy.ecs_cpu["product-service"].target_tracking_scaling_policy_configuration[0].target_value == 50 &&
+      aws_appautoscaling_policy.ecs_cpu["product-service"].target_tracking_scaling_policy_configuration[0].scale_out_cooldown == 60 &&
+      alltrue([for policy in [aws_appautoscaling_policy.ecs_cpu["product-service"], aws_appautoscaling_policy.ecs_memory["product-service"], aws_appautoscaling_policy.ecs_cpu["gateway-service"], aws_appautoscaling_policy.gateway_alb_requests[0]] : policy.target_tracking_scaling_policy_configuration[0].scale_in_cooldown == 900]) &&
       aws_appautoscaling_policy.ecs_cpu["order-service"].target_tracking_scaling_policy_configuration[0].scale_out_cooldown >= 180 &&
       aws_appautoscaling_policy.ecs_cpu["identity-service"].target_tracking_scaling_policy_configuration[0].scale_out_cooldown >= 180 &&
       length(aws_appautoscaling_policy.gateway_alb_requests) == 1
@@ -302,6 +305,16 @@ run "enabled_fargate_service_inventory" {
   assert {
     condition     = tonumber(aws_ecs_task_definition.application["gateway-service"].cpu) == 1024 && tonumber(aws_ecs_task_definition.application["gateway-service"].memory) >= 2048
     error_message = "Gateway requires 1 vCPU and at least 2 GiB on Fargate, including without collectors."
+  }
+  assert {
+    condition = (
+      tonumber(aws_ecs_task_definition.application["product-service"].cpu) == 2048 &&
+      tonumber(aws_ecs_task_definition.application["product-service"].memory) == 4096 &&
+      one(jsondecode(aws_ecs_task_definition.application["product-service"].container_definitions)).stopTimeout == 120 &&
+      endswith(one(jsondecode(aws_ecs_task_definition.application["product-service"].container_definitions)).healthCheck.command[1], "/actuator/health/liveness || exit 1") &&
+      sum([for k, task in aws_ecs_task_definition.application : tonumber(task.cpu) * try(aws_appautoscaling_target.ecs[k].max_capacity, 1) * (k == "product-service" ? 2 : 1)]) <= 30 * 1024
+    )
+    error_message = "Product needs startup-gated liveness, drain time and rolling headroom within the 30 vCPU quota."
   }
 }
 run "observability_enabled_all_services" {
@@ -390,7 +403,7 @@ run "reject_application_release_without_required_inputs" {
 }
 run "reject_over_budget" {
   command = plan
-  variables { forecast_total_usd = 151 }
+  variables { forecast_total_usd = 180.01 }
   expect_failures = [var.forecast_total_usd]
 }
 run "reject_postgres_major_change" {

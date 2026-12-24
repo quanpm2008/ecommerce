@@ -379,7 +379,7 @@ def start_services(aws,o,timeout):
         if current!=terraform:
             print(f"{key}: keeping {current.rsplit('/',1)[-1]} (deployed by CD), Terraform has {terraform.rsplit('/',1)[-1]}")
         if service.get("desiredCount",0)==0:
-            aws.json(["ecs","update-service","--cluster",o["ecs"]["cluster_arn"],"--service",name,"--desired-count","1"])
+            aws.json(["ecs","update-service","--cluster",o["ecs"]["cluster_arn"],"--service",name,"--desired-count","2" if key=="product-service" else "1"])
         aws.call(["ecs","wait","services-stable","--cluster",o["ecs"]["cluster_arn"],"--services",name],timeout=timeout)
         set_autoscaling_suspended(aws, o, key, False)
 

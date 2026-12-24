@@ -167,6 +167,73 @@ class DeployTests(unittest.TestCase):
         self.assertEqual((task["cpu"], task["memory"]), ("1024", "2048"))
         self.assertEqual(gateway["SPRING_PROFILES_INCLUDE"], "observability-json,gateway-load-test")
 
+    def test_product_capacity_is_scoped_and_preserves_runtime_settings(self):
+        aws = FakeAws()
+        service = "product-service"
+        task = aws.definitions[aws.running[service]]
+        task.update(cpu="512", memory="3072")
+        task["containerDefinitions"].append({"name": "otel-sanitizer", "image": "otel@old", "memory": 512})
+        app, *sidecars = task["containerDefinitions"]
+        app.update(memory=2048, stopTimeout=60, healthCheck={
+            "command": ["CMD-SHELL", "curl -fsS http://127.0.0.1:8087/actuator/health || exit 1"], "interval": 10})
+        app["environment"].extend([
+            {"name": "APP_ENVIRONMENT", "value": "cloud-course"},
+            {"name": "PRODUCT_WARMUP_ENABLED", "value": "false"},
+            {"name": "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE", "value": "5"},
+            {"name": "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE", "value": "1"},
+            {"name": "SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT", "value": "30000"},
+        ])
+        for sidecar in sidecars:
+            sidecar["memory"] = 512
+        code, preview = self.deploy(aws, "--services", "product-capacity", "--dry-run")
+        self.assertEqual((code, preview["services"], aws.updates), (0, [service], []))
+        self.assertIn("4096", self.output)
+        self.assertEqual(self.deploy(aws, "--services", "product-capacity")[0], 0)
+        self.assertEqual([name for name, _ in aws.updates], [service])
+        updated = aws.definitions[aws.running[service]]
+        self.assertEqual((updated["cpu"], updated["memory"]), ("2048", "4096"))
+        app, *sidecars = updated["containerDefinitions"]
+        env = {e["name"]: e["value"] for e in app["environment"]}
+        self.assertEqual(app["memory"], 3072)
+        self.assertEqual(app["stopTimeout"], 120)
+        self.assertEqual(app["healthCheck"], {"interval": 10, "command": [
+            "CMD-SHELL", "curl -fsS http://127.0.0.1:8087/actuator/health/liveness || exit 1"]})
+        self.assertEqual(env["APP_RELEASE"], NEW)
+        self.assertEqual([c["memory"] for c in sidecars], [512, 512])
+        self.assertEqual((env["KEEP"], env["APP_ENVIRONMENT"], env["PRODUCT_WARMUP_ENABLED"],
+                          env["SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE"],
+                          env["SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE"],
+                          env["SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT"], env["PRODUCT_DB_REQUIRED_SLOTS"]),
+                         ("x", "cloud-course", "true", "15", "5", "3000", "150"))
+
+    def test_product_capacity_refuses_wrong_environment_or_unsafe_size(self):
+        for env, cpu, memory in (("other", "512", "3072"), ("cloud-course", "2048", "4096"),
+                                 ("cloud-course", "512", "2048")):
+            aws = FakeAws()
+            task = aws.definitions[aws.running["product-service"]]
+            task.update(cpu=cpu, memory=memory)
+            task["containerDefinitions"].append({"name": "otel-sidecar", "image": "otel@old", "memory": 512})
+            app = task["containerDefinitions"][0]
+            app["environment"].append({"name": "APP_ENVIRONMENT", "value": env})
+            for sidecar in task["containerDefinitions"][1:]:
+                sidecar["memory"] = 512
+            code, result = self.deploy(aws, "--services", "product-capacity", "--dry-run")
+            self.assertEqual(code, 1)
+            self.assertIn("limited to cloud-course" if env == "other" else "3 GiB", result["error"])
+            self.assertEqual(aws.updates, [])
+
+    def test_product_capacity_refuses_changed_sidecar_shape(self):
+        aws = FakeAws()
+        task = aws.definitions[aws.running["product-service"]]
+        task.update(cpu="512", memory="3072")
+        task["containerDefinitions"][0]["environment"].append({"name": "APP_ENVIRONMENT", "value": "cloud-course"})
+        task["containerDefinitions"].append({"name": "otel-sanitizer", "image": "otel@old", "memory": 256})
+        task["containerDefinitions"][1]["memory"] = 512
+        code, result = self.deploy(aws, "--services", "product-capacity", "--dry-run")
+        self.assertEqual(code, 1)
+        self.assertIn("sidecars", result["error"])
+        self.assertEqual(aws.updates, [])
+
     def test_gateway_load_test_and_restore_on_same_image(self):
         aws = FakeAws()
         service = "gateway-service"

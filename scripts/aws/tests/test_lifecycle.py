@@ -341,6 +341,7 @@ class LifecycleTests(unittest.TestCase):
         started=[u[u.index("--service")+1] for u in aws.updates]
         self.assertEqual((started[0],started[-1],len(started)),("discovery-service","gateway-service",9))
         self.assertNotIn("cart-service",started)
+        self.assertEqual([u[u.index("--service")+1] for u in aws.updates if u[u.index("--desired-count")+1]=="2"],["product-service"])
         self.assertTrue(all("--task-definition" not in u for u in aws.updates))
         self.assertEqual(len(aws.waits),10)
         self.assertLess(aws.waits.index("assistant-service"), aws.waits.index("gateway-service"))

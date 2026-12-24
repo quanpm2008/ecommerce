@@ -7,16 +7,16 @@ locals {
       memory_target      = null
       alb_rps_target     = 800
       scale_out_cooldown = 60
-      scale_in_cooldown  = 300
+      scale_in_cooldown  = 900
     }
     product-service = {
-      min_capacity       = 1
+      min_capacity       = 2
       max_capacity       = 3
-      cpu_target         = 65
+      cpu_target         = 50
       memory_target      = 75
       alb_rps_target     = null
-      scale_out_cooldown = 120
-      scale_in_cooldown  = 300
+      scale_out_cooldown = 60
+      scale_in_cooldown  = 900
     }
     order-service = {
       min_capacity       = 1
