@@ -115,6 +115,12 @@ class AlbProxyFilterTests {
 		var forwarded = apply(filter, health);
 		assertThat(forwarded).isNotNull();
 		assertThat(forwarded.getHeaders().getFirst("X-Forwarded-For")).isNull();
+		var readiness = MockServerWebExchange.from(MockServerHttpRequest
+				.get("http://10.42.3.10:8081/actuator/health/readiness")
+				.localAddress(local).remoteAddress(peer).header("X-Forwarded-For", "forged").build());
+		var forwardedReadiness = apply(filter, readiness);
+		assertThat(forwardedReadiness).isNotNull();
+		assertThat(forwardedReadiness.getHeaders().getFirst("X-Forwarded-For")).isNull();
 		var api = MockServerWebExchange.from(MockServerHttpRequest.get("http://10.42.3.10:8081/api/v1/identity/sellers")
 				.localAddress(local).remoteAddress(peer).header("X-Forwarded-For", "198.51.100.2").build());
 		assertThat(apply(filter, api)).isNull();
@@ -130,7 +136,8 @@ class AlbProxyFilterTests {
 				.header("Forwarded", "for=10.42.3.10").build());
 		assertThat(apply(filter, adjacent)).isNull();
 		assertThat(adjacent.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
-		for (String path : List.of("/actuator/health", "/actuator/health/liveness")) {
+		for (String path : List.of("/actuator/health", "/actuator/health/liveness",
+				"/actuator/health/readiness")) {
 			var post = MockServerWebExchange.from(MockServerHttpRequest.post("http://10.42.3.10:8081" + path)
 					.localAddress(local).remoteAddress(local).build());
 			assertThat(apply(filter, post)).isNull();

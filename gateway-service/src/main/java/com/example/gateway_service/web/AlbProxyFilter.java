@@ -90,8 +90,9 @@ class AlbProxyFilter implements WebFilter {
 		InetAddress peer = remote == null ? null : remote.getAddress();
 		boolean trustedPeer = peer != null && trusts(peer);
 		boolean health = (request.getMethod() == HttpMethod.GET || request.getMethod() == HttpMethod.HEAD)
-				&& "/actuator/health".equals(request.getURI().getRawPath());
-		// Host-network Compose probes the bound private IP, not loopback. Only exact health may use that local peer.
+				&& ("/actuator/health".equals(request.getURI().getRawPath())
+						|| "/actuator/health/readiness".equals(request.getURI().getRawPath()));
+		// Host-network Compose probes the bound private IP, not loopback. Only exact health endpoints may use that local peer.
 		if (health && peer != null) {
 			InetSocketAddress local = request.getLocalAddress();
 			if (trustedPeer || peer.isLoopbackAddress() || (local != null && peer.equals(local.getAddress()))) {
