@@ -325,9 +325,9 @@ GATEWAY_MODES = ("gateway-load-test", "gateway-protected")
 PRODUCT_CAPACITY = "product-capacity"
 PRODUCT_CAPACITY_ENV = {
     "PRODUCT_WARMUP_ENABLED": "true",
-    "SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE": "15",
-    "SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE": "5",
-    "SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT": "3000",
+    "SPRING_DATASOURCE_HIKARI_MAXIMUMPOOLSIZE": "15",
+    "SPRING_DATASOURCE_HIKARI_MINIMUMIDLE": "5",
+    "SPRING_DATASOURCE_HIKARI_CONNECTIONTIMEOUT": "3000",
     "PRODUCT_DB_REQUIRED_SLOTS": "150",
 }
 
@@ -350,6 +350,10 @@ def _product_capacity_definition(definition: dict) -> dict:
     product["memory"] = 3072
     product["stopTimeout"] = 120
     product["healthCheck"]["command"] = ["CMD-SHELL", "curl -fsS http://127.0.0.1:8087/actuator/health/liveness || exit 1"]
+    # Spring interprets CONNECTION_TIMEOUT as connection.timeout and calls getConnection()
+    # while binding the pool, sealing it before schema and sizing are configured.
+    for suffix in ("MAXIMUM_POOL_SIZE", "MINIMUM_IDLE", "CONNECTION_TIMEOUT"):
+        env.pop("SPRING_DATASOURCE_HIKARI_" + suffix, None)
     env.update(PRODUCT_CAPACITY_ENV)
     product["environment"] = [{"name": name, "value": value} for name, value in env.items()]
     result["cpu"] = "2048"
