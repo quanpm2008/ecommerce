@@ -1,6 +1,8 @@
 package com.example.product_service.category.service;
 
 import com.example.product_service.category.dto.CategoryAdminResponse;
+import com.example.product_service.category.dto.CategoryResponse;
+import com.example.product_service.category.dto.CreateCategoryRequest;
 import com.example.product_service.category.entity.Category;
 import com.example.product_service.category.enums.CategoryStatus;
 import com.example.product_service.category.repository.CategoryRepository;
@@ -16,6 +18,9 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.util.List;
 import java.util.UUID;
 
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -28,12 +33,66 @@ class CategoryServiceImplTests {
     @Mock ProductRepository productRepository;
     @Mock AdminAuditTrail auditTrail;
     @Mock ProductSearchOutbox productSearchOutbox;
+    @Mock VisibleCategoryCache visibleCategoryCache;
 
     private CategoryServiceImpl service;
 
     @BeforeEach
     void setUp() {
-        service = new CategoryServiceImpl(categoryRepository, productRepository, auditTrail, productSearchOutbox);
+        service = new CategoryServiceImpl(categoryRepository, productRepository, auditTrail, productSearchOutbox, visibleCategoryCache);
+    }
+
+    @Test
+    void categoryWriteInvalidatesVisibleCacheOnlyAfterCommit() {
+        UUID actorId = UUID.randomUUID();
+        Category category = Category.builder().categoryId(UUID.randomUUID())
+                .categoryName("Books").status(CategoryStatus.VISIBLE).build();
+        when(categoryRepository.existsByCategoryNameIgnoreCase("Books")).thenReturn(false);
+        when(categoryRepository.save(any(Category.class))).thenAnswer(invocation -> {
+            Category saved = invocation.getArgument(0);
+            saved.setCategoryId(category.getCategoryId());
+            return saved;
+        });
+        when(productRepository.countByCategoryId(category.getCategoryId())).thenReturn(0L);
+
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.createCategory(actorId, CreateCategoryRequest.builder().categoryName("Books").build());
+
+            verify(visibleCategoryCache, never()).invalidate();
+            TransactionSynchronizationManager.getSynchronizations()
+                    .forEach(TransactionSynchronization::afterCommit);
+
+            verify(visibleCategoryCache).invalidate();
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    @Test
+    void visibleCategoryCacheHitSkipsDatabaseRead() {
+        List<CategoryResponse> cached = List.of(
+                CategoryResponse.builder()
+                        .categoryId(UUID.randomUUID()).categoryName("Books").status(CategoryStatus.VISIBLE).build());
+        when(visibleCategoryCache.get(anyLong())).thenReturn(java.util.Optional.of(cached));
+
+        assertEquals(cached, service.getVisibleCategories().getData());
+
+        verify(categoryRepository, never()).findAllByStatusOrderByCategoryNameAsc(any());
+    }
+
+    @Test
+    void visibleCategoryCacheMissReadsVisibleCategoriesAndFillsOnlyThatCache() {
+        Category category = Category.builder().categoryId(UUID.randomUUID())
+                .categoryName("Books").status(CategoryStatus.VISIBLE).build();
+        when(visibleCategoryCache.get(anyLong())).thenReturn(java.util.Optional.empty());
+        when(categoryRepository.findAllByStatusOrderByCategoryNameAsc(CategoryStatus.VISIBLE))
+                .thenReturn(List.of(category));
+
+        assertEquals("Books", service.getVisibleCategories().getData().get(0).getCategoryName());
+
+        verify(visibleCategoryCache).put(any(), anyLong());
+        verify(categoryRepository).findAllByStatusOrderByCategoryNameAsc(CategoryStatus.VISIBLE);
     }
 
     @Test

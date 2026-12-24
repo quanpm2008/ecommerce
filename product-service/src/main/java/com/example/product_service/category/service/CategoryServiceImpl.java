@@ -38,7 +38,14 @@ public class CategoryServiceImpl implements CategoryService{
 
     private final ProductSearchOutbox productSearchOutbox;
 
+    private final VisibleCategoryCache visibleCategoryCache;
+
     public ApiResponse<List<CategoryResponse>> getVisibleCategories() {
+        long readStartedAtMillis = System.currentTimeMillis();
+        var cached = visibleCategoryCache.get(readStartedAtMillis);
+        if (cached.isPresent()) {
+            return ApiResponse.of(cached.get());
+        }
 
         List<Category> categories = categoryRepository.findAllByStatusOrderByCategoryNameAsc(CategoryStatus.VISIBLE);
 
@@ -50,6 +57,7 @@ public class CategoryServiceImpl implements CategoryService{
                         .build())
                 .toList();
 
+        visibleCategoryCache.put(categoryResponses, readStartedAtMillis);
         return ApiResponse.of(categoryResponses);
     }
 
@@ -94,6 +102,7 @@ public class CategoryServiceImpl implements CategoryService{
                 .build();
 
         categoryRepository.save(category);
+        invalidateVisibleCategoriesAfterCommit();
         auditTrail.record(actorUserId, AdminAuditTrail.Action.CREATE, AdminAuditTrail.Target.CATEGORY,
                 category.getCategoryId(), null, null, auditState(category));
 
@@ -137,6 +146,7 @@ public class CategoryServiceImpl implements CategoryService{
         }
 
         Category updated = categoryRepository.save(category);
+        invalidateVisibleCategoriesAfterCommit();
         auditTrail.record(actorUserId, AdminAuditTrail.Action.UPDATE, AdminAuditTrail.Target.CATEGORY,
                 updated.getCategoryId(), null, before, auditState(updated));
         productSearchOutbox.enqueueCategoryProducts(updated.getCategoryId(), "CATEGORY_UPDATED");
@@ -166,10 +176,25 @@ public class CategoryServiceImpl implements CategoryService{
         }
 
         categoryRepository.deleteById(id);
+        invalidateVisibleCategoriesAfterCommit();
         auditTrail.record(actorUserId, AdminAuditTrail.Action.DELETE, AdminAuditTrail.Target.CATEGORY,
                 id, null, auditState(category), null);
 
         return ApiResponse.of(null);
+    }
+
+    private void invalidateVisibleCategoriesAfterCommit() {
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            visibleCategoryCache.invalidate();
+                        }
+                    });
+        } else {
+            visibleCategoryCache.invalidate();
+        }
     }
 
     private static Map<String, Object> auditState(Category category) {

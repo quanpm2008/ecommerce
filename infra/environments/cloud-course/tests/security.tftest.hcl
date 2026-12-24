@@ -211,6 +211,30 @@ run "fresh_install_omits_all_legacy_app_hosts_and_simulator_disk" {
     error_message = "A fresh setup provisions only Kafka host D and its EBS volume, with no legacy app hosts, media host roles, or simulator disk."
   }
 }
+run "redis_is_private_and_scoped_to_reference_data" {
+  command = plan
+  variables {
+    enable_applications      = true
+    redis_credential_version = 1
+    redis_passwords = {
+      identity-service = sha256("test-identity")
+      product-service  = sha256("test-product")
+    }
+  }
+  assert {
+    condition = (
+      aws_elasticache_replication_group.redis[0].transit_encryption_mode == "required" &&
+      aws_elasticache_replication_group.redis[0].at_rest_encryption_enabled &&
+      keys(aws_vpc_security_group_ingress_rule.redis) == ["identity-service", "product-service"] &&
+      keys(aws_vpc_security_group_egress_rule.redis) == ["identity-service", "product-service"] &&
+      alltrue([for service, arns in local.task_execution_secret_arns :
+        length([for arn in arns : arn if endswith(arn, "/spring.data.redis.password")]) == (contains(["product-service", "identity-service"], service) ? 1 : 0)
+      ])
+    )
+    error_message = "Redis must require TLS and expose its network and credentials only to Product and Identity."
+  }
+}
+
 run "enabled_fargate_service_inventory" {
   command = plan
   variables { enable_applications = true }

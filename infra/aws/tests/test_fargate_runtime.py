@@ -181,6 +181,22 @@ class FargateRuntimeTests(unittest.TestCase):
         self.assertEqual(result.stdout, "unset")
         self.assertEqual((self.runtime_root / "secrets/assistant.llm.api-key").read_text(), "private-sentinel")
 
+    def test_redis_requires_tls_and_keeps_password_in_product_configtree_only(self):
+        keys = ["spring.datasource.username", "spring.datasource.password", "internal.security.service-token",
+                "product.order.service-token", "product.notification.service-token", "product.internal.tokens.order",
+                "product.internal.tokens.cart", "spring.data.redis.password"]
+        env = {"APP_SERVICE": "product-service", "APP_PORT": "8087", "CACHE_REDIS_ENABLED": "true",
+               "SPRING_DATA_REDIS_HOST": "cache.example.test", "SPRING_DATA_REDIS_USERNAME": "product-service",
+               "CONFIGTREE_MAPPING": json.dumps({key: secret_env_name(key) for key in keys}),
+               **{secret_env_name(key): "test-only" for key in keys}}
+        self.assertIn("Redis TLS", self.run_wrapper(env).stderr)
+        env["SPRING_DATA_REDIS_SSL_ENABLED"] = "true"
+        self.assertIn("spring.data.redis.password", self.run_wrapper(env | {"CONFIG_SECRET_SPRING_DATA_REDIS_PASSWORD": ""}).stderr)
+        result = self.run_wrapper(env, 'printf "%s" "${CONFIG_SECRET_SPRING_DATA_REDIS_PASSWORD-unset}"')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "unset")
+        self.assertEqual((self.runtime_root / "secrets/spring.data.redis.password").read_text(), "test-only")
+
     def test_invalid_ca_stops_before_command(self):
         for value in ("not-base64!", base64.b64encode(b"not a certificate").decode()):
             result = self.run_wrapper({"RDS_CA_BUNDLE_BASE64": value}, 'printf forbidden > /tmp/fargate-runtime-writer')

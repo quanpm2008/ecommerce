@@ -347,6 +347,12 @@ Other services verify tokens with the public key from `http://localhost:8083/.we
 
 Each Java service's Dockerfile has two targets. `dev` (used by `compose.yaml` and `up.sh`) runs `mvn spring-boot:run` on the mounted source. `prod`, the default, builds the jar and runs it on a slim JRE as a non-root user (NFR-PERF-07); CI builds this target.
 
+For local Redis, add `-f compose.redis.yaml` after `-f compose.yaml` and start
+`redis` alongside Product and Identity. The internal network publishes no host port.
+Only public categories (up to 30 seconds, evicted after admin changes) and
+versioned province/ward lists use Redis. Stop `redis` to exercise database
+fallback; authorization, address validation, prices and inventory stay uncached.
+
 `compose.prod.yaml` is an overlay that runs those images by tag instead of building them: no source mounts, only the public ports (SPA, API, media, payment page) published, and a healthcheck on every service. Copy `.env.prod.example` to one env file per environment. The plan and the remaining CI/CD steps are in `docs/plans/active/cicd-pipeline.md`.
 
 ```bash

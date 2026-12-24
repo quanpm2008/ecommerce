@@ -1,0 +1,21 @@
+# Local reference-data cache only. No host port or persistent state.
+x-cache: &cache
+  CACHE_REDIS_ENABLED: "true"
+  SPRING_DATA_REDIS_HOST: redis
+
+services:
+  redis:
+    image: redis:7.2-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "32mb", "--maxmemory-policy", "allkeys-lru"]
+    networks: [reference-cache]
+    tmpfs: [/data]
+  identity-service:
+    networks: [default, reference-cache]
+    environment: *cache
+  product-service:
+    networks: [default, reference-cache]
+    environment: *cache
+
+networks:
+  reference-cache:
+    internal: true

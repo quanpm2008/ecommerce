@@ -241,6 +241,32 @@ và số phiên bản. Terraform vẫn quản lý hạ tầng và cấu hình se
 - CD đẩy image lên ECR với tag `cd-<sha>`; tag `<sha>` vẫn dành cho `release.sh`.
 - CD và các script ở đây dùng chung khoá `operations/environment.lock`, nên không chạy cùng lúc.
 
+## Redis cho dữ liệu tham chiếu (tùy chọn)
+
+Chỉ bật sau khi tính cả chi phí ElastiCache đến lúc xóa vào dự toán ≤150 USD.
+Terraform ≥1.11, `redis_credential_version=0` mặc định không tạo Redis.
+Dùng hai SecureString độc lập (64 ký tự hex ngẫu nhiên) ở
+`/ecommerce/cloud-course/services/{identity-service,product-service}/spring.data.redis.password`.
+Không ghi mật khẩu vào tfvars, terminal hoặc git. Trong shell riêng đã chọn đúng
+profile và region, tắt tracing rồi nạp lại ở cả plan và apply:
+
+```bash
+set +x
+TF_VAR_redis_passwords=$(aws ssm get-parameters --with-decryption --names \
+  /ecommerce/cloud-course/services/{identity-service,product-service}/spring.data.redis.password \
+  --output json | jq -ce '.Parameters | map({key:(.Name|split("/")|.[4]),value:.Value}) | from_entries | select(length==2)') || exit 1
+export TF_VAR_redis_passwords
+```
+
+Đặt `redis_credential_version=1` trong input riêng, tăng khi đổi mật khẩu;
+Terraform chỉ truyền giá trị tạm vào trường write-only. `unset TF_VAR_redis_passwords`
+ngay sau apply. Chạy quy trình release cấu hình ECS ở trên, không chỉ đổi image.
+Kiểm tra cả hai task nhận host, TLS, đúng user và ARN của service mình.
+Gọi lại danh mục và địa giới, kiểm tra `CacheHits` trên CloudWatch; khi Redis
+không dùng được, hai API phải đọc PostgreSQL. Khi tắt, triển khai lại task
+không dùng cache trước khi xóa tài nguyên Redis và hai SecureString. Dừng ECS
+không dừng tính phí ElastiCache.
+
 ## Dừng và sử dụng lại
 
 **22/12: chưa xác nhận hết giao dịch đang xử lý.** Checkout thử sau khi sửa

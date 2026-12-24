@@ -21,10 +21,13 @@ locals {
     notification-service = ["spring.datasource.username", "spring.datasource.password", "notification.internal.service-token", "notification.internal.clients.identity-service", "notification.internal.clients.product-service", "notification.internal.clients.order-service", "notification.internal.clients.payment-service", "notification.internal.clients.finance-service"]
     assistant-service = ["spring.datasource.username", "spring.datasource.password", "assistant.internal.service-token", "assistant.llm.api-key"]
   }
-  runtime_secret_environment = { for service, properties in local.runtime_secret_properties : service => { for key in properties : key => "CONFIG_SECRET_${upper(replace(replace(key, ".", "_"), "-", "_"))}" } }
+  service_secret_arns = { for service, secrets in var.runtime_secret_arns : service => merge(secrets,
+    contains(keys(local.redis_clients), service) ? { "spring.data.redis.password" = local.redis_secret_arns[service] } : {}
+  ) }
+  runtime_secret_environment = { for service, secrets in local.service_secret_arns : service => { for key in keys(secrets) : key => "CONFIG_SECRET_${upper(replace(replace(key, ".", "_"), "-", "_"))}" } }
   required_runtime_secrets_valid = alltrue([for service, properties in local.runtime_secret_properties : try(toset(keys(var.runtime_secret_arns[service])) == toset(properties), false)])
   bootstrap_password_arns_aligned = try(var.bootstrap_runtime_secret_arns["identity_app"] == var.runtime_secret_arns["identity-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["product_app"] == var.runtime_secret_arns["product-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["cart_app"] == var.runtime_secret_arns["cart-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["order_app"] == var.runtime_secret_arns["order-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["payment_app"] == var.runtime_secret_arns["payment-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["finance_app"] == var.runtime_secret_arns["finance-service"]["spring.datasource.password"] &&       var.bootstrap_runtime_secret_arns["notification_app"] == var.runtime_secret_arns["notification-service"]["spring.datasource.password"] && var.bootstrap_runtime_secret_arns["assistant_app"] == var.runtime_secret_arns["assistant-service"]["spring.datasource.password"], false)
-  task_execution_secret_arns = { for service in keys(local.application_services) : service => try(values(var.runtime_secret_arns[service]), []) }
+  task_execution_secret_arns = { for service in keys(local.application_services) : service => try(values(local.service_secret_arns[service]), []) }
   api_origin = var.access_mode == "ssm" ? "https://localhost:8443" : (var.access_mode == "cloudfront" ? "https://${aws_cloudfront_distribution.edge[0].domain_name}" : (var.access_mode == "api_gateway" ? aws_apigatewayv2_api.edge[0].api_endpoint : "https://api.${var.domain_name}"))
   pay_origin = var.access_mode == "ssm" ? "https://localhost:8444" : (var.access_mode == "cloudfront" ? "https://${aws_cloudfront_distribution.edge[0].domain_name}" : (var.access_mode == "api_gateway" ? aws_apigatewayv2_api.edge[0].api_endpoint : "https://pay.${var.domain_name}"))
   frontend_origin = var.access_mode == "ssm" ? (var.frontend_origin == null ? "https://localhost:8445" : var.frontend_origin) : (var.access_mode == "cloudfront" ? (var.frontend_origin == null ? "https://${aws_cloudfront_distribution.edge[0].domain_name}" : var.frontend_origin) : (var.access_mode == "api_gateway" ? aws_apigatewayv2_api.edge[0].api_endpoint : var.frontend_origin))
@@ -243,6 +246,12 @@ resource "aws_ecs_task_definition" "application" {
     command    = concat([file("${path.module}/../../aws/fargate-entrypoint.sh"), "--", file("${path.module}/../../aws/start-service.sh"), "java"], var.enable_observability ? ["-javaagent:/opt/otel/aws-opentelemetry-agent.jar"] : [], ["-jar", "/app/app.jar"])
     environment = [for key, value in merge(
       local.runtime_environment[container_name],
+      contains(keys(local.redis_clients), container_name) ? {
+        CACHE_REDIS_ENABLED           = "true"
+        SPRING_DATA_REDIS_HOST        = aws_elasticache_replication_group.redis[0].primary_endpoint_address
+        SPRING_DATA_REDIS_USERNAME    = container_name
+        SPRING_DATA_REDIS_SSL_ENABLED = "true"
+      } : {},
       container_name == "order-service" ? {
         ORDER_CHECKOUT_DELIVERY_ENABLED   = "true"
         ORDER_CHECKOUT_DELIVERY_REGION    = local.region
@@ -260,7 +269,7 @@ resource "aws_ecs_task_definition" "application" {
       }) : {},
       contains(keys(local.runtime_secret_environment), container_name) ? { CONFIGTREE_MAPPING = jsonencode(local.runtime_secret_environment[container_name]) } : {}
     ) : { name = key, value = value }]
-    secrets = [for key, arn in try(var.runtime_secret_arns[container_name], {}) : { name = local.runtime_secret_environment[container_name][key], valueFrom = arn }]
+    secrets = [for key, arn in try(local.service_secret_arns[container_name], {}) : { name = local.runtime_secret_environment[container_name][key], valueFrom = arn }]
     portMappings = [{ containerPort = local.application_services[each.key].port, protocol = "tcp" }]
     stopTimeout = 60
     healthCheck = {

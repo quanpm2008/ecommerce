@@ -34,6 +34,12 @@ case "$service" in
   *) fail 'unknown APP_SERVICE' ;;
 esac
 
+if [[ "${CACHE_REDIS_ENABLED:-false}" == true ]]; then
+  [[ "$service" == identity-service || "$service" == product-service ]] || fail 'unexpected Redis client'
+  [[ "${SPRING_DATA_REDIS_SSL_ENABLED:-}" == true && "${SPRING_DATA_REDIS_USERNAME:-}" == "$service" && -n "${SPRING_DATA_REDIS_HOST:-}" ]] || fail 'invalid Redis TLS configuration'
+  required+=' spring.data.redis.password'
+fi
+
 config_dir=/tmp/ecommerce/secrets
 mkdir -p /tmp/ecommerce
 chmod 700 /tmp/ecommerce
