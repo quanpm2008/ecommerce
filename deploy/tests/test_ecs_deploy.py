@@ -201,10 +201,12 @@ class DeployTests(unittest.TestCase):
         self.assertEqual(env["APP_RELEASE"], NEW)
         self.assertEqual([c["memory"] for c in sidecars], [512, 512])
         self.assertEqual((env["KEEP"], env["APP_ENVIRONMENT"], env["PRODUCT_WARMUP_ENABLED"],
-                          env["SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE"],
-                          env["SPRING_DATASOURCE_HIKARI_MINIMUM_IDLE"],
-                          env["SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT"], env["PRODUCT_DB_REQUIRED_SLOTS"]),
+                          env["SPRING_DATASOURCE_HIKARI_MAXIMUMPOOLSIZE"],
+                          env["SPRING_DATASOURCE_HIKARI_MINIMUMIDLE"],
+                          env["SPRING_DATASOURCE_HIKARI_CONNECTIONTIMEOUT"], env["PRODUCT_DB_REQUIRED_SLOTS"]),
                          ("x", "cloud-course", "true", "15", "5", "3000", "150"))
+        for suffix in ("MAXIMUM_POOL_SIZE", "MINIMUM_IDLE", "CONNECTION_TIMEOUT"):
+            self.assertNotIn("SPRING_DATASOURCE_HIKARI_" + suffix, env)
 
     def test_product_capacity_refuses_wrong_environment_or_unsafe_size(self):
         for env, cpu, memory in (("other", "512", "3072"), ("cloud-course", "2048", "4096"),
