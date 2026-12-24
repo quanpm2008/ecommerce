@@ -179,6 +179,12 @@ Mục tiêu kế tiếp là bộ k6 dùng chung qua Gateway, bốn kịch bản 
 
 - Gateway CloudFront được cung cấp: `https://d3ovydgp2s4zbn.cloudfront.net`, mặc định cho `TEST_ENV=aws-test` trong `performance-tests`. Kiểm tra GET `/api/v1/categories` và `/api/v1/products?size=1` trả 200 JSON, `/api/v1/cart` trả 401 thiếu token; hai API công khai trả `X-Cache: Miss from cloudfront`, `Cache-Control: no-store`. `GET /__sim/health` trên cùng domain trả 404; kiểm tra tiếp `GET /pay/<token-ngẫu-nhiên>` trả 404 với HTML “Không tìm thấy phiên thanh toán giả lập” đúng với `PaymentPageRenderer.renderNotFound`. Xác nhận domain chung cho Gateway và Simulator thông qua route công khai. Đã chỉnh default `SIMULATOR_URL` dùng chung `BASE_URL` trên AWS và preflight kiểm tra chữ ký HTML này trước khi tạo fixture; local giữ hai cổng QA riêng và health PostgreSQL. Cần dữ liệu/tài khoản staging phù hợp trước các test ghi. Chưa thực hiện bài tải hay tạo giao dịch trên AWS.
 
+### Index đường đọc sau bài Mixed AWS ngày 24/12/2026
+
+- Bài Mixed AWS (`performance-tests/results/aws-mixed-20261224-211630`): p50 mọi API khoảng 335–345 ms, kể cả `categories`; p95 theo stage 508/498/1.097 ms ở 10/20/50 VU. Local Mixed p95 58 ms ở 10 VU, `pg_stat_statements` cho thấy truy vấn đường người dùng dưới 1 ms. Sàn khoảng 335 ms đến từ hạ tầng/mạng mỗi request, không phải DB.
+- Theo NFR-PERF-02/03: Order `V11__read_path_indexes.sql` (đơn theo khách/Seller, `order_item` theo đơn/sản phẩm, tồn kho Seller, lịch sử biến động kho); Product `V11__catalog_read_indexes.sql` (`category_id`, `(status, seller_id)`, `(seller_id, created_at)`). Đã kiểm chứng migration áp dụng được trên PostgreSQL 16 sạch và chạy lại không lỗi. Cache danh mục/địa giới do kế hoạch `redis-reference-data.md` đảm nhận.
+- Chưa làm vì cần quyết định chính sách: cache trạng thái được bán/tên Seller (G-06) cho Catalog, cache chi tiết sản phẩm, cache edge CloudFront cho GET công khai. Không cache authorization context.
+
 ### Các việc còn mở
 
 - [x] Đo smoke công khai và xếp thứ tự từ log hiện có.
