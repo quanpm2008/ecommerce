@@ -60,6 +60,7 @@ resource "aws_lb_target_group" "gateway" {
   vpc_id                            = aws_vpc.main.id
   load_balancing_cross_zone_enabled = "true"
   deregistration_delay              = 60
+  slow_start                        = 60
   health_check {
     path     = "/actuator/health"
     port     = "traffic-port"

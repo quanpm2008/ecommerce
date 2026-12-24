@@ -23,7 +23,7 @@ on:
         description: Commit on main to deploy (empty = the latest)
         required: false
       services:
-        description: changed, all, comma-separated services, or redis-config (pin the running commit)
+        description: changed, all, comma-separated services, redis-config, catalog-warmup, gateway-load-test or gateway-protected
         default: changed
       dry_run:
         description: Only print the plan, change nothing

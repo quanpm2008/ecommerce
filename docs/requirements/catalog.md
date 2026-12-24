@@ -1,5 +1,11 @@
 # Sản phẩm, tìm kiếm và quản lý tồn
 
+Quyết định vận hành 25/12/2026 cho thẻ sản phẩm công khai: tên hiển thị
+cửa hàng có thể trễ tối đa 60 giây (Redis); tồn hiển thị có thể trễ 5 giây
+(bộ nhớ Product). Vẫn kiểm tra G-06 trực tiếp, không dùng cache này để quyết
+định quyền bán, giá, tồn chi tiết hay giữ hàng. Khi Redis lỗi, lấy tên trực
+tiếp từ Identity. Xem [phạm vi triển khai](../plans/active/catalog-warmup.md).
+
 Baseline: SAD v1.1 §7.1/D.1, được người dùng chấp nhận ngày 11/11/2026.
 
 Các điều khoản UC-D01/REQ-CAT-003/AC-CAT-002 được đồng bộ ngày 18/11/2026 theo [Thẻ 15](coverage.md#the-15); đây là đặc tả, không phải xác nhận implementation.

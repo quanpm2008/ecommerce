@@ -1,7 +1,7 @@
 locals {
   application_services = {
     discovery-service = { cpu = 256, memory = 512, container = "discovery-service", port = 8761, db = false }
-    gateway-service = { cpu = 512, memory = 1024, container = "gateway-service", port = 8081, db = false }
+    gateway-service = { cpu = 1024, memory = 1024, container = "gateway-service", port = 8081, db = false }
     identity-service = { cpu = 512, memory = 2048, container = "identity-service", port = 8083, db = true }
     product-service = { cpu = 512, memory = 2048, container = "product-service", port = 8087, db = true }
     cart-service = { cpu = 256, memory = 1024, container = "cart-service", port = 8080, db = true }
@@ -227,7 +227,7 @@ resource "aws_ecs_task_definition" "application" {
   network_mode             = "awsvpc"
   requires_compatibilities = ["FARGATE"]
   cpu                      = each.value.cpu
-  memory                   = var.enable_observability ? local.instrumented_task_memory[each.key] : each.value.memory
+  memory                   = var.enable_observability ? local.instrumented_task_memory[each.key] : max(each.value.memory, each.value.cpu * 2)
   task_role_arn            = aws_iam_role.task[each.key].arn
   execution_role_arn       = aws_iam_role.task_execution[each.key].arn
   # Services may still run the previous revision (see ignore_changes below): keep it registered when this one replaces it.
@@ -246,6 +246,12 @@ resource "aws_ecs_task_definition" "application" {
     command    = concat([file("${path.module}/../../aws/fargate-entrypoint.sh"), "--", file("${path.module}/../../aws/start-service.sh"), "java"], var.enable_observability ? ["-javaagent:/opt/otel/aws-opentelemetry-agent.jar"] : [], ["-jar", "/app/app.jar"])
     environment = [for key, value in merge(
       local.runtime_environment[container_name],
+      container_name == "gateway-service" ? { GATEWAY_WARMUP_ENABLED = "true" } : {},
+      container_name == "product-service" ? {
+        PRODUCT_INVENTORY_CACHE_ENABLED        = "true"
+        PRODUCT_INVENTORY_CACHE_TTL_MS         = "5000"
+        PRODUCT_INVENTORY_CACHE_INCLUDE_DETAIL = "false"
+      } : {},
       contains(keys(local.redis_clients), container_name) ? {
         CACHE_REDIS_ENABLED           = "true"
         SPRING_DATA_REDIS_HOST        = aws_elasticache_replication_group.redis[0].primary_endpoint_address

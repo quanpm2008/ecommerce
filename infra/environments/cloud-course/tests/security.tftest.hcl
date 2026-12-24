@@ -153,6 +153,10 @@ run "approved_private_topology" {
     error_message = "Keep cross-zone routing and private health checks for gateway target."
   }
   assert {
+    condition     = aws_lb_target_group.gateway[0].slow_start == 60
+    error_message = "Ramp new Gateway targets over one minute after startup health succeeds."
+  }
+  assert {
     condition     = !aws_db_instance.main.publicly_accessible && !aws_db_instance.main.multi_az && aws_db_instance.main.storage_encrypted && aws_db_instance.main.manage_master_user_password && aws_db_instance.main.password == null && aws_db_instance.main.deletion_protection && !aws_db_instance.main.skip_final_snapshot && aws_db_instance.main.backup_retention_period == 7 && aws_db_instance.main.allocated_storage == 20
     error_message = "RDS must stay private/managed-password, encrypted and protected with seven-day backups/final snapshot."
   }
@@ -224,6 +228,8 @@ run "redis_is_private_and_scoped_to_reference_data" {
   assert {
     condition = (
       aws_elasticache_replication_group.redis[0].transit_encryption_mode == "required" &&
+      strcontains(aws_elasticache_user.redis["product-service"].access_string, "~ecommerce:product:seller-display:v1:* -@all +mget") &&
+      !strcontains(aws_elasticache_user.redis["identity-service"].access_string, "ecommerce:product:") &&
       aws_elasticache_replication_group.redis[0].at_rest_encryption_enabled &&
       keys(aws_vpc_security_group_ingress_rule.redis) == ["identity-service", "product-service"] &&
       keys(aws_vpc_security_group_egress_rule.redis) == ["identity-service", "product-service"] &&
@@ -292,6 +298,10 @@ run "enabled_fargate_service_inventory" {
       length(aws_appautoscaling_policy.gateway_alb_requests) == 1
     )
     error_message = "ECS auto scaling must cover only the five stateless hot-path services, exclude discovery/payment, bound max_capacity<=3, and respect slow JVM cold-start cooldowns."
+  }
+  assert {
+    condition     = tonumber(aws_ecs_task_definition.application["gateway-service"].cpu) == 1024 && tonumber(aws_ecs_task_definition.application["gateway-service"].memory) >= 2048
+    error_message = "Gateway requires 1 vCPU and at least 2 GiB on Fargate, including without collectors."
   }
 }
 run "observability_enabled_all_services" {

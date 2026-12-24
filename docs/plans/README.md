@@ -30,6 +30,8 @@ decision into `docs/decisions/`; keep task-local choices in the plan.
 
 ## Active Plans
 
+- [Gateway warm-up và cache hiển thị Catalog](active/catalog-warmup.md): kiểm tra và phát hành Product + Gateway trên Cloud Course.
+
 - [Tích hợp cổng thanh toán VNPay Sandbox (`payment-service`)](active/vnpay-sandbox-integration.md): hoàn tất Giai đoạn 0–4 phía Backend (`V11` + VNPay v2.1.0 adapter + IPN), `gateway-service` (public GET IPN) và Compose/env (`payment-service` **63/63 PASS**, `gateway-service` **307/307 PASS**, `compose.yaml` hợp lệ); giữ `active/` chờ Giai đoạn 5 E2E live trên tài khoản VNPay Sandbox của người dùng & kiểm tra Frontend.
 - [Triển khai Assistant Chatbot (`assistant-service`)](active/assistant-chatbot.md): backend `assistant-service` + Gateway + Identity + Compose hoàn tất (`25/25` `mvn verify` + `129/129` Gateway `JwtTests`/`RoutingTests` sau tính năng lịch sử đa phiên V2 không hết hạn, tối đa 50 phiên/user, `GET /api/v1/assistant/sessions`, sửa dứt điểm hư từ tiếng Việt & xếp hạng shop Tier 2, `PostCheckValidator` giá `"đồng"`/`Mua ngay` và khóa `FOR UPDATE` chống trùng `turn_index`; container `assistant-service` `target: dev` đã rebuild & xác minh E2E qua Gateway cùng Frontend ở repo `ecommerce-frontend`); giữ `active/` chờ trang `/chinh-sach/...` và chốt deploy.
 - [Đồng bộ identity-service theo đặc tả v1.1 và hoàn thiện Gateway trên WebFlux](active/identity-gateway-alignment.md): bước 0 xong; tiếp theo G1 chuyển Gateway sang WebFlux.

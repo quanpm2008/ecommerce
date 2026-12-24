@@ -17,6 +17,7 @@ It stops before changing anything when:
 revision carries that in two Docker labels, so nothing else has to remember it. The database is left as it is.
 
 --services redis-config applies only the Redis runtime settings to the current Identity and Product images.
+--services catalog-warmup rolls out Product card caching and Gateway startup warm-up on 1 vCPU with their images.
 --services gateway-load-test deploys only Gateway without IP throttling. Use gateway-protected to restore it.
 It does not apply Terraform, and Terraform leaves the running revision alone (ignore_changes in ecs.tf). Other new environment
 variables, secrets or start scripts of a release are therefore not deployed here; the plan prints a warning when those
@@ -321,6 +322,11 @@ def _redis_definition(definition: dict, service: str, release: str) -> dict:
 
 
 GATEWAY_MODES = ("gateway-load-test", "gateway-protected")
+CATALOG_WARMUP = {
+    "product-service": {"PRODUCT_INVENTORY_CACHE_ENABLED": "true", "PRODUCT_INVENTORY_CACHE_TTL_MS": "5000",
+                        "PRODUCT_INVENTORY_CACHE_INCLUDE_DETAIL": "false"},
+    "gateway-service": {"GATEWAY_WARMUP_ENABLED": "true"},
+}
 
 
 def _gateway_profile(definition: dict, mode: str) -> None:
@@ -337,6 +343,8 @@ def _gateway_profile(definition: dict, mode: str) -> None:
 def make_plan(aws, requested: str, release: str) -> list[dict]:
     if requested in GATEWAY_MODES:
         names = ["gateway-service"]
+    elif requested == "catalog-warmup":
+        names = list(CATALOG_WARMUP)
     elif requested not in ("changed", "all", "redis-config"):
         names = [s.strip() for s in requested.split(",") if s.strip()]
         unknown = sorted(set(names) - set(ORDER))
@@ -357,7 +365,18 @@ def make_plan(aws, requested: str, release: str) -> list[dict]:
             picked = image_changed(old, release, service)
         else:
             picked = requested == "all" or service in names
-        if picked and (old != release or requested in GATEWAY_MODES):
+        if picked and (old != release or requested in GATEWAY_MODES or requested == "catalog-warmup"):
+            if requested == "catalog-warmup":
+                app = next(c for c in definition["containerDefinitions"] if c["name"] == service)
+                env = {e["name"]: e["value"] for e in app["environment"]}
+                require(env.get("APP_ENVIRONMENT") == "cloud-course", "catalog-warmup requires cloud-course")
+                if service == "product-service":
+                    require(env.get("CACHE_REDIS_ENABLED") == "true", "Product Redis must already be enabled")
+                else:
+                    require(definition["memory"] == "2048" and definition["cpu"] in ("512", "1024"),
+                            "Expected 2 GiB Gateway with 0.5 or 1 vCPU")
+                    log(f"Gateway CPU: {definition['cpu']} -> 1024 units, memory unchanged")
+                log(f"{service}: {CATALOG_WARMUP[service]}")
             if requested in GATEWAY_MODES:
                 app = next(c for c in definition["containerDefinitions"] if c["name"] == service)
                 require({"name": "APP_ENVIRONMENT", "value": "cloud-course"} in app["environment"],
@@ -469,6 +488,13 @@ def deploy(aws, args, result: dict) -> None:
                                           any("-javaagent:" in part for part in containers[name].get("command", [])))
                       for name in app_containers(item["definition"])}
             item["next"] = next_definition(item["definition"], images, args.release)
+            if args.services == "catalog-warmup":
+                app = next(c for c in item["next"]["containerDefinitions"] if c["name"] == item["service"])
+                env = {e["name"]: e["value"] for e in app["environment"]}
+                env.update(CATALOG_WARMUP[item["service"]])
+                if item["service"] == "gateway-service":
+                    item["next"]["cpu"] = "1024"
+                app["environment"] = [{"name": name, "value": value} for name, value in env.items()]
             if args.services in GATEWAY_MODES:
                 _gateway_profile(item["next"], args.services)
 
@@ -506,7 +532,7 @@ def parse_args(argv=None):
     parser.add_argument("--rollback", action="store_true", help="undo the last run; --release and --registry are not used")
     parser.add_argument("--release", default="", help="full commit SHA; its images are <registry>/<service>:sha-<7>")
     parser.add_argument("--registry", default="", help="ghcr.io/<owner>/<repo>")
-    parser.add_argument("--services", default="changed", help="changed, all, redis-config, gateway-load-test, gateway-protected, or a comma-separated list")
+    parser.add_argument("--services", default="changed", help="changed, all, redis-config, catalog-warmup, gateway-load-test, gateway-protected, or a comma-separated list")
     parser.add_argument("--allow-migrations", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
     parser.add_argument("--api-origin", default=API_ORIGIN)
