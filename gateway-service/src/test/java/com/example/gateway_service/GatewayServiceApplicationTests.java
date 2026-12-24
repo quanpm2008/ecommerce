@@ -82,6 +82,14 @@ class GatewayServiceApplicationTests {
 		assertThat(health.has("details")).isFalse();
 	}
 
+	@Test
+	void readinessEndpointIsPublicAndUpWhenWarmupIsDisabled() throws Exception {
+		HttpResponse<String> response = gateway.get("/actuator/health/readiness");
+
+		assertThat(response.statusCode()).isEqualTo(200);
+		assertThat(JSON.readTree(response.body()).path("status").asString()).isEqualTo("UP");
+	}
+
 	@ParameterizedTest
 	@ValueSource(strings = { "/actuator", "/actuator/env", "/actuator/beans", "/actuator/info", "/actuator/mappings",
 			"/actuator/gateway/routes", "/actuator/health/discoveryComposite" })

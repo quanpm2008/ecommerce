@@ -108,6 +108,13 @@ class OpenSearchProductSearchIT {
         when(mediaMock.resolveReadUrl(anyString())).thenAnswer(inv -> "https://cdn.local/" + inv.getArgument(0));
 
         PublicProductSupport supportMock = mock(PublicProductSupport.class);
+        when(supportMock.filterLiveSellableSellers(anyList())).thenAnswer(inv -> {
+            @SuppressWarnings("unchecked")
+            List<UUID> sellerIds = inv.getArgument(0);
+            return sellerIds.stream().filter(SELLER_OK::equals).collect(java.util.stream.Collectors.toSet());
+        });
+        when(supportMock.getPublicCardSellerNames(anyList()))
+                .thenReturn(Map.of(SELLER_OK, "Shop Công Nghệ", SELLER_BANNED, "Shop Banned"));
         PostgresProductSearchGateway fallbackMock = mock(PostgresProductSearchGateway.class);
         gateway = new OpenSearchProductSearchGateway(
                 client, properties, inventoryMock, mediaMock, supportMock, fallbackMock);
@@ -139,7 +146,7 @@ class OpenSearchProductSearchIT {
                 5.0, 1L, baseTime.plusSeconds(50), baseTime.plusSeconds(50)));
         indexDoc(new ProductSearchDocument(
                 BANNED_SELLER_PHONE_ID, "Điện thoại Cấm", "Banned seller", CAT_PHONE, "Điện tử",
-                SELLER_BANNED, "Shop Bị Cấm", 4_000_000L, "SELLING", false, "p/banned.jpg",
+                SELLER_BANNED, "Shop Bị Cấm", 4_000_000L, "SELLING", true, "p/banned.jpg",
                 5.0, 1L, baseTime.plusSeconds(60), baseTime.plusSeconds(60)));
     }
 

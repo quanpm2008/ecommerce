@@ -11,8 +11,8 @@ variable "redis_credential_version" {
 locals {
   redis_enabled = var.redis_credential_version > 0
   redis_clients = local.redis_enabled ? {
-    identity-service = "ecommerce:identity:regions:v1:*"
-    product-service  = "ecommerce:product:categories:v1"
+    identity-service = "~ecommerce:identity:regions:v1:* -@all"
+    product-service  = "~ecommerce:product:categories:v1 ~ecommerce:product:seller-display:v1:* -@all +mget"
   } : {}
   redis_parameters = { for service in keys(local.redis_clients) : service => "/ecommerce/cloud-course/services/${service}/spring.data.redis.password" }
   redis_secret_arns = { for service, path in local.redis_parameters : service => "arn:aws:ssm:${local.region}:${var.aws_account_id}:parameter${path}" }
@@ -39,7 +39,7 @@ resource "aws_elasticache_user" "redis" {
   user_id              = "${local.name}-${each.key}"
   user_name            = each.key
   engine               = "redis"
-  access_string        = "on ~${each.value} -@all +get +set +del +ping +hello +client|setname"
+  access_string        = "on ${each.value} +get +set +del +ping +hello +client|setname"
   passwords_wo         = var.redis_passwords[each.key]
   passwords_wo_version = var.redis_credential_version
 }

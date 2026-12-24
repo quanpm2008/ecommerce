@@ -67,10 +67,10 @@ public class OrderInventoryClientAdapter {
     public Map<UUID, Integer> getCachedAvailabilityMap(List<UUID> productIds) {
         return availabilityCache.getOrFetch(productIds, this::fetchAvailabilityFromOrder);
     }
-
     public boolean isDetailCacheEnabled() {
         return availabilityCache.isDetailCacheEnabled();
     }
+
 
     /**
      * Fetches sold quantities per product from order-service with a 60s in-memory TTL cache.

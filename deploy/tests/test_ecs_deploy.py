@@ -141,6 +141,32 @@ class DeployTests(unittest.TestCase):
         self.assertIn("requires the running commit", self.output)
         self.assertEqual(aws.updates, [])
 
+    def test_catalog_warmup_preserves_gateway_profile_and_limits_stock_to_cards(self):
+        aws = FakeAws()
+        services = ["product-service", "gateway-service"]
+        for service in services:
+            app = aws.definitions[aws.running[service]]["containerDefinitions"][0]
+            app["environment"].append({"name": "APP_ENVIRONMENT", "value": "cloud-course"})
+        aws.definitions[aws.running["gateway-service"]].update(cpu="512", memory="2048")
+        app["environment"].append({"name": "SPRING_PROFILES_INCLUDE", "value": "observability-json,gateway-load-test"})
+        args = ("--services", "catalog-warmup")
+        self.assertNotEqual(self.deploy(aws, *args, "--dry-run")[0], 0)
+        product = aws.definitions[aws.running["product-service"]]["containerDefinitions"][0]
+        product["environment"].append({"name": "CACHE_REDIS_ENABLED", "value": "true"})
+        code, plan = self.deploy(aws, *args, "--dry-run")
+        self.assertEqual((code, plan["services"], aws.updates), (0, services, []))
+        self.assertEqual(self.deploy(aws, *args)[0], 0)
+        self.assertEqual([s for s, _ in aws.updates], services)
+        product, gateway = [{e["name"]: e["value"] for e in
+                             aws.definitions[aws.running[s]]["containerDefinitions"][0]["environment"]} for s in services]
+        self.assertEqual(product["PRODUCT_INVENTORY_CACHE_TTL_MS"], "5000")
+        self.assertEqual(product["PRODUCT_INVENTORY_CACHE_ENABLED"], "true")
+        self.assertEqual(product["PRODUCT_INVENTORY_CACHE_INCLUDE_DETAIL"], "false")
+        self.assertEqual(gateway["GATEWAY_WARMUP_ENABLED"], "true")
+        task = aws.definitions[aws.running["gateway-service"]]
+        self.assertEqual((task["cpu"], task["memory"]), ("1024", "2048"))
+        self.assertEqual(gateway["SPRING_PROFILES_INCLUDE"], "observability-json,gateway-load-test")
+
     def test_gateway_load_test_and_restore_on_same_image(self):
         aws = FakeAws()
         service = "gateway-service"

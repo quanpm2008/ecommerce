@@ -31,4 +31,5 @@ public class InventoryAvailabilityCacheProperties {
      * When true, public product detail reads also use the cached availability path; false keeps detail reads live.
      */
     private boolean includeDetail = false;
+
 }

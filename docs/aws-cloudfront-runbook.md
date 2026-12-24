@@ -246,6 +246,22 @@ và số phiên bản. Terraform vẫn quản lý hạ tầng và cấu hình se
 - CD đẩy image lên ECR với tag `cd-<sha>`; tag `<sha>` vẫn dành cho `release.sh`.
 - CD và các script ở đây dùng chung khoá `operations/environment.lock`, nên không chạy cùng lúc.
 
+### Gateway và Catalog
+
+`services=catalog-warmup` trong `deploy.yml` cập nhật cả image và cấu hình
+Product rồi Gateway. Dùng SHA đã build có hỗ trợ warm-up và Redis cho tên shop.
+Chạy dry run trước; kiểm tra migration từ bản thực sự đang chạy. Chế độ này yêu
+cầu Product đã bật Redis và Gateway có 2 GiB. Giữ nguyên profile giới hạn IP,
+tăng Gateway lên 1 vCPU/task. `/actuator/health` nội bộ bao gồm trạng thái
+warm-up để ALB dùng được cả khi rollback; không công khai actuator.
+Target mới nhận tải tăng dần trong 60 giây. Không đổi số task tối thiểu.
+
+Trước rollout kiểm tra quyền `MGET`, `GET`, `SET` của Product cho
+`ecommerce:product:seller-display:v1:*`, không mở rộng ACL Identity. Theo
+[kế hoạch](plans/active/catalog-warmup.md), chỉ lưu tên hiển thị tối đa 60 giây.
+Tồn kho trên thẻ dùng bộ nhớ Product 5 giây, không dùng Redis. Khi rollback
+cần khôi phục task cũ trước khi thu hồi quyền Redis.
+
 ## Redis cho dữ liệu tham chiếu (tùy chọn)
 
 Chỉ bật sau khi tính cả chi phí ElastiCache đến lúc xóa vào dự toán ≤150 USD.
