@@ -16,7 +16,8 @@ It stops before changing anything when:
 --rollback undoes the last run instead: every service it updated goes back to the task definition it had before. Each
 revision carries that in two Docker labels, so nothing else has to remember it. The database is left as it is.
 
-It does not apply Terraform, and Terraform leaves the running revision alone (ignore_changes in ecs.tf). New environment
+--services redis-config applies only the Redis runtime settings to the current Identity and Product images.
+It does not apply Terraform, and Terraform leaves the running revision alone (ignore_changes in ecs.tf). Other new environment
 variables, secrets or start scripts of a release are therefore not deployed here; the plan prints a warning when those
 files changed. They need a Terraform apply and scripts/aws/deploy.py.
 
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -289,8 +291,36 @@ def smoke_test(origin: str) -> None:
     require(proc.returncode == 0, "smoke test qua CloudFront lỗi")
 
 
+REDIS_SERVICES = ("identity-service", "product-service")
+
+
+def _redis_definition(definition: dict, service: str, release: str) -> dict:
+    host = os.environ.get("REDIS_PRIMARY_ENDPOINT", "")
+    require(re.fullmatch(r"(?:master\.)?ecommerce-cloud-course-redis\.[a-z0-9]+(?:\.0001)?\.apse1\.cache\.amazonaws\.com", host),
+            "Set production REDIS_PRIMARY_ENDPOINT to the Terraform Redis primary endpoint")
+    result = next_definition(definition, {}, "")
+    app = next(c for c in result["containerDefinitions"] if c["name"] == service)
+    env = {item["name"]: item["value"] for item in app["environment"]}
+    key = "spring.data.redis.password"
+    secret = "CONFIG_SECRET_SPRING_DATA_REDIS_PASSWORD"
+    require("CONFIGTREE_MAPPING" in env and app.get("entryPoint") == ["/bin/bash", "-c"],
+            f"{service}: expected Fargate configtree runtime")
+    entrypoint = run(["git", "show", f"{release}:infra/aws/fargate-entrypoint.sh"])
+    require("CACHE_REDIS_ENABLED" in entrypoint, f"{service}: release lacks Redis support")
+    app["command"][0] = entrypoint + "\n"
+    mapping = json.loads(env["CONFIGTREE_MAPPING"])
+    mapping[key] = secret
+    env.update(CONFIGTREE_MAPPING=json.dumps(mapping, separators=(",", ":"), sort_keys=True),
+               CACHE_REDIS_ENABLED="true", SPRING_DATA_REDIS_HOST=host,
+               SPRING_DATA_REDIS_USERNAME=service, SPRING_DATA_REDIS_SSL_ENABLED="true")
+    app["environment"] = [{"name": name, "value": value} for name, value in env.items()]
+    arn = f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter/{ECR_PREFIX}/services/{service}/{key}"
+    app["secrets"] = [s for s in app["secrets"] if s["name"] != secret] + [{"name": secret, "valueFrom": arn}]
+    return result
+
+
 def make_plan(aws, requested: str, release: str) -> list[dict]:
-    if requested not in ("changed", "all"):
+    if requested not in ("changed", "all", "redis-config"):
         names = [s.strip() for s in requested.split(",") if s.strip()]
         unknown = sorted(set(names) - set(ORDER))
         require(bool(names) and not unknown, f"unknown services: {', '.join(unknown) or '(none given)'}")
@@ -300,6 +330,12 @@ def make_plan(aws, requested: str, release: str) -> list[dict]:
         row = wait_steady(aws, service, deadline)  # also the ones not deployed: they call each other
         definition = aws.json(["ecs", "describe-task-definition", "--task-definition", row["taskDefinition"]])["taskDefinition"]
         old = running_release(definition, service)
+        if requested == "redis-config":
+            if service in REDIS_SERVICES:
+                require(old == release, f"{service}: redis-config requires the running commit {old}")
+                plan.append({"service": service, "previous": row["taskDefinition"], "definition": definition,
+                             "old": old, "migrations": [], "next": _redis_definition(definition, service, release)})
+            continue
         if requested == "changed":
             picked = image_changed(old, release, service)
         else:
@@ -378,8 +414,14 @@ def deploy(aws, args, result: dict) -> None:
         log("Không có service nào cần deploy.")
         result["note"] = "không có service nào thay đổi"
         return
-    result["changes"] = [f"{item['service']}: {item['old'][:7]} → {args.release[:7]}" for item in plan]
-    result["config_changed"] = print_plan(plan, args.release)
+    redis_only = args.services == "redis-config"
+    if redis_only:
+        result["changes"] = [f"{item['service']}: Redis TLS, giữ image {args.release[:7]}" for item in plan]
+        for change in result["changes"]:
+            log(change)
+    else:
+        result["changes"] = [f"{item['service']}: {item['old'][:7]} → {args.release[:7]}" for item in plan]
+        result["config_changed"] = print_plan(plan, args.release)
     blocked = [item["service"] for item in plan if item["migrations"]]
     result["migrations"] = [m for item in plan for m in item["migrations"]]
     if args.dry_run:
@@ -393,15 +435,16 @@ def deploy(aws, args, result: dict) -> None:
     require_no_unfinished_migration(aws)
     require(api_answers(args.api_origin), f"{args.api_origin} không trả lời trước khi deploy: hệ thống đang lỗi hoặc bảo trì")
 
-    log("Đưa image lên ECR:")
-    password = aws.call(["ecr", "get-login-password"])
-    run(["docker", "login", "--username", "AWS", "--password-stdin", ECR], input_text=password)
-    for item in plan:
-        containers = {c["name"]: c for c in item["definition"]["containerDefinitions"]}
-        images = {name: publish_image(aws, args.registry, name, args.release,
-                                      any("-javaagent:" in part for part in containers[name].get("command", [])))
-                  for name in app_containers(item["definition"])}
-        item["next"] = next_definition(item["definition"], images, args.release)
+    if not redis_only:
+        log("Đưa image lên ECR:")
+        password = aws.call(["ecr", "get-login-password"])
+        run(["docker", "login", "--username", "AWS", "--password-stdin", ECR], input_text=password)
+        for item in plan:
+            containers = {c["name"]: c for c in item["definition"]["containerDefinitions"]}
+            images = {name: publish_image(aws, args.registry, name, args.release,
+                                          any("-javaagent:" in part for part in containers[name].get("command", [])))
+                      for name in app_containers(item["definition"])}
+            item["next"] = next_definition(item["definition"], images, args.release)
 
     started = time.monotonic()
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -437,7 +480,7 @@ def parse_args(argv=None):
     parser.add_argument("--rollback", action="store_true", help="undo the last run; --release and --registry are not used")
     parser.add_argument("--release", default="", help="full commit SHA; its images are <registry>/<service>:sha-<7>")
     parser.add_argument("--registry", default="", help="ghcr.io/<owner>/<repo>")
-    parser.add_argument("--services", default="changed", help="changed (default), all, or a comma-separated list")
+    parser.add_argument("--services", default="changed", help="changed (default), all, redis-config, or a comma-separated list")
     parser.add_argument("--allow-migrations", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
     parser.add_argument("--api-origin", default=API_ORIGIN)

@@ -91,7 +91,8 @@ class DeployTests(unittest.TestCase):
                 mock.patch.multiple(cd, POLL_SECONDS=0, commit_known=lambda sha: True, git_diff=lambda *_: [],
                                     image_changed=lambda old, new, s: s in changed,
                                     migrations_between=lambda old, new, s: ["V9__x.sql"] if s in migrations else [],
-                                    run=lambda *_, **__: "", api_answers=lambda origin: api,
+                                    run=lambda cmd, **_: "CACHE_REDIS_ENABLED" if cmd[:2] == ["git", "show"] else "",
+                                    api_answers=lambda origin: api,
                                     publish_image=lambda aws_, reg, name, rel, agent: f"ecr/{name}@{DIGEST}",
                                     smoke_test=smoke or (lambda origin: None), lock_acquire=acquire,
                                     lock_release=lambda *_: aws.lock_events.append("release")):
@@ -99,6 +100,46 @@ class DeployTests(unittest.TestCase):
             code = cd.main(["--release", NEW, "--registry", "ghcr.io/x", "--result", str(path), *extra], aws)
             self.output = out.getvalue()
             return code, json.loads(path.read_text(encoding="utf-8"))
+
+    @mock.patch.dict("os.environ", REDIS_PRIMARY_ENDPOINT="ecommerce-cloud-course-redis.example.0001.apse1.cache.amazonaws.com")
+    def test_redis_rollout_keeps_images_and_scopes_credentials(self):
+        aws = FakeAws()
+        for service in cd.REDIS_SERVICES:
+            app = aws.definitions[aws.running[service]]["containerDefinitions"][0]
+            app["entryPoint"] = ["/bin/bash", "-c"]
+            app["environment"].append({"name": "CONFIGTREE_MAPPING", "value": '{"existing":"S"}'})
+        code, _ = self.deploy(aws, "--services", "redis-config", "--release", OLD, "--dry-run")
+        self.assertEqual((code, aws.updates), (0, []))
+        code, _ = self.deploy(aws, "--services", "redis-config", "--release", OLD)
+        self.assertEqual(code, 0)
+        self.assertEqual([s for s, _ in aws.updates], ["identity-service", "product-service"])
+        for service, arn in aws.updates:
+            app, sidecar = aws.definitions[arn]["containerDefinitions"]
+            env = {e["name"]: e["value"] for e in app["environment"]}
+            self.assertEqual((app["image"], sidecar["image"], env["APP_RELEASE"]), (f"{service}@old", "cwagent@old", OLD))
+            self.assertEqual((env["SPRING_DATA_REDIS_USERNAME"], env["SPRING_DATA_REDIS_SSL_ENABLED"],
+                              env["CACHE_REDIS_ENABLED"]), (service, "true", "true"))
+            self.assertEqual(json.loads(env["CONFIGTREE_MAPPING"]), {"existing": "S", "spring.data.redis.password": app["secrets"][1]["name"]})
+            self.assertTrue(app["secrets"][1]["valueFrom"].endswith(f"/{service}/spring.data.redis.password"))
+        code, _ = self.deploy(aws, "--rollback")
+        self.assertEqual(code, 0)
+        for service in cd.REDIS_SERVICES:
+            self.assertEqual(aws.running[service], f"arn/{service}:1")
+
+    @mock.patch.dict("os.environ", REDIS_PRIMARY_ENDPOINT="unrelated.example.apse1.cache.amazonaws.com")
+    def test_redis_rejects_unrelated_endpoint(self):
+        aws = FakeAws()
+        code, _ = self.deploy(aws, "--services", "redis-config", "--release", OLD)
+        self.assertNotEqual(code, 0)
+        self.assertIn("REDIS_PRIMARY_ENDPOINT", self.output)
+        self.assertEqual(aws.updates, [])
+
+    def test_redis_rejects_image_change(self):
+        aws = FakeAws()
+        code, _ = self.deploy(aws, "--services", "redis-config")
+        self.assertNotEqual(code, 0)
+        self.assertIn("requires the running commit", self.output)
+        self.assertEqual(aws.updates, [])
 
     def test_updates_only_changed_services_gateway_last(self):
         aws = FakeAws()
