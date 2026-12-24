@@ -101,7 +101,7 @@ Trước apply: snapshot state/outputs/input trong thư mục private dưới
 tất cả service hiện hữu có desired/running/pending 0 và không có active task; giữ RDS/EBS/secret
 identities. Kiểm tra quota Fargate có rolling headroom, quota CloudFront/VPC origin,
 giá và chi phí gross không trừ credit/refund. Dự báo all-in đến ngày kết thúc dự án
-phải <=150USD; đây không phải spending cap do AWS thực thi.
+phải <=180 USD theo ngân sách ngày 25/12; đây không phải spending cap do AWS thực thi.
 
 Lỗi `Your account must be verified before you can add new CloudFront resources`
 đòi account owner liên hệ AWS Support. Đăng nhập SSO/Admin không tự giải quyết;
@@ -204,7 +204,7 @@ Chỉ same-origin được cấu hình, không tuyên bố external-SPA prefligh
 Không merge riêng danh sách CD trước khi chuẩn bị hạ tầng: cả deploy lẫn rollback
 kiểm tra toàn bộ cụm. Trong cửa sổ chuyển đổi, giữ bản operator cũ cùng outputs
 cũ để bật maintenance, dừng 9 service và tạm ngừng `/promote`. Duyệt lại
-forecast ≤150 USD và quota trước khi thay đổi AWS.
+forecast ≤180 USD và quota trước khi thay đổi AWS.
 
 1. Với profile đã xác minh, `umask 077` và thư mục `$WORK` riêng, chạy
    `python3 scripts/aws/bootstrap-secrets.py --profile ecommerce --region ap-southeast-1 --prompt > "$WORK/arns.json"`.
@@ -246,6 +246,22 @@ và số phiên bản. Terraform vẫn quản lý hạ tầng và cấu hình se
 - CD đẩy image lên ECR với tag `cd-<sha>`; tag `<sha>` vẫn dành cho `release.sh`.
 - CD và các script ở đây dùng chung khoá `operations/environment.lock`, nên không chạy cùng lúc.
 
+### Product capacity
+
+`services=product-capacity` trong `deploy.yml` chuyển riêng Product từ 0,5 vCPU /
+3 GiB lên 2 vCPU / 4 GiB. Dùng SHA đã build hỗ trợ warm-up, dry run trước,
+không bật migration. Cần đủ quota cho cả task cũ và mới. Kiểm tra CloudWatch
+xác nhận ít nhất 150 kết nối PostgreSQL không dành riêng, warm-up thành công
+rồi mới nâng minimum lên 2. Giữ maximum 3. Target CPU Product 50%, cooldown
+out/in 60/900 giây; Gateway chỉ đổi cooldown in lên 900 giây. Các policy nằm
+ngoài CD image; đồng bộ dưới khóa môi trường, không apply toàn bộ khi đang phục vụ.
+
+ECS kiểm tra liveness riêng sau warm-up, không thay task chỉ vì DB đang bận.
+Khi scale-in, Product báo Eureka ngừng nhận tải rồi phục vụ nốt client còn
+giữ địa chỉ cũ trong 65 giây. Chờ hết thời gian drain và graceful shutdown
+trước khi dừng dịch vụ phụ thuộc. `stopTimeout` là 120 giây. Task migration
+chạy riêng khi các service khác đang tắt nên không đăng ký phục vụ tải.
+
 ### Gateway và Catalog
 
 `services=catalog-warmup` trong `deploy.yml` cập nhật cả image và cấu hình
@@ -264,7 +280,7 @@ cần khôi phục task cũ trước khi thu hồi quyền Redis.
 
 ## Redis cho dữ liệu tham chiếu (tùy chọn)
 
-Chỉ bật sau khi tính cả chi phí ElastiCache đến lúc xóa vào dự toán ≤150 USD.
+Chỉ bật sau khi tính cả chi phí ElastiCache đến lúc xóa vào dự toán ≤180 USD.
 Terraform ≥1.11, `redis_credential_version=0` mặc định không tạo Redis.
 Dùng hai SecureString độc lập (64 ký tự hex ngẫu nhiên) ở
 `/ecommerce/cloud-course/services/{identity-service,product-service}/spring.data.redis.password`.

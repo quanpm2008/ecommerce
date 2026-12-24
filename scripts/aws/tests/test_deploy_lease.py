@@ -95,7 +95,7 @@ else:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("1..168", result.stderr)
                 self.assertEqual(calls, [])
-        result, calls, _ = self.run_deploy(1, forecast=151)
+        result, calls, _ = self.run_deploy(1, forecast=180.01)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("forecast", result.stderr)
         self.assertEqual(calls, [])

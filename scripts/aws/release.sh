@@ -38,7 +38,7 @@ forecast=$(jq -er '.forecast_total_usd.value' "$outputs") || fail 'missing all-i
 enabled=$(jq -r 'if (.enable_applications.value|type) == "boolean" then .enable_applications.value else "invalid" end' "$outputs") || fail 'missing applications stage flag'
 [[ "$enabled" != invalid ]] || fail 'invalid applications stage flag'
 [[ "$region" == ap-southeast-1 && "$account" =~ ^[0-9]{12}$ ]] || fail 'invalid target account or region'
-awk -v cost="$forecast" 'BEGIN { if (cost <= 0 || cost > 150) exit 1 }' || fail 'all-in forecast must be >0 and <=150 USD'
+awk -v cost="$forecast" 'BEGIN { if (cost <= 0 || cost > 180) exit 1 }' || fail 'all-in forecast must be >0 and <=180 USD'
 start_at=$(jq -er '.project_start_at.value' "$outputs") || fail 'missing approved project start'
 end_at=$(jq -er '.project_end_at.value' "$outputs") || fail 'missing approved project end'
 start_epoch=$(date -u -d "$start_at" +%s) || fail 'invalid project_start_at'

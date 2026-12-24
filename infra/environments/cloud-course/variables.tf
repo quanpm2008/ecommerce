@@ -84,10 +84,10 @@ variable "final_snapshot_identifier" {
 }
 variable "forecast_total_usd" {
   type        = number
-  description = "Operator-reviewed all-in forecast; must be <=150 USD and retain 50 USD reserve."
+  description = "Operator-reviewed all-in forecast; must be <=180 USD."
   validation {
-    condition     = var.forecast_total_usd > 0 && var.forecast_total_usd <= 150
-    error_message = "Forecast must be positive and <=150 USD."
+    condition     = var.forecast_total_usd > 0 && var.forecast_total_usd <= 180
+    error_message = "Forecast must be positive and <=180 USD."
   }
 }
 variable "project_start_at" {

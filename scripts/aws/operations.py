@@ -43,7 +43,7 @@ def load_outputs(path: str) -> dict[str, Any]:
     require(outputs["region"] == REGION, "Terraform region must be ap-southeast-1")
     require(re.fullmatch(r"[0-9]{12}", str(outputs["aws_account_id"])) is not None, "Terraform account ID is invalid")
     require(re.fullmatch(r"[0-9a-f]{40}", str(outputs["image_release"])) is not None, "image_release must be a 40-character commit SHA")
-    require(isinstance(outputs["forecast_total_usd"], (int, float)) and 0 < outputs["forecast_total_usd"] <= 150, "all-in forecast must be >0 and <=150 USD")
+    require(isinstance(outputs["forecast_total_usd"], (int, float)) and 0 < outputs["forecast_total_usd"] <= 180, "all-in forecast must be >0 and <=180 USD")
     try:
         start = datetime.fromisoformat(str(outputs["project_start_at"]).replace("Z", "+00:00"))
         end = datetime.fromisoformat(str(outputs["project_end_at"]).replace("Z", "+00:00"))
@@ -56,7 +56,7 @@ def load_outputs(path: str) -> dict[str, Any]:
 def lease_deadline(outputs: dict[str, Any], hours: int, now: datetime | None = None) -> str:
     require(isinstance(hours, int) and not isinstance(hours, bool) and 1 <= hours <= 168, "start requires --hours 1..168")
     forecast = outputs.get("forecast_total_usd")
-    require(isinstance(forecast, (int, float)) and not isinstance(forecast, bool) and 0 < forecast <= 150, "all-in forecast must be >0 and <=150 USD")
+    require(isinstance(forecast, (int, float)) and not isinstance(forecast, bool) and 0 < forecast <= 180, "all-in forecast must be >0 and <=180 USD")
     try:
         start = datetime.fromisoformat(str(outputs["project_start_at"]).replace("Z", "+00:00"))
         end = datetime.fromisoformat(str(outputs["project_end_at"]).replace("Z", "+00:00"))

@@ -30,6 +30,8 @@ decision into `docs/decisions/`; keep task-local choices in the plan.
 
 ## Active Plans
 
+- [Product capacity và Eureka drain](active/product-capacity.md): kiểm chứng P0 trên ECS, không thay đổi sizing Gateway.
+
 - [Gateway warm-up và cache hiển thị Catalog](active/catalog-warmup.md): kiểm tra và phát hành Product + Gateway trên Cloud Course.
 
 - [Tích hợp cổng thanh toán VNPay Sandbox (`payment-service`)](active/vnpay-sandbox-integration.md): hoàn tất Giai đoạn 0–4 phía Backend (`V11` + VNPay v2.1.0 adapter + IPN), `gateway-service` (public GET IPN) và Compose/env (`payment-service` **63/63 PASS**, `gateway-service` **307/307 PASS**, `compose.yaml` hợp lệ); giữ `active/` chờ Giai đoạn 5 E2E live trên tài khoản VNPay Sandbox của người dùng & kiểm tra Frontend.

@@ -3,7 +3,7 @@ locals {
     discovery-service = { cpu = 256, memory = 512, container = "discovery-service", port = 8761, db = false }
     gateway-service = { cpu = 1024, memory = 1024, container = "gateway-service", port = 8081, db = false }
     identity-service = { cpu = 512, memory = 2048, container = "identity-service", port = 8083, db = true }
-    product-service = { cpu = 512, memory = 2048, container = "product-service", port = 8087, db = true }
+    product-service = { cpu = 2048, memory = 3072, container = "product-service", port = 8087, db = true }
     cart-service = { cpu = 256, memory = 1024, container = "cart-service", port = 8080, db = true }
     order-service = { cpu = 512, memory = 2048, container = "order-service", port = 8085, db = true }
     payment-service = { cpu = 512, memory = 2048, container = "payment-service", port = 8086, db = true }
@@ -56,7 +56,7 @@ locals {
     discovery-service = 2048
     gateway-service = 2048
     identity-service = 3072
-    product-service = 3072
+    product-service = 4096
     cart-service = 2048
     order-service = 3072
     payment-service = 3072
@@ -277,9 +277,9 @@ resource "aws_ecs_task_definition" "application" {
     ) : { name = key, value = value }]
     secrets = [for key, arn in try(local.service_secret_arns[container_name], {}) : { name = local.runtime_secret_environment[container_name][key], valueFrom = arn }]
     portMappings = [{ containerPort = local.application_services[each.key].port, protocol = "tcp" }]
-    stopTimeout = 60
+    stopTimeout = container_name == "product-service" ? 120 : 60
     healthCheck = {
-      command  = ["CMD-SHELL", "curl -fsS http://127.0.0.1:${local.application_services[each.key].port}/actuator/health || exit 1"]
+      command  = ["CMD-SHELL", "curl -fsS http://127.0.0.1:${local.application_services[each.key].port}/actuator/health${container_name == "product-service" ? "/liveness" : ""} || exit 1"]
       interval = 10
       timeout  = 3
       retries  = 3

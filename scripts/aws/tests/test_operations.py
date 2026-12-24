@@ -53,7 +53,7 @@ class OperationsTests(unittest.TestCase):
     def test_output_gate_rejects_wrong_region_and_over_budget(self):
         fixture = {
             "aws_account_id": {"value": "123456789012"}, "region": {"value": operations.REGION},
-            "project_start_at": {"value": "2026-01-01T00:00:00Z"}, "project_end_at": {"value": "2099-01-01T00:00:00Z"}, "forecast_total_usd": {"value": 150},
+            "project_start_at": {"value": "2026-01-01T00:00:00Z"}, "project_end_at": {"value": "2099-01-01T00:00:00Z"}, "forecast_total_usd": {"value": 180},
             "image_release": {"value": "a" * 40}, "image_digests": {"value": {}},
             "ecs": {"value": {}}, "bootstrap_repository": {"value": "x"},
             "runtime_secret_arns": {"value": {}}, "artifacts_bucket": {"value": "x"},
@@ -63,8 +63,8 @@ class OperationsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, "outputs.json")
             path.write_text(json.dumps(fixture))
-            self.assertEqual(operations.load_outputs(str(path))["forecast_total_usd"], 150)
-            fixture["forecast_total_usd"]["value"] = 151
+            self.assertEqual(operations.load_outputs(str(path))["forecast_total_usd"], 180)
+            fixture["forecast_total_usd"]["value"] = 180.01
             path.write_text(json.dumps(fixture))
             with self.assertRaisesRegex(operations.OperationError, "forecast"):
                 operations.load_outputs(str(path))
